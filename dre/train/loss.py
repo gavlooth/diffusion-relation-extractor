@@ -58,12 +58,14 @@ class EventLoss:
     negative: tuple[torch.Tensor, torch.Tensor]
 
 
-def event_loss(call, targets, conditions, forward_targets, scored) -> EventLoss:
-    """NLL(T | C) and NLL(B | C) under one joint and one condition C (`training_event_nll`).
+def event_loss(call, targets, conditions, forward_targets, scored) -> EventLoss | None:
+    """NLL(T | C) and NLL(B | C) under one joint and one condition C; None without scored variables.
 
     `forward_targets[d]` is the projected event B of document d, or None. The three log evidences
     share the condition's leaf banks; a field revealed in C passes no gradient to its potential.
     """
+    if not any(scored):
+        return None
     conditioned = call.conditioned(conditions, fixed_without_gradient=True)
     positive, negative = call.flow_leaves(), call.flow_leaves()
     denominator = call.log_evidence_conditioned(conditions, conditioned, negative)

@@ -5,8 +5,9 @@ update, the microbatches of `plan_training_batch` with gradient accumulation, th
 backward once on the summed leaf gradient (`UpdateRelations`), the global clip of the network
 groups, the scheduled AdamW step and the circuit's Eq. (9) accumulation.
 
-An allocation failure before the optimiser steps discards the whole attempt and retries the same
-document draws in smaller physical microbatches. A non-finite loss or gradient is not retried.
+An allocation failure before either optimiser steps discards the whole attempt and retries the
+same document draws in smaller microbatches. A singleton refusal is fatal, as is a shared refusal
+when no microbatch can be made smaller. Non-finite losses and gradients are not retried.
 """
 
 from contextlib import contextmanager, nullcontext
@@ -115,7 +116,7 @@ class Trainer:
     def _accumulate(self, documents, plans, timer, attempt):
         """Build/backpropagate one attempt; no model weight or optimiser state is changed."""
         model, device = self.model, self.model.device
-        count = sum(len(row) for plan in plans for row in plan.placement)
+        count = len(documents)
         attempt["physical"] = None
         states, definitions = [], []
         with timer("relation_definitions_forward"), torch.no_grad():
@@ -126,14 +127,17 @@ class Trainer:
         del definitions
         relations.requires_grad_()
         microbatches, flows = [], None
+        supervised = False
         for index, physical in enumerate(plans):
             attempt["physical"] = index
             before = time.perf_counter()
             objective = batch_objective(model, documents, physical, relations, self.options, step=self.step,
                                         seed=self.seed, pad_id=self.tokenizer.pad_id, negatives=self.negatives,
                                         profile=timer, logical_documents=count)
-            with timer("backward"):
-                objective.loss.backward()
+            if objective.loss.requires_grad:
+                with timer("backward"):
+                    objective.loss.backward()
+                supervised = True
             with timer("circuit_reach"):
                 update = objective.flows()
             if update is not None:
@@ -161,9 +165,11 @@ class Trainer:
                         found.backward(grad[chunk[-2]:chunk[-1]])
                     del found
         del relations, grad
-        with timer("clip"):
-            norm, unclipped_norm = clip_gradients(self.neural, self.schedule.settings["gradient_clip_norm"])
-        return microbatches, flows, norm, unclipped_norm
+        norm, unclipped_norm = 0., 0.
+        if supervised:
+            with timer("clip"):
+                norm, unclipped_norm = clip_gradients(self.neural, self.schedule.settings["gradient_clip_norm"])
+        return microbatches, flows, norm, unclipped_norm, supervised
 
     def update(self, documents):
         """One logical update, retrying allocation failures before either optimiser is stepped."""
@@ -178,48 +184,48 @@ class Trainer:
         started = time.perf_counter()
         plans = plan_training_batch(documents, self.limits, self.options["max_slots"])
         random_state = _rng_state(device)
-        retries, dropped, attempt = 0, [], {}
-        microbatches, flows, norm, unclipped_norm = [], None, 0.0, 0.0
-        while plans:
+        retries, attempt = 0, {}
+        while True:
             self.neural.zero_grad(set_to_none=True)
-            if retries:
-                _set_rng_state(device, random_state)
             try:
-                microbatches, flows, norm, unclipped_norm = self._accumulate(documents, plans, timer, attempt)
+                microbatches, flows, norm, unclipped_norm, supervised = self._accumulate(documents, plans, timer, attempt)
                 break
             except torch.OutOfMemoryError as error:
-                # The traceback owns the failed forward/backward frames and their graph.
-                error.__traceback__ = None
-                error.__context__ = None
-                error.__cause__ = None
+                # Leave the exception scope before recovery: its traceback owns the failed graph.
+                reason = str(error)
             self.neural.zero_grad(set_to_none=True)
-            gc.collect()
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
-            retries += 1
+            _set_rng_state(device, random_state)
             index = attempt["physical"]
-            if index is None:
+            shared = index is None
+            if shared:
+                # Retry the shared pass with a smaller document plan when possible, without
+                # changing the definition packing or blaming a particular document.
                 index = max(range(len(plans)), key=lambda at: sum(map(len, plans[at].placement)))
             physical = plans[index]
             indices = [at for row in physical.placement for at in row]
-            if len(indices) > 1:
-                plans[index:index + 1] = split_microbatch(documents, physical, self.limits, self.options["max_slots"])
-                logging.warning("Retrying update %s after out-of-memory: split %s documents", self.step, len(indices))
-            else:
-                at = indices[0]
-                dropped.append(at)
-                plans.pop(index)
-                record = documents[at].record
-                logging.error("Out-of-memory at update %s with one document; skipping source=%s record_id=%s",
-                              self.step, record["source"], record["id"])
+            if len(indices) == 1:
+                if shared:
+                    raise torch.OutOfMemoryError(
+                        f"Out-of-memory at update {self.step} outside a training microbatch: {reason}")
+                record = documents[indices[0]].record
+                raise torch.OutOfMemoryError(
+                    f"Out-of-memory at update {self.step} with one document; "
+                    f"source={record['source']} record_id={record['id']}: {reason}")
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+            plans[index:index + 1] = split_microbatch(documents, physical, self.limits, self.options["max_slots"])
+            retries += 1
+            logging.warning("Retrying update %s after out-of-memory: split %s documents", self.step, len(indices))
         # All graphs are gone. Allocation failures inside an optimiser step are fatal: retrying
         # after a partially applied AdamW/circuit step would not be the same update.
         circuit = None
-        if plans:
+        if supervised:
             with timer("step"):
                 set_learning_rates(self.neural, self.schedule, self.step)
                 self.neural.step()
-                model.same_entity_linker.project_exponents()
+                if model.same_entity_linker.block_exponent.grad is not None:
+                    model.same_entity_linker.project_exponents()
                 circuit = None if flows is None else self.circuit.accumulate(flows, self.step)
         self.neural.zero_grad(set_to_none=True)
         if device.type == "cuda":
@@ -227,15 +233,13 @@ class Trainer:
             peak, reserved = torch.cuda.max_memory_allocated(device), torch.cuda.max_memory_reserved(device)
         else:
             peak = reserved = None
-        used = [index for plan in plans for row in plan.placement for index in row]
         result = {
-            "step": self.step, "documents": len(used), "tokens": sum(documents[index].token_count for index in used),
+            "step": self.step, "documents": len(documents), "tokens": sum(document.token_count for document in documents),
             "slots": sum(sum(batch["slots"]) for batch in microbatches),
             "objective": sum(batch["objective"] for batch in microbatches),
             "loss": sum(batch["loss"] for batch in microbatches),
             "microbatches": microbatches, "seconds": time.perf_counter() - started,
             "oom_retries": retries, "microbatch_split": [[at for row in plan.placement for at in row] for plan in plans],
-            "dropped_documents": len(dropped), "oom_dropped_record_ids": [documents[at].record["id"] for at in dropped],
             "peak_memory_bytes": peak, "peak_reserved_bytes": reserved, "profile_seconds": dict(timer.seconds),
             "gradient_norm": norm, "unclipped_gradient_norm": unclipped_norm,
             "clip_scale": min(1.0, self.schedule.settings["gradient_clip_norm"] / norm) if norm > 0 else 1.0,

@@ -112,8 +112,8 @@ class RevisionRecord:
 
 def revision_loss(network, records, documents):
     """Per-document label means, raw loss sum and labelled decision count."""
-    zero = network.output.weight.sum() * 0
     if not records:
+        zero = network.output.weight.new_zeros(())
         return zero.expand(documents), zero, 0
     inputs = torch.cat([record.inputs for record in records])
     masks = torch.cat([record.masks for record in records])

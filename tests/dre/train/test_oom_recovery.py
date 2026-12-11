@@ -83,7 +83,7 @@ def test_relation_replay_matches_retained_dropout_gradient(monkeypatch, retry):
         torch.set_rng_state(initial)
         with found.relation_definitions.register_forward_hook(fail_replay):
             result = training.update(documents)
-        assert result["oom_retries"] == int(retry) and result["dropped_documents"] == 0
+        assert result["oom_retries"] == int(retry)
         for name, grad in zip(names, expected, strict=True):
             assert torch.count_nonzero(grad)
             torch.testing.assert_close(actual[name], grad, atol=1e-8, rtol=1e-6,
@@ -156,7 +156,7 @@ def test_retry_restarts_the_whole_update_with_the_same_draws(monkeypatch, own, f
     monkeypatch.setattr(update, "batch_objective", objective)
     actual = training.update(documents)
     compare_updates(expected, actual, expected_gradients, actual_gradients)
-    assert actual["oom_retries"] == 1 and actual["dropped_documents"] == 0
+    assert actual["oom_retries"] == 1
     assert sorted(map(len, actual["microbatch_split"])) == [1, 1, 2]
     assert calls[0] == calls[2]  # the already-completed first microbatch was recomputed
     assert training.step == baseline.step == 13
@@ -166,62 +166,54 @@ def test_retry_restarts_the_whole_update_with_the_same_draws(monkeypatch, own, f
     assert all(value.grad is None for value in training.model.parameters())
 
 
-def test_single_document_failure_drops_only_that_record_without_rekeying(monkeypatch, caplog):
+def test_single_document_refusal_aborts_the_whole_update(monkeypatch):
     documents = [document(text) for text in ("abcd", "efgh", "ijkl")]
-    bad = 1
-    planner = update.plan_training_batch
-
-    def without_bad(docs, limits, slots):
-        selected = [at for at in range(len(docs)) if at != bad]
-        return [replace(plan, placement=tuple(tuple(selected[at] for at in row) for row in plan.placement))
-                for plan in planner([docs[at] for at in selected], limits, slots)]
-
-    baseline = packed_trainer(model(), 0)
-    expected_gradients = gradients_at_step(baseline)
-    with monkeypatch.context() as patch:
-        patch.setattr(update, "plan_training_batch", without_bad)
-        expected = baseline.update(documents)
     training = packed_trainer(model(), 0)
-    actual_gradients = gradients_at_step(training)
-    original, allocate = update.batch_objective, torch.full
-    active = False
+    # There is already live Adam and circuit state from an earlier successful update.
+    training.update(documents)
+    before = {name: value.detach().clone() for name, value in training.model.named_parameters()}
+    steps = {parameter: state["step"].clone() for parameter, state in training.neural.state.items()}
+    pending = training.circuit.pending
+    pending_targets = pending.targets
+    start = training.step
+    rng = torch.get_rng_state()
+    original = update.batch_objective
+    attempts = []
 
     def objective(*args, **kwargs):
-        nonlocal active
-        active = any(bad in row for row in args[2].placement)
-        try:
-            return original(*args, **kwargs)
-        finally:
-            active = False
-
-    def full(*args, **kwargs):
-        if active:
+        indices = [at for row in args[2].placement for at in row]
+        attempts.append(indices)
+        if 1 in indices:
+            torch.rand(())
             raise torch.OutOfMemoryError("record does not fit")
-        return allocate(*args, **kwargs)
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(update, "batch_objective", objective)
-    monkeypatch.setattr(torch, "full", full)
-    actual = training.update(documents)
-    compare_updates(expected, actual, expected_gradients, actual_gradients)
-    assert actual["documents"] == 2 and actual["dropped_documents"] == 1
-    assert actual["oom_retries"] == 2 and actual["oom_dropped_record_ids"] == ["efgh"]
-    assert sorted(at for group in actual["microbatch_split"] for at in group) == [0, 2]
-    assert "record_id=efgh" in caplog.text
-    assert actual["circuit_accumulation"] == expected["circuit_accumulation"]
-
-
-def test_an_entirely_unallocatable_batch_does_not_step_either_optimizer(monkeypatch):
-    training = trainer(model(), 0)
-    before = {name: value.detach().clone() for name, value in training.model.named_parameters()}
-
-    def full(*args, **kwargs):
-        raise torch.OutOfMemoryError("single document does not fit")
-
-    monkeypatch.setattr(torch, "full", full)
-    result = training.update([document()])
-    assert result["documents"] == 0 and result["dropped_documents"] == result["oom_retries"] == 1
-    assert result["objective"] == result["loss"] == 0 and result["microbatch_split"] == []
-    assert training.step == 13 and not training.neural.state and training.circuit.pending is None
+    with pytest.raises(torch.OutOfMemoryError, match=r"record_id=efgh.*record does not fit"):
+        training.update(documents)
+    assert len(attempts[0]) > 1 and attempts[-1] == [1]
+    assert [0] in attempts  # A retry had already accumulated gradients before failing.
+    assert training.step == start and training.circuit.pending is pending and pending.targets == pending_targets
+    assert torch.equal(torch.get_rng_state(), rng)
+    assert steps.keys() == training.neural.state.keys()
+    for parameter, step in steps.items():
+        torch.testing.assert_close(training.neural.state[parameter]["step"], step, atol=0, rtol=0)
     for name, value in training.model.named_parameters():
         assert value.grad is None
-        torch.testing.assert_close(value, before[name], atol=0, rtol=0)
+        torch.testing.assert_close(value, before[name], atol=0, rtol=0, msg=name)
+
+
+def test_shared_allocation_refusal_does_not_discard_documents_to_retry(monkeypatch):
+    training = packed_trainer(model(), 0)
+    attempts = 0
+
+    def encode(*args):
+        nonlocal attempts
+        attempts += 1
+        raise torch.OutOfMemoryError("definitions do not fit")
+
+    monkeypatch.setattr(update, "encode_relation_chunk", encode)
+    with pytest.raises(torch.OutOfMemoryError, match=r"outside a training microbatch.*definitions do not fit"):
+        training.update([document("abcd"), document("efgh")])
+    assert attempts == 2 and training.step == 12  # One split, then nothing can be made smaller.
+    assert not training.neural.state and training.circuit.pending is None

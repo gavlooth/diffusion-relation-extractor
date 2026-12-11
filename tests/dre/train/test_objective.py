@@ -108,12 +108,8 @@ def test_a_partly_labelled_document_has_no_loss_for_facts_it_does_not_label():
     absent = [TupleSet((1,), ((Point(0, 0), Point(1, 0)),), ((Point(1, 0), Point(1, 1)),))]
     checked, _, _ = content_target(condition, [None, None], [], absent, False, 0)
     assert toy.call().event_nll([checked], [condition]).item() > 0
-    # A document without a target variable is not scored and passes no gradient.
-    potential = toy.potentials[0].detach().clone().requires_grad_()
-    call = toy.call()
-    call.potentials[0] = potential.unsqueeze(0)
-    event_loss(call, [target], [condition], [None], [False]).content.sum().backward()
-    assert torch.equal(potential.grad, torch.zeros_like(potential))
+    # No target variable means the event branch does not produce a loss.
+    assert event_loss(toy.call(), [target], [condition], [None], [False]) is None
 
 
 def test_placement_follows_the_shown_values_when_slots_are_permuted():
@@ -207,7 +203,8 @@ def pointer_frame():
     outside[0, 0, 1] = outside[0, 3, 1] = True
     encoded = SimpleNamespace(boundary_alias_host=[[[0, -1], [1, 2], [3, 4], [5, -1]]], byte_outside=outside)
     state = SimpleNamespace(values=torch.full((rows, slots, 5), -1), supplied=torch.zeros(rows, slots, 5, dtype=torch.bool))
-    return SimpleNamespace(heads=heads, encoded=encoded, state=state, documents=[SimpleNamespace(row=0, slots=(0, 1))])
+    return SimpleNamespace(heads=heads, encoded=encoded, state=state,
+                           documents=[SimpleNamespace(row=0, first=0, slots=(0, 1))])
 
 
 def pointer_fact():
@@ -308,7 +305,7 @@ def keep_record(slots, seed):
     return KeepRecord(
         torch.tensor(slots), torch.randn(count, keep_input_width(1), generator=generator, dtype=torch.double),
         torch.tensor([[0.0, 1, 0, 0, 0]] * count, dtype=torch.double), torch.tensor([[1.0, 1, 0, 0, 0]] * count, dtype=torch.double),
-        right, prefixes, checked)
+        right, prefixes, checked, labelled=2 * count, has_sets=True)
 
 
 def test_keep_field_and_set_losses_replay_slot_states_with_correct_gradients():
@@ -341,6 +338,26 @@ def test_keep_field_and_set_losses_replay_slot_states_with_correct_gradients():
         return functional_call(replay, values, ())
 
     assert_gradients(run, torch.cat([parameter.detach().flatten() for parameter in replay.parameters()]))
+
+
+def test_keep_field_labels_without_a_checked_set_do_not_step_the_set_head():
+    torch.manual_seed(2)
+    network = KeepNetwork(1, width=2, digest=2, scalar_width=2).double()
+    optimizer = torch.optim.AdamW(network.parameters(), weight_decay=.1)
+    record = keep_record([0], 1)
+    replay_keep_loss(network, [[record]])["keep"].backward()
+    optimizer.step()
+    optimizer.zero_grad(set_to_none=True)
+    parameter = network.set_check_output.weight
+    before = parameter.detach().clone()
+    step = optimizer.state[parameter]["step"].clone()
+    known = torch.tensor([[0., 1., 0., 0., 0.]], dtype=record.known.dtype)
+    field_only = replace(record, known=known, checked=torch.zeros_like(record.checked), labelled=1, has_sets=False)
+    replay_keep_loss(network, [[field_only]])["keep"].backward()
+    assert network.decision_output.weight.grad is not None
+    optimizer.step()
+    torch.testing.assert_close(parameter, before, atol=0, rtol=0)
+    torch.testing.assert_close(optimizer.state[parameter]["step"], step, atol=0, rtol=0)
 
 
 def test_keep_labels_read_the_state_and_the_facts_not_the_decision():

@@ -78,7 +78,7 @@ def test_resuming_repeats_the_uninterrupted_next_objective(training, tmp_path, d
     assert not (split / "validation.jsonl").exists()
     run.main(args)
     continued = rows(split / "metrics.jsonl")
-    assert [(row["step"], row["documents"], row["dropped_documents"]) for row in continued] == [(12, 2, 0), (13, 2, 0)]
+    assert [(row["step"], row["documents"]) for row in continued] == [(12, 2), (13, 2)]
     assert all(row["oom_retries"] == 0 and row["microbatch_split"] for row in continued)
     for left, right in zip(continued, rows(full / "metrics.jsonl"), strict=True):
         assert left["tokens"] == right["tokens"]
@@ -165,8 +165,39 @@ def test_allocation_retry_is_written_to_metrics(training, tmp_path, monkeypatch)
     output = tmp_path / "retried"
     run.main([*training(output), "--stop-at-step", "13"])
     row, = rows(output / "metrics.jsonl")
-    assert row["oom_retries"] == 1 and row["dropped_documents"] == 0
+    assert row["oom_retries"] == 1
     assert sorted(row["microbatch_split"]) == [[0], [1]]
+
+
+def test_single_document_oom_does_not_commit_the_loader_cursor(training, tmp_path, monkeypatch):
+    from dre.train import update
+
+    output = tmp_path / "refused"
+    args = [*training(output), "--stop-at-step", "13"]
+    latest = output / "latest.pt"
+    before = latest.read_bytes()
+    original = update.batch_objective
+    refused, replayed = [], []
+
+    def fail(model, documents, physical, *args, **kwargs):
+        refused.extend(documents[index].record["id"] for row in physical.placement for index in row)
+        raise torch.OutOfMemoryError("single document does not fit")
+
+    def record(model, documents, physical, *args, **kwargs):
+        replayed.extend(documents[index].record["id"] for row in physical.placement for index in row)
+        return original(model, documents, physical, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(update, "batch_objective", fail)
+        with pytest.raises(torch.OutOfMemoryError, match="single document does not fit"):
+            run.main(args)
+    failed, = refused
+    assert latest.read_bytes() == before and not (output / "metrics.jsonl").exists()
+    monkeypatch.setattr(update, "batch_objective", record)
+    run.main(args)
+    assert replayed[0] == failed and len(replayed) == 2
+    checkpoint = torch.load(latest, weights_only=False)
+    assert checkpoint["next_step"] == 13 and checkpoint["loader"]["emitted_documents"] == 2
 
 
 def test_interrupted_checkpoint_write_preserves_previous_snapshot(training, tmp_path, monkeypatch):

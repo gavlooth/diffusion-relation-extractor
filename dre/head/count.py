@@ -241,7 +241,7 @@ class CountNetwork(nn.Module):
         states, losses, labelled = [], [], []
         for records in trajectories:
             state = self.document_memory.initial(1, self.count_prior_sources.device)
-            loss, count = state.sum() * 0, 0
+            loss, count = state.new_zeros(()), 0
             for record in records:
                 logs, state = self.read([record.inputs], state)
                 if record.target is not None:

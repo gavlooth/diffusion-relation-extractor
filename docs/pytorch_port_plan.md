@@ -76,7 +76,7 @@ The [30-block map](references/encoder_depth.md) keeps the early bank after block
 | optimiser groups, the circuit's separate momentum, learning-rate schedule | A | |
 | reverse process, coupled trajectories, final selection of facts | A | its own random draws; Rust extraction is itself not repeatable from run to run |
 | data reading, tokenising, batch building | A | tokens compared with the Rust tokenizer on a sample of every dataset |
-| microbatch splitting and memory recovery after a failed allocation | implemented | a failed pre-optimizer attempt is discarded and retried with smaller physical microbatches and restored random state; a single-document failure is reported as a skip, not hidden. Nonfinite values and partially applied optimizer steps are not retried; [implementation](../dre/train/update.py) |
+| microbatch splitting and memory recovery after a failed allocation | implemented | a failed pre-optimizer attempt is discarded and retried with smaller physical microbatches and restored random state; a refusal in a single-document microbatch, or a shared refusal with no smaller plan, stops the run without saving past the refused batch. Nonfinite values and partially applied optimizer steps are not retried; [implementation](../dre/train/update.py) |
 | scoring and experiment tools | stay in Bun | the Python extraction writes the same trace files, so the tools keep working |
 
 ## Circuit

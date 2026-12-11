@@ -148,6 +148,41 @@ def test_a_document_contributes_the_same_loss_alone_as_packed_with_another(own):
     assert together.metrics["placed_facts"] == [min(2, together.metrics["slots"][0]), 1]
 
 
+def test_compacted_exposure_uses_the_surviving_rows_relation_domain(monkeypatch):
+    from dre.head.count import DocumentCountKey
+    from dre.train import objective
+
+    found = model().eval()
+    documents = [document("abcd"), document("efgh", facts=((0, 1, 2),))]
+    encoded, _, _, offsets, boundaries = encode_microbatch(
+        found, documents, Microbatch(((0,), (1,)), 8, 3, False), torch.randn(3, 4), 0, lambda _: nullcontext())
+    process = objective.ReverseProcess(found, encoded, [DocumentCountKey(None, None, 1.)] * 2, [11, 12],
+                                       [{0, 1}, {0, 2}], 3, 2, offsets, boundaries)
+    objective._resized(process, [1, 1])
+    facts = [gold_facts(own, encoded.support, row) for row, own in enumerate(documents)]
+    draws = [SimpleNamespace(own=True, level=0.)] * 2
+    prepare, refine = process.prepare_call.__func__, process.refine.__func__
+    observed = []
+
+    def prepare_uneven(self):
+        pre = prepare(self)
+        # Both rows enter the prepass. The first stops there; the second runs
+        # content with no newborn slots, so openings cannot rebuild its mask.
+        return replace(pre, births=[replace(birth, last=row == 0, newborn_count=0)
+                                    for row, birth in enumerate(pre.births)])
+
+    def observe_draw(self, frame, prepared):
+        observed.append(torch.isfinite(frame.circuit.potentials[0]).tolist())
+        return refine(self, frame, prepared)
+
+    monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare_uneven)
+    monkeypatch.setattr(objective.ReverseProcess, "refine", observe_draw)
+    with torch.no_grad():
+        objective.own_rollout(process, draws, documents, facts, process.max_calls)
+    assert process.calls == [0, 1] and process.counts == [1, 1]
+    assert observed == [[[[True, False, True]]]]
+
+
 def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monkeypatch):
     from dre.head.count import CountRecord, count_target
     from dre.train import objective
@@ -341,6 +376,76 @@ def test_one_update_steps_every_group_from_both_kinds_of_row_and_keeps_no_gradie
     assert result["circuit_accumulation"]["step_taken"] is False
     assert own_trainer.circuit.pending.documents == result["circuit_accumulation"]["documents"] > 0
     assert all(parameter.grad is None for parameter in found.parameters())
+
+
+@pytest.mark.parametrize("with_linker", [False, True])
+def test_unlabelled_content_does_not_move_parameters_or_adam_moments(monkeypatch, with_linker):
+    from dre.extract.reverse import ReverseProcess
+
+    found = model()
+    training = trainer(found, own=1.)
+    labelled = document("abcdef", facts=((0, 1, 1), (1, 2, 2)))
+    training.update([labelled])
+    assert found.keep.initial in training.neural.state
+    assert found.count.document_memory.initial_state in training.neural.state
+    before = {name: parameter.detach().clone() for name, parameter in found.named_parameters()}
+    adam = {parameter: {key: value.clone() for key, value in state.items()}
+            for parameter, state in training.neural.state.items()}
+    pending = training.circuit.pending
+
+    # A partial inventory can open a slot without providing any target for it.
+    # Keep one or two real entity mentions to separate unknown facts from known linker labels.
+    prepare = ReverseProcess.prepare_call
+
+    def open_one(self):
+        pre = prepare(self)
+        return replace(pre, births=[replace(pre.births[0], newborn_count=1)])
+
+    monkeypatch.setattr(ReverseProcess, "prepare_call", open_one)
+    steps = []
+    training.neural.register_step_pre_hook(lambda *_: steps.append(True))
+    training.options["exposure_own_probability"] = 0.
+    unknown = document("abcd" if with_linker else "ab", complete=False, facts=())
+    result = training.update([unknown])
+    batch, = result["microbatches"]
+    assert batch["slots"] == [1] and batch["count_targets"] == [None] and batch["target_variables"] == [0]
+    assert batch["keep_labelled"] == batch["revision_labelled"] == 0
+    assert training.circuit.pending is pending and result["circuit_accumulation"] is None
+    for name, parameter in found.named_parameters():
+        if with_linker and name.startswith("same_entity_linker."):
+            continue
+        torch.testing.assert_close(parameter, before[name], rtol=0, atol=0, msg=name)
+        if parameter in adam:
+            for key, expected in adam[parameter].items():
+                torch.testing.assert_close(training.neural.state[parameter][key], expected, rtol=0, atol=0,
+                                           msg=f"{name}.{key}")
+        else:
+            assert parameter not in training.neural.state, name
+    assert steps == ([True] if with_linker else [])
+    assert (result["loss"] > 0) == with_linker
+    if with_linker:
+        assert not torch.equal(found.same_entity_linker.mlp.first.weight, before["same_entity_linker.mlp.first.weight"])
+
+
+def test_no_count_clock_or_stop_labels_leave_their_adam_state_unchanged():
+    found = model()
+    training = trainer(found, own=0.)
+    documents = [document("abcdef", facts=((0, 1, 1), (1, 2, 2)))]
+    training.update(documents)
+    parameters = [found.level_clock.readout.output.weight, found.trajectory_stop.readout.output.weight,
+                  found.count.count_readout_output.weight, found.count.document_memory.initial_state]
+    before = [(parameter.detach().clone(), training.neural.state[parameter]["step"].clone())
+              for parameter in parameters]
+    training.options["max_calls"] = 1  # Cannot compare "finish now" to "one more call, then finish".
+    training.options["max_slots"] = 1  # Two gold facts cannot fit in the count's remaining support.
+    result = training.update(documents)
+    batch, = result["microbatches"]
+    assert batch["count_targets"] == [None] and batch["missing_beyond_capacity"] == [True]
+    assert batch["clock_labelled"] == batch["stop_labelled"] == 0
+    assert result["loss"] > 0 and result["gradient_norm"] > 0
+    for parameter, (weight, step) in zip(parameters, before, strict=True):
+        torch.testing.assert_close(parameter, weight, rtol=0, atol=0)
+        torch.testing.assert_close(training.neural.state[parameter]["step"], step, rtol=0, atol=0)
 
 
 def test_a_saved_snapshot_restores_the_model_both_optimisers_and_the_step():

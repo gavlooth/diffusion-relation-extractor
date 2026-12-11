@@ -538,7 +538,7 @@ class BatchObjective:
 
     def flows(self):
         """The microbatch's Eq. (9) flows; call after `loss.backward()`. None without a scored document."""
-        if not any(self.scored):
+        if self.event is None:
             return None
         return flow_update(self.event, self.call, self.scored, self.metrics["target_variables"],
                            self.metrics["logical_documents"])
@@ -597,8 +597,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     # The pre-opening call: the count law, the opening decision and the soft feedback (S1 Algorithm 1).
     # Only a complete inventory supervises the count, so without one the call needs no graph.
     counted = any(document.fully_labelled for document in selected)
-    process.document_memory, historical_count, historical_labels = model.count.replay(process.count_history)
     with profile("denoiser_prepass"), nullcontext() if counted else torch.no_grad():
+        process.document_memory, historical_count, historical_labels = model.count.replay(process.count_history)
         pre = process.prepare_call()
     count_targets, beyond_capacity = [], []
     held = process.state.values.tolist()
@@ -653,16 +653,14 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
             variables.append(fields_scored + empty_slots + int(bool(absent[row]) and scoring[row] > 0))
     scored = [count > 0 for count in variables]
     weights = [forward_extra_weight(level, draw.own) for level, draw in zip(levels, draws, strict=True)]
-    zero = count * 0
+    with profile("circuit_likelihood"):
+        event = event_loss(frame.circuit, targets, conditions, forward, scored)
+    zero = count.new_zeros(len(selected))
+    content, hidden = (zero, zero) if event is None else (event.content, event.forward_hidden)
+    role = zero
     if any(scoring):
-        with profile("circuit_likelihood"):
-            event = event_loss(frame.circuit, targets, conditions, forward, scored)
         with profile("role_arguments"):
             role = role_pointer_loss(frame, facts, placements)
-        content, hidden = event.content, event.forward_hidden
-    else:
-        event, content, hidden, role = None, zero, zero, zero
-        scored = [False] * len(selected)
     with profile("linker"):
         linker = linker_loss(model, encoded, selected, offsets)
     with profile("keep_replay"):

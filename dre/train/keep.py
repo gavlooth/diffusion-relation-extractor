@@ -23,6 +23,8 @@ class KeepRecord:
     right: torch.Tensor  # [N, 32] 1 where the field mask is right together
     prefixes: torch.Tensor  # [N, 5, 5] bool, the offered fields' ranked prefixes on the call
     checked: torch.Tensor  # [N, 5] bool, the prefixes that are set examples
+    labelled: int
+    has_sets: bool
 
 
 def label_call(*, slots, inputs, held, drawn, alone, prefixes, checked, facts, no_relation):
@@ -34,8 +36,12 @@ def label_call(*, slots, inputs, held, drawn, alone, prefixes, checked, facts, n
     """
     can_close, _ = slots_that_can_close(held, facts, no_relation)
     labels, known, right_sets = [], [], []
+    labelled, has_sets = 0, False
     for slot, values, logs in zip(slots.tolist(), drawn, alone, strict=True):
         offered = sum(1 << field for field, value in enumerate(logs) if value is not None)
+        count = offered.bit_count()
+        labelled += count
+        has_sets |= count > 1
         if offered == 0:
             right, target = 0, 0
         elif values[0] == no_relation:
@@ -53,7 +59,7 @@ def label_call(*, slots, inputs, held, drawn, alone, prefixes, checked, facts, n
         return torch.tensor(rows, device=inputs.device, dtype=inputs.dtype).reshape(len(slots), -1)
 
     return KeepRecord(slots, inputs.detach(), tensor(labels), tensor(known), tensor(right_sets),
-                      prefixes.detach().bool(), checked.detach().bool())
+                      prefixes.detach().bool(), checked.detach().bool(), labelled, has_sets)
 
 
 def replay_keep_loss(network, trajectories):
@@ -66,8 +72,8 @@ def replay_keep_loss(network, trajectories):
     logical document count, so physical microbatch splits do not change its weighting.
     """
     trajectories = [calls for calls in trajectories if calls]
-    zero = network.initial.sum() * 0
-    labels = [sum(int(record.known.sum()) for record in calls) for calls in trajectories]
+    zero = network.initial.new_zeros(())
+    labels = [sum(record.labelled for record in calls) for calls in trajectories]
     labelled = sum(labels)
     if labelled == 0:
         return {"keep_fields": zero, "keep_sets": zero, "keep": zero, "keep_labelled": 0}
@@ -92,15 +98,16 @@ def replay_keep_loss(network, trajectories):
         divisor = torch.cat([known.new_full((len(record.slots), 1), max(labels[position], 1))
                              for position, record in present])
         mean = mean + keep_loss(read.logits, joined("labels"), known / divisor)
-        # The recorded call's ranked prefixes, not a new ranking under the replayed logits. Per slot
-        # the mean over its examples times its number of offered fields (`keep_set_loss`).
-        prefixes, checked = joined("prefixes"), joined("checked")
-        rows = torch.arange(len(at), device=states.device).repeat_interleave(prefixes.shape[1])
-        logits = network.check_sets(read, rows, prefixes.flatten(0, 1)).reshape(len(at), -1)
-        weights = checked * known.sum(-1, keepdim=True) / checked.sum(-1, keepdim=True).clamp_min(1)
-        targets = joined("right").gather(-1, (prefixes * bits).sum(-1))
-        sets = sets + keep_loss(logits, targets, weights)
-        mean = mean + keep_loss(logits, targets, weights / divisor)
+        # A checked set comes from a slot with multiple offered fields. The
+        # field-only calls still advance the memory for later labels.
+        if any(record.has_sets for _, record in present):
+            prefixes, checked = joined("prefixes"), joined("checked")
+            rows = torch.arange(len(at), device=states.device).repeat_interleave(prefixes.shape[1])
+            logits = network.check_sets(read, rows, prefixes.flatten(0, 1)).reshape(len(at), -1)
+            weights = checked * known.sum(-1, keepdim=True) / checked.sum(-1, keepdim=True).clamp_min(1)
+            targets = joined("right").gather(-1, (prefixes * bits).sum(-1))
+            sets = sets + keep_loss(logits, targets, weights)
+            mean = mean + keep_loss(logits, targets, weights / divisor)
         states = states.index_copy(0, at, read.state)
     return {"keep_fields": fields, "keep_sets": sets,
             "keep": mean, "keep_labelled": labelled}

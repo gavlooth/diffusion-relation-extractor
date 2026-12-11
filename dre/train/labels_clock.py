@@ -251,19 +251,21 @@ def clock_stop_loss(prepared, levels, clocks, stops):
     The attached memory is shared with the count likelihood's recurrent replay;
     no second recurrent path or gradient through either continuation is created.
     """
-    ratio = prepared.next_levels / prepared.next_levels.new_tensor(levels)
+    next_levels = prepared.next_levels
     logits = prepared.stop_logits
     clock_rows = [row for row, label in enumerate(clocks) if label is not None]
     stop_rows = [row for row, label in enumerate(stops) if label is not None]
-    clock_loss = ratio * 0
-    stop_loss = logits * 0
+    clock_loss = torch.zeros_like(next_levels)
+    stop_loss = torch.zeros_like(logits)
     if clock_rows:
-        target = ratio.new_tensor([clocks[row].level / levels[row] for row in clock_rows])
-        clock_loss = clock_loss.index_copy(0, ratio.new_tensor(clock_rows, dtype=torch.long),
-                                          (ratio[clock_rows] - target).square())
+        current = next_levels.new_tensor([levels[row] for row in clock_rows])
+        target = next_levels.new_tensor([clocks[row].level / levels[row] for row in clock_rows])
+        index = next_levels.new_tensor(clock_rows, dtype=torch.long)
+        clock_loss = clock_loss.index_copy(0, index, (next_levels[index] / current - target).square())
     if stop_rows:
         target = logits.new_tensor([stops[row].stop for row in stop_rows])
-        losses = torch.nn.functional.binary_cross_entropy_with_logits(logits[stop_rows], target, reduction="none")
-        stop_loss = stop_loss.index_copy(0, logits.new_tensor(stop_rows, dtype=torch.long), losses)
+        index = logits.new_tensor(stop_rows, dtype=torch.long)
+        losses = torch.nn.functional.binary_cross_entropy_with_logits(logits[index], target, reduction="none")
+        stop_loss = stop_loss.index_copy(0, index, losses)
     return {'level_clock': clock_loss, 'trajectory_stop': stop_loss,
             'clock_labelled': len(clock_rows), 'stop_labelled': len(stop_rows)}
