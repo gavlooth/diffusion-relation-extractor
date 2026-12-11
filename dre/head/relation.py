@@ -13,6 +13,7 @@ import torch
 from dre.layout import BatchLayout
 from torch import nn
 
+from dre.circuit.log_space import sum_rows, take_rows
 from dre.encoder.rust_weights import copy_linear_weight, copy_tensor
 
 
@@ -54,12 +55,10 @@ class RelationDefinitionPool(nn.Module):
         maxima.scatter_reduce_(0, definition_id[:, None].expand(-1, self.heads), scores.detach(),
                                reduce="amax", include_self=True)
         weights = (scores - maxima[definition_id]).exp()
-        sums = scores.new_zeros(definition_count, self.heads).index_add(0, definition_id, weights)
-        weights = weights / sums[definition_id]
+        sums = sum_rows(weights, definition_id, definition_count)
+        weights = weights / take_rows(sums, definition_id)
         pieces = token_states.unflatten(-1, (self.heads, self.hidden // self.heads)) * weights.unsqueeze(-1)
-        pooled = token_states.new_zeros(definition_count, self.heads, self.hidden // self.heads)
-        pooled.index_add_(0, definition_id, pieces)
-        pooled = pooled.flatten(1)
+        pooled = sum_rows(pieces, definition_id, definition_count).flatten(1)
         normalised = pooled * torch.rsqrt(pooled.square().mean(-1, keepdim=True) + self.norm_epsilon) * self.norm_gain
         return self.projection(normalised)
 

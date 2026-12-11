@@ -184,7 +184,7 @@ class ChainCall:
     canonical: torch.Tensor | None = None
     canonical_alias: torch.Tensor | None = None
 
-    #: Temporary workspace available for recomputed slot programs; None uses available host/device memory.
+    #: Workspace for slot programs and keyed queries; None uses half the device's memory limit.
     program_workspace_bytes: int | None = None
     end_band: torch.Tensor | None = None  # [D, V, W]; None for independent categorical fixtures
     end_prior: torch.Tensor | None = None  # [D, 2, V]
@@ -223,18 +223,17 @@ class ChainCall:
         return torch.arange(self.slots, device=self.device).unsqueeze(0) >= counts.unsqueeze(1)
 
     def program_workspace(self) -> int:
-        """Half the currently available process/device memory, unless the caller gave a budget."""
+        """A fixed workspace: changing tile boundaries can change contraction and reduction order."""
         if self.program_workspace_bytes is not None:
             if self.program_workspace_bytes <= 0:
                 raise ValueError("program workspace must be positive")
             return self.program_workspace_bytes
         if self.device.type == "cuda":
-            free, total = torch.cuda.mem_get_info(self.device)
+            total = torch.cuda.get_device_properties(self.device).total_memory
             limit = int(total * torch.cuda.get_per_process_memory_fraction(self.device))
-            allocated = torch.cuda.memory_allocated(self.device)
-            reusable = torch.cuda.memory_reserved(self.device) - allocated
-            return max(1, min(free + reusable, limit - allocated) // 2)
-        return max(1, os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2)
+        else:
+            limit = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+        return max(1, limit // 2)
 
     # ---- evidence masks ----------------------------------------------------------------------
     @cached_property
