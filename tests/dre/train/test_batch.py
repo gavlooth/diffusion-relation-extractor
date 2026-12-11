@@ -524,30 +524,53 @@ def test_gold_log_probability_is_the_facts_alias_union_at_the_slot_training_plac
     with torch.no_grad():
         frame = found.denoise(encoded, FieldState(values, torch.zeros_like(values, dtype=torch.bool)), slots,
                               torch.ones(1, 3, 3, dtype=torch.bool))
-    first = gold_log_probabilities(frame, [own])
-    assert first["positions"] == first["fixed_positions"] == [[0, 1]] and first["moved"] == 0
-    torch.testing.assert_close(first["fixed"][0], first["rematched"][0])
+    first, = gold_log_probabilities(frame, [own])
+    assert [(target["fact"], target["fixed_slot"], target["rematched_slot"]) for target in first] == [
+        ((0, 1, 1), 0, 0), ((1, 2, 2), 1, 1)]
+    assert all(target["fixed_log_p"] == target["rematched_log_p"] for target in first)
     facts = gold_facts(own, encoded.support, 0)
     assert [len(fact.subjects) for fact in facts] == [2, 4]  # every exact token and byte alias
     condition = [ChainEvidence.hidden(3)]
-    for index, slot in enumerate(first["positions"][0]):
+    for index, fact in enumerate(first):
         placement = [None] * 3
-        placement[slot] = index
+        placement[fact["fixed_slot"]] = index
         target, _, _ = content_target(condition[0], placement, facts, [], False, 0)
         expected = -frame.circuit.event_nll([target], condition)[0]
-        torch.testing.assert_close(first["fixed"][0][index], expected, atol=1e-4, rtol=1e-4)
+        assert fact["fixed_log_p"] == pytest.approx(expected.item(), abs=1e-4, rel=1e-4)
     # A later frame scores the fixed slots of the first frame beside its own placement.
-    later = gold_log_probabilities(frame, [own], fixed=[[2, 1]])
-    assert later["fixed_positions"] == [[2, 1]] and later["positions"] == [[0, 1]] and later["moved"] == 1
-    torch.testing.assert_close(later["rematched"][0], first["fixed"][0])
-    assert later["fixed"][0][1] == first["fixed"][0][1] and later["fixed"][0][0] != first["fixed"][0][0]
+    later, = gold_log_probabilities(frame, [own], anchors=[[dict(first[0], fixed_slot=2), first[1]]])
+    assert [(target["fixed_slot"], target["rematched_slot"]) for target in later] == [(2, 0), (1, 1)]
+    assert [target["rematched_log_p"] for target in later] == [target["fixed_log_p"] for target in first]
+    assert later[1]["fixed_log_p"] == first[1]["fixed_log_p"] and later[0]["fixed_log_p"] != first[0]["fixed_log_p"]
     # A fixed slot the frame does not have gives no number.
-    assert gold_log_probabilities(frame, [own], fixed=[[5, None]])["fixed"][0].tolist() == [-math.inf, -math.inf]
-    # A fact without a first-call slot must not enter the later mean or the moved count.
-    grown = gold_log_probabilities(frame, [own], fixed=[[None, 2]])
-    assert grown["positions"] == [[None, 1]] and grown["moved"] == 1
-    assert grown["rematched"][0][0] == -math.inf
-    torch.testing.assert_close(grown["rematched"][0][1], first["fixed"][0][1])
+    unseen, = gold_log_probabilities(frame, [own], anchors=[[dict(first[0], fixed_slot=5)]])
+    assert unseen[0]["fixed_log_p"] is None and unseen[0]["rematched_slot"] == 0
+    # A fact without an anchor slot stays out of the later placement and scores.
+    grown, = gold_log_probabilities(frame, [own], anchors=[[dict(first[1], fixed_slot=2)]])
+    assert grown == [dict(first[1], fixed_slot=2, fixed_log_p=grown[0]["fixed_log_p"])]
+
+
+def test_nonanchor_fact_cannot_take_the_slot_of_a_gold_likelihood_target():
+    found = model().eval()
+    own = document("abcdef", facts=((0, 1, 1), (1, 2, 2)))
+    encoded, *_ = encode_microbatch(found, [own], Microbatch(((0,),), 8, 1, False), torch.randn(3, 4), 0,
+                                    lambda name: nullcontext())
+    slots = SlotLayout.from_rows([[(0, 0)]], encoded.layout)
+
+    def frame(relation, supplied=False):
+        values = torch.tensor([[[relation, -1, -1, -1, -1]]])
+        exact = torch.tensor([[[supplied, False, False, False, False]]])
+        with torch.no_grad():
+            return found.denoise(encoded, FieldState(values, exact), slots, torch.ones(1, 1, 1, dtype=torch.bool))
+
+    anchor, = gold_log_probabilities(frame(2), [own])
+    assert [(target["fact"], target["fixed_slot"]) for target in anchor] == [((1, 2, 2), 0)]
+    (later,), = gold_log_probabilities(frame(1), [own], anchors=[anchor])
+    assert (later["fact"], later["fixed_slot"], later["rematched_slot"]) == ((1, 2, 2), 0, 0)
+    assert math.isfinite(later["fixed_log_p"]) and later["rematched_log_p"] == later["fixed_log_p"]
+    (impossible,), = gold_log_probabilities(frame(1, supplied=True), [own], anchors=[anchor])
+    assert impossible["fixed_log_p"] == -math.inf
+    assert impossible["rematched_slot"] is None and impossible["rematched_log_p"] is None
 
 
 def trainer(found, own, step=12):

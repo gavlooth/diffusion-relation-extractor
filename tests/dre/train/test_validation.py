@@ -57,9 +57,10 @@ def test_paired_validation_preserves_judged_coverage_and_gold_denominators():
         step = new_step()
         step.update(counts=counts, reference_targets=12, labelled_facts=fixed, rematched_assigned=rematched,
                     right_slots=counts[0], wrong_slots=counts[1], unjudged_slots=unjudged,
-                    gold_likelihood_unavailable_documents=1)
+                    rematched_missing_targets=fixed - rematched, gold_likelihood_unavailable_documents=1)
         row = step_report(step)
-        return dict(row, f1_ci95=None, fixed_target_gold_log_p_ci95=None, rematched_gold_log_p_ci95=None)
+        return dict(row, f1_ci95=None, fixed_target_gold_log_p_ci95=None, rematched_gold_log_p_ci95=None,
+                    paired_fixed_targets=4, paired_rematched_targets=2)
 
     pair = dict(first=endpoint([2, 1, 10], 4, 3, 5), terminal=endpoint([4, 2, 8], 4, 2, 6),
                 documents_left_out=0, differences=dict.fromkeys(("f1", "fixed_target_gold_log_p", "rematched_gold_log_p")))
@@ -69,6 +70,8 @@ def test_paired_validation_preserves_judged_coverage_and_gold_denominators():
     assert (terminal["judged_emitted_facts"], terminal["unjudged_emitted_facts"]) == (6, 6)
     assert (first["reference_targets"], first["labelled_facts"], first["rematched_assigned"]) == (12, 4, 3)
     assert (terminal["reference_targets"], terminal["labelled_facts"], terminal["rematched_assigned"]) == (12, 4, 2)
+    assert (first["rematched_missing_targets"], terminal["rematched_missing_targets"]) == (1, 2)
+    assert first["paired_rematched_targets"] == terminal["paired_rematched_targets"] == 2
     assert terminal["gold_likelihood_unavailable_documents"] == 1
 
 
