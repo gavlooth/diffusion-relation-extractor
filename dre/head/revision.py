@@ -12,7 +12,6 @@ from torch import nn
 from torch.nn import functional as F
 
 from dre.encoder.kron_hola import RmsNorm
-from dre.head.keep import pool_spans
 from dre.head.rules import HeldScope
 
 
@@ -21,16 +20,16 @@ REVISION_KINDS = (("held_supplied_present", 15), ("previous_attempt", 12), ("lev
 
 def group_masks(held, supplied, no_relation):
     """Leave alone, subject pair, object pair, whole fact; duplicate groups occur once."""
-    masks = [0, -1, -1, -1]
-    seen = {0}
-    for action, members in enumerate(((1, 2), (3, 4), tuple(range(5))), 1):
-        if action < 3 and held[0] in (None, no_relation):
-            continue
-        mask = sum(1 << f for f in members if held[f] is not None and not supplied[f])
-        if mask not in seen:
-            masks[action] = mask
-            seen.add(mask)
-    return masks
+    free = sum(1 << f for f, (value, fixed) in enumerate(zip(held, supplied, strict=True))
+               if value is not None and not fixed)
+    return list(_action_masks(free, held[0] not in (None, no_relation)))
+
+
+def _action_masks(free, positive):
+    subject = (free & 6) * positive
+    object_ = (free & 24) * positive
+    return (free * 0, subject - 1 * (subject == 0), object_ - 1 * (object_ == 0),
+            free - (free + 1) * ((free == 0) | (free == subject) | (free == object_)))
 
 
 def revision_target(held, supplied, facts, no_relation, *, fully_labelled, facts_fit=True):
@@ -129,69 +128,49 @@ def revision_loss(network, records, documents):
 
 def chosen_scopes(logits, masks, slots, rows):
     result = [[] for _ in range(rows)]
-    for (row, slot), action, own in zip(slots, logits.argmax(-1).tolist(), masks.tolist(), strict=True):
-        mask = own[action]
+    selected = masks.gather(1, logits.argmax(-1, keepdim=True)).squeeze(1).tolist()
+    for (row, slot), mask in zip(slots, selected, strict=True):
         if mask > 0:
             result[row].append(HeldScope(slot, tuple(bool(mask >> f & 1) for f in range(5))))
     return result
 
 
-def revision_inputs(process, frame, held, supplied, document_memory):
-    """Explicit held/returned text, boundary tokens, slot history and document memory.
-
-    Missing endpoints use zero vectors and explicit presence flags; no sampled value
-    is substituted for a missing member. Input graphs stop at the policy, as for keep.
-    """
-    addresses = [(row, slot) for row, own in enumerate(held)
-                 if not process.done[row]
-                 for slot, values in enumerate(own)
-                 if any(value is not None and not fixed for value, fixed in zip(values, supplied[row][slot], strict=True))]
-    if not addresses:
+def revision_inputs(process, frame, document_memory, span_source):
+    """Held/returned text, boundary tokens, slot history and document memory."""
+    host_values, host_supplied = frame.observations
+    active = torch.tensor([not done for done in process.done])
+    addresses = (active[:, None] & ((host_values >= 0) & ~host_supplied).any(-1)).nonzero()
+    if not len(addresses):
         return None
     source = process.encoded.h_final
     device = source.device
-    row_at = torch.tensor([row for row, _ in addresses], device=device)
-    slot_at = torch.tensor([slot for _, slot in addresses], device=device)
-    zero = source.new_zeros(source.shape[-1])
-    current = [held[row][slot] for row, slot in addresses]
-    returned = [process.retry_values[row, slot].tolist() if slot < process.retry_values.shape[1] else [-1] * 5
-                for row, slot in addresses]
+    row_at, slot_at = addresses.to(device).unbind(1)
+    current = process.state.values[row_at, slot_at]
+    supplied = process.state.supplied[row_at, slot_at]
+    returned = process.retry_values[row_at, slot_at]
+    no_relation = process.model.no_relation
 
-    def relation(values):
-        return torch.stack([zero if own[0] is None or own[0] < 0 else process.encoded.relations[own[0]] for own in values])
+    def content(values):
+        relation = values[:, 0]
+        vector = process.encoded.relations[relation.clamp_min(0)].masked_fill((relation < 0)[:, None], 0.)
+        spans, _, _ = span_source.pool_spans(row_at, values[:, 1:].unflatten(-1, (2, 2)), relation != no_relation)
+        return vector, *spans.unbind(1)
 
-    def spans(values, start):
-        return pool_spans(source, [process._span(row, [(-1 if v is None else v) for v in own[start:start + 2]])
-                                  if own[0] != process.model.no_relation else None
-                                  for (row, _), own in zip(addresses, values, strict=True)])
-
-    blocks = [frame.hidden[row_at, slot_at], relation(current), spans(current, 1), spans(current, 3)]
-    for field in range(1, 5):
-        vectors = []
-        for (row, _), own in zip(addresses, current, strict=True):
-            value = own[field]
-            points = process.encoded.boundary_points[row].get(value, ()) if value is not None else ()
-            tokens = sorted({point.token for point in points if point.token < source.shape[1]})
-            vectors.append(source[row, tokens].mean(0) if tokens and own[0] != process.model.no_relation else zero)
-        blocks.append(torch.stack(vectors))
-    blocks.extend((relation(returned), spans(returned, 1), spans(returned, 3)))
-    memory = source.new_zeros(len(addresses), process.model.keep.width)
-    history, flags, progress = [], [], []
-    for index, ((row, slot), own) in enumerate(zip(addresses, current, strict=True)):
-        present = [v is not None for v in own]
-        flags.append(present + supplied[row][slot] + [v is not None and (f == 0 or own[0] != process.model.no_relation)
-                                                     for f, v in enumerate(own)])
-        if slot < process.keep_memory.shape[1]:
-            memory[index] = process.model.keep.previous_states(process.keep_memory[row, slot:slot + 1],
-                                                               process.keep_fresh[row, slot:slot + 1])[0]
-            attempt = process.retry_fields[row, slot].tolist()
-            history.append(attempt + process.keep_decisions[row, slot].tolist() +
-                           [float(process.retry_accepted[row, slot]), float(any(attempt))])
-        else:
-            memory[index] = process.model.keep.initial
-            history.append([0.] * 12)
-        progress.append([process.levels[row], math.log1p(process.calls[row])])
-    blocks.extend((memory, document_memory[row_at], source.new_tensor(flags), source.new_tensor(history), source.new_tensor(progress)))
-    masks = torch.tensor([group_masks(own, supplied[row][slot], process.model.no_relation)
-                          for (row, slot), own in zip(addresses, current, strict=True)], device=device)
-    return RevisionExamples(torch.cat(blocks, -1).detach(), masks, addresses, held, supplied)
+    present = current >= 0
+    endpoint_present = present[:, 1:] & (current[:, :1] != no_relation)
+    boundary = span_source.boundary_means(row_at, current[:, 1:], endpoint_present)
+    blocks = [frame.hidden[row_at, slot_at], *content(current), *boundary.unbind(1), *content(returned)]
+    memory = process.model.keep.previous_states(process.keep_memory[row_at, slot_at], process.keep_fresh[row_at, slot_at])
+    attempt = process.retry_fields[row_at, slot_at]
+    flags = torch.cat((present, supplied, present[:, :1], endpoint_present), -1).to(source.dtype)
+    history = torch.cat((attempt, process.keep_decisions[row_at, slot_at], process.retry_accepted[row_at, slot_at, None],
+                         attempt.any(-1, keepdim=True)), -1)
+    progress = source.new_tensor([[level, math.log1p(call)]
+                                 for level, call in zip(process.levels, process.calls, strict=True)])[row_at]
+    blocks.extend((memory, document_memory[row_at], flags, history, progress))
+    free = ((present & ~supplied) * (1 << torch.arange(current.shape[1], device=device))).sum(-1)
+    masks = torch.stack(_action_masks(free, (current[:, 0] >= 0) & (current[:, 0] != no_relation)), -1)
+    held = [[list(None if v < 0 else v for v in slot) for slot in row[:count]]
+            for row, count in zip(host_values.tolist(), process.counts, strict=True)]
+    return RevisionExamples(torch.cat(blocks, -1).detach(), masks,
+                            [tuple(address) for address in addresses.tolist()], held, host_supplied.tolist())

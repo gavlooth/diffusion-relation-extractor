@@ -1,14 +1,14 @@
 """Pre-draw repair choices, joint alias labels and isolated policy gradients."""
 
 import math
-from types import MethodType, SimpleNamespace
+from types import SimpleNamespace
 
 import torch
 from torch.func import functional_call
 
-from dre.head.keep import GoldFact
+from dre.head.keep import GoldFact, SourceSpans
 from dre.circuit.evidence import Point
-from dre.extract.reverse import ReverseProcess
+from dre.head.state import FieldState
 from dre.head.revision import (RevisionExamples, RevisionNetwork, RevisionRecord, chosen_scopes, group_masks,
                                revision_inputs, revision_loss, revision_target)
 
@@ -117,12 +117,13 @@ def test_inputs_read_lone_held_endpoints_and_prior_returns_without_a_source_grad
         keep_decisions=torch.zeros(2, 1, 5), retry_values=torch.tensor([[[1, 0, 2, 1, 3]]] * 2),
         retry_fields=torch.tensor([[[False, True, True, False, False]]] * 2),
         retry_accepted=torch.tensor([[0.], [1.]]), levels=[.5, .25], calls=[1, 2])
-    process._span = MethodType(ReverseProcess._span, process)
-    held = [[[1, 1, None, None, None]], [[1, 2, None, None, None]]]
-    supplied = [[[False] * 5]] * 2
-    frame = SimpleNamespace(hidden=torch.randn(2, 1, 3))
+    process.counts = [1, 1]
+    process.state = FieldState(torch.tensor([[[1, 1, -1, -1, -1]], [[1, 2, -1, -1, -1]]]),
+                               torch.zeros(2, 1, 5, dtype=torch.bool))
+    frame = SimpleNamespace(hidden=torch.randn(2, 1, 3), observations=(process.state.values, process.state.supplied))
+    spans = SourceSpans(source, process.token_offsets, process.boundaries, process.encoded.boundary_points)
     document = torch.randn(2, 2, requires_grad=True)
-    examples = revision_inputs(process, frame, held, supplied, document)
+    examples = revision_inputs(process, frame, document, spans)
     blocks = examples.inputs[:, :33].reshape(2, 11, 3)
     torch.testing.assert_close(blocks[0, 2], torch.zeros(3))  # no invented full subject span
     torch.testing.assert_close(blocks[0, 4], source[0, 1])  # the held start's own token

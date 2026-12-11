@@ -79,25 +79,19 @@ def count_scalars(measures: StateMeasures, context: CountContext):
             log(m.resolved), log(m.unresolved), log(m.slots), log(m.empty_mass), context.level, math.log1p(context.call)]
 
 
-def count_conditioning(tokens, legal_labels, labels, observed, slot_empty, relation_collisions):
-    partial = 0.
-    for right, empty in enumerate(slot_empty):
-        present = 1 - empty
-        if present <= 0:
-            continue
-        for other, previous_empty in zip(observed[:right], slot_empty[:right]):
-            matching = 0
-            for a, b in zip(observed[right], other):
-                if a is not None and b is not None:
-                    if a != b:
-                        matching = 0
-                        break
-                    matching += 1
-            partial += matching / 5 * present * max(1 - previous_empty, 0.)
-    slots = len(slot_empty)
-    pairs = slots * (slots - 1) / 2
-    return [math.log1p(tokens), max(legal_labels - 1, 0) / (labels - 1) if labels > 1 else 0.,
-            relation_collisions / pairs if pairs else 0., partial / slots if slots else 0.]
+def count_conditioning(relation, held, no_relation, valid):
+    """Empty masses, relation collisions and partial-tuple matches for every chain row."""
+    empty = relation[..., no_relation]
+    positive = relation.clone().masked_fill_(~valid.unsqueeze(-1), 0.)
+    positive[..., no_relation] = 0.
+    collisions = ((positive.sum(1).square().sum(-1) - positive.square().sum((1, 2))) * .5).clamp_min(0)
+    present = (1. - empty.double()).clamp_min(0.).masked_fill(~valid, 0.)
+    known = held >= 0
+    comparable = known[:, :, None] & known[:, None, :]
+    equal = held[:, :, None] == held[:, None, :]
+    matching = (equal & comparable).sum(-1).masked_fill((~equal & comparable).any(-1), 0)
+    partial = (matching.double().div(5) * present[:, :, None] * present[:, None, :]).tril(-1).sum((1, 2))
+    return torch.cat((empty.double(), collisions[:, None], partial[:, None]), -1)
 
 
 def count_relation_features(relation, document, documents, no_relation):
@@ -152,16 +146,14 @@ def count_target(missing: int, fully_labelled: bool, support: int):
     return missing if fully_labelled and missing < support else None
 
 
-def missing_count_prior_logits(prior, filled, level, support):
+def missing_count_prior_logits(prior, filled, level, support, counts):
     """NegBin(m; k + n, t * mu/(k+mu)), exact zeros outside legal counts."""
-    width = int(support.max())
-    before = torch.arange(width - 1, dtype=prior.dtype, device=prior.device).unsqueeze(0)
+    before = counts[:, :-1].to(prior.dtype)
     mean, dispersion = prior[:, :1], prior[:, 1:]
     log_ratio = F.logsigmoid(mean.log() - dispersion.log())
     log_level = torch.where(level > 0, level, torch.ones_like(level)).log().unsqueeze(-1)
     increments = (dispersion + filled.unsqueeze(-1) + before).log() - (before + 1).log() + log_ratio + log_level
     logits = torch.cat((prior.new_zeros((len(prior), 1)), increments.cumsum(-1)), -1)
-    counts = torch.arange(width, device=prior.device).unsqueeze(0)
     outside = (counts >= support.unsqueeze(-1)) | ((level == 0).unsqueeze(-1) & (counts != 0))
     return logits.masked_fill(outside, -torch.inf)
 
@@ -219,20 +211,22 @@ class CountNetwork(nn.Module):
         memory = self.document_memory.advance_inputs(previous, current)
         pooled = inputs[0].pooled
         filled = pooled.new_tensor([x.filled for x in inputs])
-        # The learned clock retains positive levels beyond FP32's smallest value.
-        level = torch.tensor([x.level for x in inputs], dtype=torch.float64, device=pooled.device)
-        if ((level < 0) | (level > 1)).any():
+        levels = [x.level for x in inputs]
+        if any(not 0 <= t <= 1 for t in levels):
             raise ValueError("diffusion level must be in [0,1]")
-        support = torch.tensor([x.support() for x in inputs], device=pooled.device)
+        level = torch.tensor(levels, dtype=torch.float64, device=pooled.device)
+        sizes = [x.support() for x in inputs]
+        support = torch.tensor(sizes, device=pooled.device)
         state = self.count_readout_output(F.gelu(self.count_readout_second(F.gelu(self.count_readout_first(
             torch.cat((memory, current), -1))))))
         channel = torch.arange(self.value_dim, device=pooled.device)
         frequency = 10000. ** ((2 * (channel // 2)).double() / self.value_dim)
-        angle = torch.arange(int(support.max()), device=pooled.device).double().unsqueeze(-1) / frequency
+        counts = torch.arange(max(sizes), device=pooled.device).unsqueeze(0)
+        angle = counts.transpose(0, 1).double() / frequency
         fourier = torch.where(channel % 2 == 0, angle.sin(), angle.cos()).to(pooled.dtype)
         values = self.count_value_out(F.gelu(self.count_value_in(fourier)))
         prior = self.document_count_prior([x.key for x in inputs])
-        logits = missing_count_prior_logits(prior, filled, level, support) + state @ values.t()
+        logits = missing_count_prior_logits(prior, filled, level, support, counts) + state @ values.t()
         return logits.log_softmax(-1), memory
 
     def forward(self, inputs: list[CountLawInput], previous=None):

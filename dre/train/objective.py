@@ -127,7 +127,7 @@ def _resized(process, counts):
         soft = SoftMask(**parts)
     process.state = FieldState(values, supplied, soft)
     process.counts = list(counts)
-    process.slots = SlotLayout.from_rows([[(0, slot) for slot in range(count)] for count in counts], process.encoded.layout)
+    process.slots = SlotLayout.from_counts(counts, process.encoded.layout)
     process.legal = process._legal()
 
 

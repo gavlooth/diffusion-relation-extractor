@@ -175,11 +175,11 @@ def test_each_output_score_is_the_same_circuits_exact_fact_probability():
         pass_ = frame.field_laws()[0]
         target = [Values((result.drawn[0][0],)), *frame.evidence()[0].fields[0][1:]]
         query = SlotQuery(0, target, frame.evidence()[0].fields[0])
-        log = slot_queries(pass_, 0, [query], []).log_evidence[0] - float(pass_.forward.log_evidence[0])
+        log = slot_queries(pass_, [[query]]).log_evidence[0] - pass_.forward.log_evidence[0]
     assert result.drawn[0][0] in (1, 2)
     assert result.drawn[0][1:] == [0, 1, 2, 3]
     assert 0 < result.scores[0] < 1
-    assert result.scores[0] == pytest.approx(torch.tensor(log).exp().item())
+    assert result.scores[0] == pytest.approx(log.exp().item())
 
 
 @torch.no_grad()

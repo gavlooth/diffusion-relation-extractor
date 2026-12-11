@@ -11,7 +11,9 @@ from torch.func import functional_call
 from dre.head.count import (CountContext, CountLawInput, CountNetwork, CountRecord, DocumentCountKey,
                             count_scalars, count_target, state_measures)
 from dre.head.keep import GoldFact
-from dre.head.rules import opening_decision, slot_birth_plan
+from dre.head.rules import OpeningDecision, slot_birth_plan
+from dre.head.state import FieldState
+from dre.head.trajectory import decision_scalars
 from dre.testing.count_fit import fit_readout, supported_examples
 from dre.train.objective import covered_facts
 
@@ -107,16 +109,17 @@ def test_history_replay_matches_live_reads_and_is_independent_by_document():
 
 
 def test_opening_uses_count_mode_at_ceiling_and_smallest_tie():
-    decision = opening_decision(probabilities=[.1, .2, .35, .35], existing_slots=1, max_slots=4,
-                                level=.5, next_level=.25)
-    assert decision.openings == 2
+    state = FieldState(torch.full((2, 4, 5), -1), torch.zeros(2, 4, 5, dtype=torch.bool))
+    valid = torch.arange(4) < torch.tensor([[1], [4]])
+    logs = torch.tensor([[.1, .2, .35, .35], [.1, .2, .3, .4]], dtype=torch.double).log()
+    _, means, modes = decision_scalars(state, valid, [1, 4], [.5, .5], [1, 1], logs, [[0, 0, 0]] * 2, 4, 0)
+    assert modes.tolist() == [2, 0]
+    decision = OpeningDecision(means[0].item(), modes[0].item(), .25)
     ordinary = slot_birth_plan(existing_slots=1, decision=decision, last=False, at_call_cap=False)
     ceiling = slot_birth_plan(existing_slots=1, decision=decision, last=False, at_call_cap=True)
     terminal = slot_birth_plan(existing_slots=1, decision=decision, last=True, at_call_cap=True)
     assert ordinary.newborn_count == ceiling.newborn_count == 2
     assert ceiling.last and ceiling.cap_terminal and terminal.newborn_count == 0
-    full = opening_decision(probabilities=[1.], existing_slots=4, max_slots=4, level=.5, next_level=.25)
-    assert full.openings == 0
 
 
 def test_positive_clock_levels_do_not_become_the_zero_level_in_the_count_prior():

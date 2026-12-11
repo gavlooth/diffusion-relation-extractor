@@ -5,21 +5,20 @@ draws replacements and compares their probabilities. Hidden fields read the
 full previous circuit law through S1 soft masks (D2, D3, D5).
 """
 
-from collections import Counter
 from dataclasses import dataclass, fields
 import hashlib
 import math
+from weakref import ref
 
 import torch
 
 from dre.circuit.draws import per_document, sample
-from dre.circuit.evidence import HIDDEN, Hidden, Points, Values, field_conjunction
-from dre.circuit.queries import (SlotQuery, condition_pass, proposal_event,
-                                 proposal_log_probabilities, slot_queries)
+from dre.circuit.evidence import field_conjunction
+from dre.circuit.queries import ProposalSource, SlotQuery, condition_pass, proposal_log_probabilities, slot_queries
 from dre.head.count import CountContext
-from dre.head.keep import keep_inputs, keep_slot_scalars, marginal_summaries, pool_spans
+from dre.head.keep import SourceSpans, keep_inputs, keep_slot_scalars, marginal_summaries
 from dre.head.revision import chosen_scopes, revision_inputs
-from dre.head.rules import opening_decision, retry_held_values, slot_birth_plan
+from dre.head.rules import OpeningDecision, retry_held_values, slot_birth_plan
 from dre.head.state import FieldState, SlotLayout, SoftMask
 from dre.head.trajectory import decision_scalars
 
@@ -114,7 +113,7 @@ class ReverseProcess:
         # A row that began a call with no slot left ends for capacity, whichever rule then stops it.
         self.capacity_reached = [False] * self.rows
         self.counts = [0] * self.rows
-        self.slots = SlotLayout.from_rows([[] for _ in seeds], encoded.layout)
+        self.slots = SlotLayout.from_counts(self.counts, encoded.layout)
         self.state = FieldState(torch.full((self.rows, 0, 5), -1, dtype=torch.long, device=model.device),
                                 torch.zeros(self.rows, 0, 5, dtype=torch.bool, device=model.device))
         self.legal = self._legal()
@@ -130,11 +129,20 @@ class ReverseProcess:
         self.count_history = [[] for _ in seeds]
 
     def _legal(self):
-        legal = torch.zeros(*self.slots.slot_valid.shape, self.encoded.relations.shape[0],
-                            dtype=torch.bool, device=self.model.device)
-        for row, labels in enumerate(self.allowed_relations):
-            legal[row, :, labels] = True
-        return legal
+        labels = self.encoded.relations.shape[0]
+        legal = torch.tensor([[label in allowed for label in range(labels)] for allowed in self.allowed_relations],
+                             device=self.model.device)
+        return legal.unsqueeze(1).expand(-1, self.slots.slot_valid.shape[1], -1)
+
+    def _source(self):
+        # A compacted rollout or an attached pass can install new source rows.
+        cached = getattr(self, '_source_cache', None)
+        if cached is None or cached[0]() is not self.encoded:
+            encoded = self.encoded
+            cached = (ref(encoded), ProposalSource(encoded.boundary_alias_host, encoded.boundary_points),
+                      SourceSpans(encoded.h_final, self.token_offsets, self.boundaries, encoded.boundary_points))
+            self._source_cache = cached
+        return cached[1:]
 
     def _evidence(self, frame):
         evidence = frame.evidence()
@@ -149,8 +157,10 @@ class ReverseProcess:
     def prepare_call(self):
         """Differentiable prepass and count pools; query-derived readings stay detached."""
         # Training can install a forward-corrupted state and its slot layout here.
-        self.counts = self.slots.slot_valid.sum(-1).tolist()
-        self.legal = self._legal()
+        if self.slots.prefix_counts is None:
+            self.counts = self.slots.slot_valid.sum(-1).tolist()
+        if self.legal.shape[:2] != self.slots.slot_valid.shape:
+            self.legal = self._legal()
         frame = self.model.denoise(self.encoded, self.state, self.slots, self.legal)
         laws = self._laws(frame) if any(self.counts) else None
         for context, level, call in zip(self.contexts, self.levels, self.calls, strict=True):
@@ -158,28 +168,24 @@ class ReverseProcess:
         inputs, measures = self.model.count_inputs(frame, self.keys, self.contexts, self.max_slots,
                                                     [len(x) for x in self.allowed_relations], laws)
         logs, memory = self.model.count.read(inputs, self.document_memory)
-        probabilities = logs.detach().double().softmax(-1).cpu().tolist()
-        values = self.state.values.tolist()
-        scalar_values = decision_scalars(values=values, supplied=self.state.supplied.tolist(), counts=self.counts,
-            levels=self.levels, calls=self.calls, probabilities=probabilities, previous=self.previous_actions,
-            max_slots=self.max_slots, no_relation=self.model.no_relation)
-        scalars = memory.new_tensor(scalar_values)
+        scalars, expected, openings = decision_scalars(self.state, self.slots.slot_valid, self.counts, self.levels,
+            self.calls, logs, self.previous_actions, self.max_slots, self.model.no_relation)
+        scalars = scalars.to(memory.dtype)
         next_levels = self.model.level_clock(memory, self.levels, scalars,
                                              [self.max_calls - call for call in self.calls])
         stop_logits = self.model.trajectory_stop(memory, scalars)
-        readouts = torch.stack((next_levels, stop_logits.double()), -1).detach().cpu().tolist()
+        readouts = torch.stack((next_levels, stop_logits, expected, openings), -1).detach().tolist()
         births, decisions = [], []
-        for row, own in enumerate(probabilities):
-            self.capacity_reached[row] |= self.counts[row] == self.max_slots
-            probability = own[:self.max_slots - self.counts[row] + 1]
-            total = sum(probability)
-            probability = [p / total for p in probability]
-            next_level, last_logit = readouts[row]
-            decision = opening_decision(probabilities=probability, existing_slots=self.counts[row],
-                                        max_slots=self.max_slots, level=self.levels[row], next_level=next_level)
+        for row, (next_level, last_logit, mean, count) in enumerate(readouts):
+            existing = self.counts[row]
+            self.capacity_reached[row] |= existing == self.max_slots
+            if not 0 < next_level < self.levels[row] <= 1:
+                raise ValueError("diffusion levels must satisfy 0 < next_level < level <= 1")
+            if not math.isfinite(mean):
+                raise ValueError("count law is not normalized")
+            decision = OpeningDecision(mean, int(count), next_level)
             decisions.append(decision)
-            last = last_logit > 0
-            births.append(slot_birth_plan(existing_slots=self.counts[row], decision=decision, last=last,
+            births.append(slot_birth_plan(existing_slots=existing, decision=decision, last=last_logit > 0,
                                           at_call_cap=self.calls[row] + 1 >= self.max_calls))
         return PreparedCall(frame, inputs, measures, logs, laws, births, decisions, memory,
                             scalars, next_levels, stop_logits)
@@ -204,12 +210,10 @@ class ReverseProcess:
         advancing = torch.tensor([not done and not birth.last for done, birth in zip(self.done, prepared.births, strict=True)],
                                  device=self.model.device).unsqueeze(-1)
         self.document_memory = torch.where(advancing, prepared.document_memory.detach(), self.document_memory)
-        next_values = self.state.values.clone()
+        next_values = self.state.values
         revisions = [0] * self.rows
-        held = [[[None if x < 0 else x for x in slot] for slot in row[:count]]
-                for row, count in zip(self.state.values.tolist(), self.counts, strict=True)]
-        fixed = self.state.supplied.tolist()
-        examples = revision_inputs(self, frame, held, fixed, prepared.document_memory)
+        source, spans = self._source()
+        examples = revision_inputs(self, frame, prepared.document_memory, spans) if any(self.counts) else None
         self.revision_examples = examples
         if examples is not None:
             logits = self.model.revision(examples.inputs, examples.masks)
@@ -223,30 +227,26 @@ class ReverseProcess:
                 random_key(seed, 'revision', call)), dtype=torch.float64).tolist()
                 for count, seed, call in zip(self.counts, self.seeds, self.calls, strict=True)]
             retry_evidence = self._evidence(frame)
-            retried = retry_held_values(frame.circuit, retry_evidence, scopes, streams)
+            retried = retry_held_values(frame.circuit, retry_evidence, scopes, streams, source)
             if self.retry_observer is not None:
                 self.retry_observer(frame.circuit, retry_evidence, retried)
-            returned = self._canonical_draws(frame, retried.samples)
-            alias = self.encoded.boundary_alias_host
-            for row, choices in enumerate(retried.selected):
-                for selected, accepted in zip(choices, retried.accepted[row], strict=True):
-                    self.retry_values[row, selected.slot] = next_values.new_tensor(returned[row][selected.slot])
-                    self.retry_fields[row, selected.slot] = next_values.new_tensor(selected.fields, dtype=torch.bool)
-                    self.retry_accepted[row, selected.slot] = float(accepted)
-                    if not accepted:
-                        continue
-                    revisions[row] += 1
-                    for field, free in enumerate(selected.fields):
-                        if free:
-                            event = retried.evidence[row].fields[selected.slot][field]
-                            if isinstance(event, Hidden):
-                                value = -1
-                            elif isinstance(event, Values):
-                                value = event.values[0] if field == 0 else len(self.boundaries[row]) + 1
-                            else:
-                                point = event.points[0]
-                                value = alias[row][point.token][point.byte]
-                            next_values[row, selected.slot, field] = value
+            revisions = [sum(own) for own in retried.accepted]
+            attempts = torch.tensor([(row, choice.slot, accepted, *choice.fields)
+                                     for row, choices in enumerate(retried.selected)
+                                     for choice, accepted in zip(choices, retried.accepted[row], strict=True)])
+            returned = retried.drawn[attempts[:, 0], attempts[:, 1]]
+            packed = torch.cat((attempts, returned), -1).to(self.model.device)
+            rows, slots, accepted = packed[:, :3].unbind(1)
+            selected, returned = packed[:, 3:8].bool(), packed[:, 8:]
+            self.retry_values[rows, slots] = returned
+            self.retry_fields[rows, slots] = selected
+            self.retry_accepted[rows, slots] = accepted.to(self.retry_accepted.dtype)
+            if any(revisions):
+                replacement = returned.clone()
+                replacement[:, 1:].masked_fill_(replacement[:, :1] == self.model.no_relation, -1)
+                next_values = next_values.clone()
+                next_values[rows, slots] = torch.where(selected & accepted[:, None].bool(), replacement,
+                                                     next_values[rows, slots])
         self.accepted_revisions = revisions
         soft = frame.soft_mask(prepared.laws) if prepared.laws is not None and soft_feedback is not False else None
         if soft is not None and not isinstance(soft_feedback, bool):
@@ -256,7 +256,6 @@ class ReverseProcess:
                 mask = enabled.reshape(-1, *([1] * (value.ndim - 1)))
                 fill = -torch.inf if item.name.startswith('evidence_') else 0
                 setattr(soft, item.name, value.masked_fill(~mask, fill))
-        self.state = FieldState(next_values, self.state.supplied, soft)
         for row, (context, birth) in enumerate(zip(self.contexts, prepared.births, strict=True)):
             if not self.done[row] and not birth.last:
                 context.newborn = (birth.first_newborn_id, birth.first_newborn_id + birth.newborn_count)
@@ -265,8 +264,9 @@ class ReverseProcess:
                   for row, (count, birth) in enumerate(zip(self.counts, prepared.births, strict=True))]
         width = max(counts, default=0)
         if counts != self.counts or width != old_width:
-            self.slots = SlotLayout.from_rows([[(0, q) for q in range(count)] for count in counts], self.encoded.layout)
-        self.counts = counts
+            self.slots = SlotLayout.from_counts(counts, self.encoded.layout)
+            self.legal = self._legal()
+            self.counts = counts
         if width != old_width:
             values = next_values.new_full((self.rows, width, 5), -1)
             supplied = torch.zeros_like(values, dtype=torch.bool)
@@ -280,36 +280,40 @@ class ReverseProcess:
                     grown[:, :old_width] = value
                     parts[item.name] = grown
                 soft = SoftMask(**parts)
-            self.state = FieldState(values, supplied, soft)
+            next_values, fixed = values, supplied
+        else:
+            fixed = self.state.supplied
+        self.state = FieldState(next_values, fixed, soft)
         # Forward-corrupted rows and newborn slots share the same logical-slot memory.
         self._grow_decision_memory(width)
-        self.legal = self._legal()
         return self.model.denoise(self.encoded, self.state, self.slots, self.legal)
 
-    def _canonical_draws(self, frame, samples):
-        alias = self.encoded.boundary_alias_host
-        drawn = []
-        for row, sample_ in enumerate(samples):
-            values = []
-            for slot, fact in enumerate(sample_.facts):
-                if fact[0] == self.model.no_relation:
-                    values.append([fact[0]] + [len(self.boundaries[row]) + 1] * 4)
-                else:
-                    values.append([fact[0]] + [alias[row][point.token][point.byte]
-                                               for point in sample_.endpoints[slot]])
-            drawn.append(values)
-        return drawn
-
-    def _span(self, row, pair):
-        boundaries = self.boundaries[row]
-        if any(value < 0 or value >= len(boundaries) for value in pair):
-            return None
-        start, end = [boundaries[v] for v in pair]
-        if start >= end:
-            return None
-        overlap = [i for i, (a, b) in enumerate(self.token_offsets[row])
-                   if (start <= a < end if a == b else a < end and b > start)]
-        return (row, overlap[0], overlap[-1] + 1) if overlap else None
+    def _proposal_queries(self, frame, pass_, samples, source, drawn, drawn_host, offered, active, terminal):
+        """Only circuit events need host objects; select all addresses in row/slot/field order."""
+        empty = drawn[..., 0] == self.model.no_relation
+        pairs = drawn[..., 1:].unflatten(-1, (2, 2))
+        sizes = torch.tensor(list(map(len, self.boundaries)))[:, None, None, None]
+        fact = active & ~empty & (pairs < sizes).all((2, 3)) & (pairs[..., 0] < pairs[..., 1]).all(-1)
+        joint = (offered.sum(-1) >= 2) & ~terminal
+        addresses = torch.stack((joint, fact), -1).nonzero()
+        queries = [[] for _ in self.counts]
+        masks = offered.tolist()
+        endpoint_classes = frame.circuit.classes(1)
+        for row, slot, kind in addresses.tolist():
+            condition = pass_.condition[row].fields[slot]
+            values = drawn_host[row][slot]
+            target = source.events(row, values, samples[row].endpoints[slot], endpoint_classes,
+                                   values[0] == self.model.no_relation, None if kind else masks[row][slot])
+            if not kind:
+                target = [old if event is None else field_conjunction(old, event)
+                          for old, event in zip(condition, target, strict=True)]
+            queries[row].append(SlotQuery(slot, target, condition))
+        log_probabilities = frame.hidden.new_zeros((*drawn.shape[:2], 2), dtype=torch.float64)
+        if len(addresses):
+            answers = slot_queries(pass_, queries)
+            at = addresses.to(self.model.device).unbind(1)
+            log_probabilities[at] = (answers.log_evidence.double() - answers.log_condition[at[0]].double()).clamp_max(0)
+        return log_probabilities[..., 0], log_probabilities[..., 1].exp().masked_fill(~fact.to(self.model.device), 0.), joint
 
     @torch.no_grad()
     def refine(self, frame, prepared):
@@ -318,113 +322,87 @@ class ReverseProcess:
         streams = [torch.rand(per_document(count), generator=generator, dtype=torch.float64).tolist()
                    for count, generator in zip(self.counts, self.generators, strict=True)]
         samples = sample(pass_, streams)
-        drawn = self._canonical_draws(frame, samples)
+        source, spans = self._source()
+        width = self.state.values.shape[1]
+        drawn = source.draws(samples, width, self.model.no_relation)
+        drawn_host = drawn.tolist()
         laws = frame.field_laws(pass_) if any(self.counts) else None
-        offered, requested = [], []
-        held_values = self.state.values.tolist()
-        for row, (sample_, birth) in enumerate(zip(samples, prepared.births, strict=True)):
-            masks, request = [], []
-            for slot, fact in enumerate(sample_.facts):
-                empty = fact[0] == self.model.no_relation
-                closed = held_values[row][slot][0] == self.model.no_relation
-                mask = [not self.done[row] and held_values[row][slot][f] < 0 and not (f and closed)
-                        and not (empty and (f != 0 or slot >= birth.first_newborn_id and not birth.last))
-                        for f in range(5)]
-                masks.append(mask)
-                if not birth.last:
-                    request.extend((slot, f) for f in range(5) if mask[f])
-            offered.append(masks)
-            requested.append(request)
-        alone = proposal_log_probabilities(pass_, laws[1], samples, requested) if laws is not None else [[] for _ in samples]
-        scores, joints = [], []
-        for row, birth in enumerate(prepared.births):
-            if self.done[row]:
-                scores.append([])
-                joints.append({})
-                continue
-            queries, identities = [], []
-            for slot, mask in enumerate(offered[row]):
-                if sum(mask) >= 2 and not birth.last:
-                    target = [field_conjunction(old, proposal_event(pass_, row, slot, f, samples[row])) if mask[f] else old
-                              for f, old in enumerate(evidence[row].fields[slot])]
-                    queries.append(SlotQuery(slot, target, evidence[row].fields[slot]))
-                    identities.append(('joint', slot))
-                fact = drawn[row][slot]
-                if fact[0] != self.model.no_relation and all(v < len(self.boundaries[row]) for v in fact[1:]) and fact[1] < fact[2] and fact[3] < fact[4]:
-                    target = [proposal_event(pass_, row, slot, f, samples[row]) for f in range(5)]
-                    queries.append(SlotQuery(slot, target, evidence[row].fields[slot]))
-                    identities.append(('fact', slot))
-            logs = slot_queries(pass_, row, queries, []).log_evidence if queries else []
-            total = float(pass_.forward.log_evidence[row])
-            row_scores, row_joint = [0.] * self.counts[row], {}
-            for (kind, slot), log in zip(identities, logs, strict=True):
-                log_p = min(log - total, 0.)
-                if kind == 'fact':
-                    row_scores[slot] = math.exp(log_p)
-                else:
-                    row_joint[slot] = log_p
-            scores.append(row_scores)
-            joints.append(row_joint)
-        addresses, spans, before, after = [], [[], []], [], []
-        prior, keep_held, keep_drawn, keep_alone, keep_supplied = [], [], [], [], []
-        fixed = self.state.supplied.tolist()
-        for row, birth in enumerate(prepared.births):
-            if self.done[row] or birth.last:
-                continue
-            duplicates = Counter(tuple(slot) for slot in held_values[row][:self.counts[row]]
-                                 if all(v >= 0 for v in slot) and slot[0] != self.model.no_relation)
-            for slot, mask in enumerate(offered[row]):
-                held = [v >= 0 for v in held_values[row][slot]]
-                if not any(mask) and not any(h and not s for h, s in zip(held, fixed[row][slot], strict=True)):
-                    continue
-                addresses.append((row, slot))
-                fact = drawn[row][slot]
-                pair = [self._span(row, fact[1:3]), self._span(row, fact[3:5])] if fact[0] != self.model.no_relation else [None, None]
-                spans[0].append(pair[0]); spans[1].append(pair[1])
-                lengths = [None if span is None else span[2] - span[1] for span in pair]
-                distance = max(0, pair[0][1] - pair[1][2], pair[1][1] - pair[0][2]) if all(x is not None for x in pair) else 0
-                logs = alone[row][slot]
-                a, b = keep_slot_scalars(held=held, offered=logs, previous=self.keep_decisions[row, slot].tolist(),
-                    empty=fact[0] == self.model.no_relation, spans=lengths, distance=distance, next_level=birth.next_level,
-                    duplicates=duplicates[tuple(fact)], joint=joints[row].get(slot))
-                before.append(a); after.append(b)
-                prior.append(self.keep_decisions[row, slot].tolist())
-                keep_held.append([None if v < 0 else v for v in held_values[row][slot]])
-                keep_drawn.append(fact); keep_alone.append(logs)
-                keep_supplied.append(fixed[row][slot])
-        kept = torch.zeros_like(self.state.supplied)
+        held, supplied = frame.observations
+        slots = torch.arange(width)
+        active = (slots < torch.tensor(self.counts)[:, None]) & ~torch.tensor(self.done)[:, None]
+        terminal = torch.tensor([birth.last for birth in prepared.births])[:, None]
+        starts = torch.tensor([birth.first_newborn_id for birth in prepared.births])[:, None]
+        empty = drawn[..., 0] == self.model.no_relation
+        closed = held[..., 0] == self.model.no_relation
+        offered = active.unsqueeze(-1) & (held < 0)
+        offered[..., 0] &= ~empty | (slots < starts) | terminal
+        offered[..., 1:] &= ~(empty | closed).unsqueeze(-1)
+        joint, scores, has_joint = self._proposal_queries(
+            frame, pass_, samples, source, drawn, drawn_host, offered, active, terminal)
+
+        addresses = (active & ~terminal & (offered | ((held >= 0) & ~supplied)).any(-1)).nonzero()
+        device = self.model.device
+        offered_device = offered.to(device)
+        commit = offered_device & terminal.to(device).unsqueeze(-1)
         examples = None
-        if addresses:
-            row_at = torch.tensor([r for r, _ in addresses], device=self.model.device)
-            slot_at = torch.tensor([q for _, q in addresses], device=self.model.device)
-            relation_rows = self.encoded.relations[torch.tensor([x[0] for x in keep_drawn], device=self.model.device)]
-            summaries = marginal_summaries([laws[2][row_at, slot_at]] +
-                [laws[3][row_at, slot_at, f] for f in range(4)], self.model.no_relation)
-            inputs = keep_inputs(frame.hidden[row_at, slot_at], relation_rows,
-                pool_spans(self.encoded.h_final, spans[0]), pool_spans(self.encoded.h_final, spans[1]),
-                frame.hidden.new_tensor(before), summaries, frame.hidden.new_tensor(after))
+        drawn_device = drawn.to(device)
+        if len(addresses):
+            row_at, slot_at = addresses.to(device).unbind(1)
+            proposed = drawn_device[row_at, slot_at]
+            relation_law = laws[2][row_at, slot_at]
+            endpoint_law = laws[3][row_at, slot_at]
+            alone = proposal_log_probabilities(relation_law, endpoint_law, proposed).double()
+            offered_tensor = offered_device[row_at, slot_at]
+            relation = proposed[:, 0]
+            pooled, first, end = spans.pool_spans(row_at, proposed[:, 1:].unflatten(-1, (2, 2)),
+                                                  relation != self.model.no_relation)
+            lengths = end - first
+            distance = torch.maximum(first[:, 0] - end[:, 1], first[:, 1] - end[:, 0]).clamp_min(0)
+            distance = distance.masked_fill(~(lengths > 0).all(-1), 0)
+            # A positive complete held tuple contributes once, in its own row only.
+            duplicates = (self.state.values[row_at] == proposed.unsqueeze(1)).all(-1).sum(-1)
+            duplicates = duplicates.masked_fill((relation == self.model.no_relation) | (proposed < 0).any(-1), 0)
+            level = alone.new_tensor([math.log1p(-math.log2(birth.next_level)) for birth in prepared.births])[row_at]
+            before, after = keep_slot_scalars(
+                held=self.state.values[row_at, slot_at] >= 0, offered=offered_tensor, logits=alone,
+                previous=self.keep_decisions[row_at, slot_at], empty=relation == self.model.no_relation,
+                lengths=lengths, distance=distance, level=level, duplicates=duplicates,
+                joint=joint[row_at, slot_at], has_joint=has_joint.to(device)[row_at, slot_at])
+            summaries = marginal_summaries([relation_law, *endpoint_law.unbind(1)], self.model.no_relation)
+            inputs = keep_inputs(frame.hidden[row_at, slot_at], self.encoded.relations[relation],
+                                 pooled[:, 0], pooled[:, 1], before, summaries, after)
             previous = self.model.keep.previous_states(self.keep_memory[row_at, slot_at], self.keep_fresh[row_at, slot_at])
-            read = self.model.keep.read_call(self.model.keep(inputs, previous, row_at),
-                torch.tensor([[v is not None for v in own] for own in keep_alone], device=self.model.device))
-            kept[row_at, slot_at] = read.kept
+            read = self.model.keep.read_call(self.model.keep(inputs, previous, row_at), offered_tensor)
+            commit[row_at, slot_at] = offered_tensor & read.kept
             self.keep_memory[row_at, slot_at] = read.step.state
             self.keep_fresh[row_at, slot_at] = False
-            offered_tensor = torch.tensor([[v is not None for v in own] for own in keep_alone], device=self.model.device)
-            self.keep_decisions[row_at, slot_at] = torch.where(offered_tensor & ~read.kept, -1.,
-                torch.where(offered_tensor, 1., 0.)).to(frame.hidden.dtype)
-            examples = KeepExamples(inputs, previous, row_at, read, addresses, keep_held, keep_drawn, keep_alone,
-                                    offered_tensor, keep_supplied)
-        values = self.state.values.clone()
+            self.keep_decisions[row_at, slot_at] = torch.where(offered_tensor, read.kept.to(frame.hidden.dtype) * 2 - 1, 0)
+        totals = commit.sum((1, 2))
+        payload = [totals, scores.flatten()]
+        if len(addresses):
+            payload.append(alone.flatten())
+        readouts = torch.cat(payload).tolist()
+        if len(addresses):
+            first = self.rows + scores.numel()
+            logs = [readouts[i:i + 5] for i in range(first, len(readouts), 5)]
+            own_addresses = [tuple(address) for address in addresses.tolist()]
+            mask = offered[addresses[:, 0], addresses[:, 1]].tolist()
+            alone_host = [[v if yes else None for v, yes in zip(row, eligible, strict=True)]
+                          for row, eligible in zip(logs, mask, strict=True)]
+            held_host = held[addresses[:, 0], addresses[:, 1]].tolist()
+            examples = KeepExamples(inputs, previous, row_at, read, own_addresses,
+                [[None if v < 0 else v for v in slot] for slot in held_host],
+                [drawn_host[row][slot] for row, slot in own_addresses], alone_host, offered_tensor,
+                supplied[addresses[:, 0], addresses[:, 1]].tolist())
+        values = torch.where(commit, drawn_device, self.state.values) if any(readouts[:self.rows]) else self.state.values
         results = []
         for row, birth in enumerate(prepared.births):
-            committed = 0
-            for slot, mask in enumerate(offered[row]):
-                for f, eligible in enumerate(mask):
-                    if eligible and (birth.last or bool(kept[row, slot, f])):
-                        values[row, slot, f] = drawn[row][slot][f]
-                        committed += 1
+            committed = int(readouts[row])
+            at = self.rows + row * width
+            drawn_row = drawn_host[row][:self.counts[row]]
+            row_scores = readouts[at:at + self.counts[row]]
             if not self.done[row]:
-                results.append(StepResult(self.calls[row] + 1, self.levels[row], drawn[row], scores[row], frame,
+                results.append(StepResult(self.calls[row] + 1, self.levels[row], drawn_row, row_scores, frame,
                     evidence, birth, examples, committed, self.accepted_revisions[row],
                     prepared.decisions[row], row))
                 self.previous_actions[row] = [birth.newborn_count, committed, self.accepted_revisions[row]]

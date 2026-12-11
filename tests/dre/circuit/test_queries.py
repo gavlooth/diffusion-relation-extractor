@@ -5,12 +5,13 @@ import math
 import pytest
 import torch
 
-from dre.circuit.draws import per_document, sample
+from dre.circuit.draws import DocumentSample, per_document, sample
 from dre.circuit.evidence import ChainEvidence, Point, Points, Values
 from dre.circuit.oracle import INACTIVE, Toy
-from dre.circuit.queries import (SlotQuery, SlotRoleQuery, condition_pass, marginals, posterior,
-                                 proposal_log_probabilities, role_slot_queries, slot_queries)
+from dre.circuit.queries import (ProposalSource, SlotQuery, SlotRoleQuery, canonical_marginals, condition_pass,
+                                 marginals, posterior, proposal_log_probabilities, role_slot_queries, slot_queries)
 
+from test_gradients import batch, shared_toys
 from test_log_evidence import conditions
 
 TOLERANCE = 1e-10
@@ -55,7 +56,7 @@ def test_slot_queries_equal_enumeration(name):
         SlotQuery(0, [Values((0,))] + [Values((toy.tokens,))] * 4, list(condition.fields[0])),
         SlotQuery(0, list(condition.fields[0]), [Values((1,))] + list(condition.fields[0][1:])),
     ]
-    answers = slot_queries(pass_, 0, queries, queries)
+    answers = slot_queries(pass_, [queries], [queries])
     for query, log_z, law in zip(queries, answers.log_evidence, answers.relation):
         evidence, own_condition = condition.copy(), condition.copy()
         evidence.fields[query.slot] = list(query.evidence)
@@ -67,6 +68,39 @@ def test_slot_queries_equal_enumeration(name):
         reference = _relation_law(toy, evidence, _merged(condition, own_condition, query.slot), query.slot)
         assert max(abs(x - y) for x, y in zip(law, reference)) < TOLERANCE
     assert abs(answers.log_condition[0] - toy.log_mass(condition, condition)) < TOLERANCE
+
+
+def test_slot_queries_preserve_order_and_distinct_document_tables():
+    first, second = shared_toys()
+    condition = [ChainEvidence.hidden(2), ChainEvidence.hidden(1)]
+    queries = [[SlotQuery(slot, [Values((label,)), *condition[d].fields[slot][1:]],
+                          condition[d].fields[slot])
+                for slot, label in slots] for d, slots in enumerate((((1, 2), (0, 1)), ((0, 2),)))]
+    together = slot_queries(condition_pass(batch([first, second], 2), condition), queries, queries)
+    apart = [slot_queries(condition_pass(toy.call(), [own]), [targets], [targets])
+             for toy, own, targets in zip((first, second), condition, queries, strict=True)]
+    torch.testing.assert_close(together.log_evidence, torch.cat([x.log_evidence for x in apart]),
+                               atol=TOLERANCE, rtol=0)
+    torch.testing.assert_close(together.relation, torch.cat([x.relation for x in apart]),
+                               atol=TOLERANCE, rtol=0)
+
+
+def test_proposals_score_every_boundary_alias_and_empty_inactive_mass():
+    toy = Toy.random(101, soft=True)
+    toy.canonical_alias = torch.tensor([[0, -1], [0, 1], [2, -1]])
+    source = ProposalSource(toy.canonical_alias.unsqueeze(0))
+    empty, inactive = toy.no_relation, toy.tokens
+    drawn = DocumentSample(1, [[1, 1, 1, 1, 1], [empty] + [inactive] * 4],
+                           [[Point(1, 0)] * 4, [Point(inactive, 0)] * 4])
+    ids = source.draws([drawn], 2, empty)
+    law = posterior(condition_pass(toy.call(), [ChainEvidence.hidden(2)]))
+    canonical = canonical_marginals(law, toy.canonical_alias.unsqueeze(0), 3, empty)
+    scores = proposal_log_probabilities(law.log_relation, torch.stack(canonical.log_endpoints, -2), ids)
+    for field in range(4):
+        torch.testing.assert_close(scores[0, 0, field + 1], law.log_aliases[field][0, 0, :2, 0].logsumexp(0))
+    torch.testing.assert_close(scores[0, 1], law.log_relation[0, 1, empty].expand_as(scores[0, 1]))
+    events = source.events(0, ids[0, 0].tolist(), drawn.endpoints[0], inactive, False)
+    assert events[1:] == [Points((Point(0, 0), Point(1, 0)))] * 4
 
 
 def test_role_slot_queries_equal_enumeration_of_pair_unions():
@@ -121,10 +155,6 @@ def test_draws_follow_the_exact_law(name):
         p = float(flat[i])
         spread = math.sqrt(max(p * (1 - p), 1e-12) / draws)
         assert abs(counts.get(key, 0) / draws - p) < 5 * spread + 1e-3
-    law = posterior(pass_)
-    scores = proposal_log_probabilities(pass_, law, [drawn], [[(q, f) for q in range(2) for f in range(5)]])
-    for q in range(2):
-        assert scores[0][q][0] == pytest.approx(float(law.log_relation[0, q, drawn.facts[q][0]]), abs=TOLERANCE)
 
 
 def _revealed_small(toy):

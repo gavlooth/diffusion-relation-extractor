@@ -2,6 +2,7 @@
 
 import math
 
+import torch
 from torch import nn
 from torch.nn import functional as F
 
@@ -11,27 +12,26 @@ DECISION_SCALARS = ('level', 'log_call', 'room_share', 'slot_share', 'hidden_sha
                     'log_previous_births', 'log_previous_keeps', 'log_previous_revisions')
 
 
-def decision_scalars(*, values, supplied, counts, levels, calls, probabilities, previous,
-                     max_slots, no_relation):
-    """Current eligible fields/count law and raw previous-call observations, per row."""
-    result = []
-    for row, count in enumerate(counts):
-        hidden, held = 0, 0
-        for slot, fixed in zip(values[row][:count], supplied[row][:count], strict=True):
-            for field, (value, given) in enumerate(zip(slot, fixed, strict=True)):
-                if given or field and slot[0] == no_relation:
-                    continue
-                hidden += value < 0
-                held += value >= 0
-        law = probabilities[row][:max_slots - count + 1]
-        total = sum(law)
-        law = [value / total for value in law]
-        mean = sum(index * mass for index, mass in enumerate(law))
-        variance = sum((index - mean) ** 2 * mass for index, mass in enumerate(law))
-        result.append([levels[row], math.log1p(calls[row]), (max_slots-count)/max_slots, count/max_slots,
-                       hidden/(5*max_slots), held/(5*max_slots), law[0], mean/max_slots,
-                       variance/(max_slots*max_slots), *[math.log1p(value) for value in previous[row]]])
-    return result
+def decision_scalars(state, valid, counts, levels, calls, log_probabilities, previous, max_slots, no_relation):
+    """Current eligible fields, legal count law and previous-call observations."""
+    device = log_probabilities.device
+    count = torch.tensor(counts, device=device)
+    remaining = max_slots - count
+    choices = torch.arange(log_probabilities.shape[1], device=device)
+    law = log_probabilities.detach().double().masked_fill(choices > remaining[:, None], -torch.inf).softmax(-1)
+    mean = (law * choices).sum(-1)
+    variance = (law * (choices - mean[:, None]).square()).sum(-1)
+    free = ~state.supplied & valid.unsqueeze(-1)
+    holds = state.values >= 0
+    fields = torch.arange(state.values.shape[-1], device=device)
+    free = free & ((fields == 0) | (state.values[..., :1] != no_relation))
+    hidden = (free & ~holds).sum((1, 2)).double() / (5 * max_slots)
+    held = (free & holds).sum((1, 2)).double() / (5 * max_slots)
+    progress = law.new_tensor([[level, math.log1p(call)] for level, call in zip(levels, calls, strict=True)])
+    history = law.new_tensor([[math.log1p(value) for value in own] for own in previous])
+    details = torch.stack((remaining.double() / max_slots, count.double() / max_slots,
+                           hidden, held, law[:, 0], mean / max_slots, variance / (max_slots * max_slots)), -1)
+    return torch.cat((progress, details, history), -1), mean, law.argmax(-1)
 
 
 class MemoryReadout(nn.Module):

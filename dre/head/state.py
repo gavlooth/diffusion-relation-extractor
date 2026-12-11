@@ -15,6 +15,7 @@ class SlotLayout:
     slot_valid: torch.Tensor  # [B, Q]
     first: torch.Tensor  # [B, Q], first source token
     last: torch.Tensor  # [B, Q], last source token, inclusive
+    prefix_counts: tuple[int, ...] | None = None  # one-document rows with logical IDs 0..count-1
 
     @classmethod
     def from_rows(cls, rows, batch_layout, slots_per_row=None, device=None):
@@ -41,6 +42,20 @@ class SlotLayout:
                 first[row, index] = document_starts[global_index]
                 last[row, index] = document_ends[global_index]
         return cls(*(value.to(device) for value in (document, global_document, logical, document >= 0, first, last)))
+
+    @classmethod
+    def from_counts(cls, counts, batch_layout):
+        """Prefix slots for the one-document rows used by the reverse process."""
+        positions = torch.arange(max(counts, default=0), device=batch_layout.document_start.device)
+        numbers = torch.tensor(counts, device=positions.device)
+        valid = positions < numbers[:, None]
+        rows = torch.arange(len(counts), device=positions.device)[:, None]
+        return cls(torch.zeros_like(valid, dtype=torch.long).masked_fill_(~valid, -1),
+                   rows.expand_as(valid).masked_fill(~valid, -1),
+                   positions.expand_as(valid).masked_fill(~valid, -1), valid,
+                   batch_layout.document_start[:, None].expand_as(valid).masked_fill(~valid, 0),
+                   batch_layout.document_end[:, None].expand_as(valid).masked_fill(~valid, batch_layout.tokens - 1),
+                   tuple(counts))
 
     def token_outside(self, tokens: int) -> torch.Tensor:
         positions = torch.arange(tokens, device=self.first.device).view(1, 1, -1)
@@ -148,14 +163,10 @@ class SoftMask:
             raise ValueError("alias marginals must have shape [B,Q,4,T,C] or [B,Q,4,T+1,C]")
         probability = alias_log.exp()
         token = probability.sum(-1)
+        valid = layout.slot_valid.unsqueeze(-1)
+        counts = support.boundary_counts[layout.document_index.clamp_min(0)][:, :, None, None].expand(-1, -1, 4, 1)
         if token.shape[-1] == tokens:
-            none_mass = canonical_log.new_zeros(batch, queries, 4, 1)
-            for row in range(batch):
-                for query in range(queries):
-                    doc = int(layout.document_index[row, query])
-                    if doc >= 0:
-                        count = int(support.boundary_counts[doc])
-                        none_mass[row, query] = canonical_log[row, query, :, count:count + 1].exp()
+            none_mass = canonical_log.gather(-1, counts).exp().masked_fill(~valid.unsqueeze(-1), 0.)
             token = torch.cat((token, none_mass), -1)
         byte = probability[..., :tokens, :].sum(-2)
         rank = int(source_values.shape[-1] ** 0.5 + 0.999999)
@@ -165,16 +176,10 @@ class SoftMask:
         basis = token_values * offsets[None, None, None, :, :]
         interactions = torch.einsum("bqftc,bqtcr->bqfr", alias_probability,
                                     basis.expand(batch, queries, tokens, classes, rank))
-        inactive = canonical_log.new_zeros(batch, queries, 4)
-        endpoint_entropy = canonical_log.new_zeros(batch, queries, 4)
-        evidence = canonical_log.clone()
-        for row in range(batch):
-            for query in range(queries):
-                doc = int(layout.document_index[row, query])
-                if doc >= 0:
-                    inactive_index = int(support.boundary_counts[doc]) + 1
-                    inactive[row, query] = canonical_log[row, query, :, inactive_index].exp()
-                    evidence[row, query, :, inactive_index] = -torch.inf
+        inactive_at = counts + 1
+        inactive = canonical_log.gather(-1, inactive_at).squeeze(-1).exp().masked_fill(~valid, 0.)
+        inactive_column = (torch.arange(canonical_log.shape[-1], device=canonical_log.device) == inactive_at)
+        evidence = canonical_log.masked_fill(inactive_column & valid.unsqueeze(-1), -torch.inf)
         finite = torch.isfinite(evidence)
         has_mass = finite.any(-1, keepdim=True)
         normalizer = torch.logsumexp(torch.where(has_mass, evidence, torch.zeros_like(evidence)), -1, keepdim=True)

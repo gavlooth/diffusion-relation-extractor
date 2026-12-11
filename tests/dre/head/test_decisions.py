@@ -18,7 +18,7 @@ from dre.head.keep import (GoldFact, KeepNetwork, KeepStep, keep_input_hidden, k
                            keep_level_column, keep_loss, keep_loss_term, keep_slot_scalars,
                            keep_target, marginal_summaries, others_mean,
                            right_together, set_loss, slots_that_can_close)
-from dre.head.rules import accepts_retry, opening_decision, slot_birth_plan
+from dre.head.rules import OpeningDecision, accepts_retry, slot_birth_plan
 from dre.testing.gradients import assert_gradients
 
 
@@ -194,11 +194,15 @@ def test_keep_loss_derivative_at_zero_and_weighted_set_loss():
 
 
 def test_feature_transforms_and_executed_newborn_interval():
-    before, after = keep_slot_scalars(held=[False]*5, offered=[-math.inf, None, -2., None, None], previous=[0.]*5,
-                                     empty=False, spans=(2, 3), distance=4, next_level=.25, duplicates=2, joint=-4.)
-    assert len(before) == 27 and len(after) == 11
+    before, after = keep_slot_scalars(held=torch.zeros(1, 5, dtype=torch.bool),
+        offered=torch.tensor([[True, False, True, False, False]]),
+        logits=torch.tensor([[-math.inf, 0., -2., 0., 0.]]), previous=torch.zeros(1, 5), empty=torch.tensor([False]),
+        lengths=torch.tensor([[2, 3]]), distance=torch.tensor([4]), level=torch.tensor([math.log(3)]),
+        duplicates=torch.tensor([2]), joint=torch.tensor([-4.]), has_joint=torch.tensor([True]))
+    assert before.shape == (1, 27) and after.shape == (1, 11)
     assert keep_input_hidden(keep_input_width(7)) == 7 and keep_level_column(7) == 72
-    assert after[0] == pytest.approx(math.log(3))
+    assert after[0, 0] == pytest.approx(math.log(3))
+    assert before[0, 19] == pytest.approx(math.exp(-2))
     laws = [torch.tensor([[0., -torch.inf]])] * 5
     assert torch.isfinite(marginal_summaries(laws, 0)).all()
     context = CountContext()
@@ -211,9 +215,7 @@ def test_feature_transforms_and_executed_newborn_interval():
 
 
 def test_last_call_and_ceiling_are_distinct_and_retry_requires_real_improvement():
-    decision = opening_decision(probabilities=[0., 0., 0., 1.], existing_slots=0, max_slots=3, level=1., next_level=.5)
-    assert decision.openings == 3
-    assert decision.next_level == .5
+    decision = OpeningDecision(3., 3, .5)
     assert slot_birth_plan(existing_slots=0, decision=decision, last=False, at_call_cap=True).newborn_count == 3
     assert slot_birth_plan(existing_slots=0, decision=decision, last=True, at_call_cap=True).newborn_count == 0
     assert accepts_retry(old_log_probability=-math.inf, proposed_log_probability=-2, same_event=False, log_normaliser=-3, slots=2)
