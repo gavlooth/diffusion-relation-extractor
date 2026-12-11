@@ -194,7 +194,7 @@ def trace_summary(path, wall_s):
         start, duration = event['ts'], event['dur']
         end = start + duration
         category, name = event.get('cat'), event['name']
-        if name.startswith('dre:'):
+        if category == 'user_annotation' and name.startswith('dre:'):
             ranges[name[4:]].append((start, end))
         elif category in ('kernel', 'gpu_memcpy', 'gpu_memset'):
             device.append((start, end))
@@ -214,21 +214,31 @@ def trace_summary(path, wall_s):
     launch_times.sort()
     kernels.sort()
     kernel_starts = [start for start, _ in kernels]
+    sync_starts = sorted(start for start, _ in sync_times)
+
+    def starting_in(starts, spans):
+        return sum(bisect_left(starts, end) - bisect_left(starts, start) for start, end in spans)
+
+    ranges = {name: merge(intervals) for name, intervals in ranges.items()}
     # Device work executed during the CPU scope, not necessarily launched by it.
     phases = {}
-    for name, intervals in ranges.items():
-        spans = merge(intervals)
+    for name, spans in ranges.items():
         seconds = sum(t - s for s, t in spans) / 1e6
         device_s = overlap(spans, gpu_union) / 1e6
         phases[name] = dict(seconds=seconds, device_overlap_s=device_s,
                             kernel_overlap_s=overlap(spans, kernel_union) / 1e6,
                             runtime_sync_overlap_s=overlap(spans, sync_union) / 1e6,
-                            kernel_starts=sum(bisect_left(kernel_starts, t) - bisect_left(kernel_starts, s)
-                                              for s, t in spans))
+                            runtime_sync_calls=starting_in(sync_starts, spans),
+                            kernel_starts=starting_in(kernel_starts, spans))
         if name.startswith('inference_call_'):
             phases[name]['call_split_s'] = {
-                part: overlap(spans, merge(ranges[part])) / 1e6
+                part: overlap(spans, ranges.get(part, [])) / 1e6
                 for part in ('prepare_call', 'apply_openings', 'refine')
+            }
+        elif name == 'train_own_trajectory':
+            phases[name]['operation_split_s'] = {
+                part: overlap(spans, intervals) / 1e6
+                for part, intervals in ranges.items() if not part.startswith(('train_', 'workload'))
             }
     busy = sum(t - s for s, t in gpu_union) / 1e6
     return dict(device_busy_s=busy, device_busy_pct=100 * busy / wall_s,
