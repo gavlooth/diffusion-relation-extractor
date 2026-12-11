@@ -99,14 +99,18 @@ def evaluator_sha256() -> str:
 # Inputs
 
 
-def load_cohort(path: Path, documents: int | None = None) -> tuple[list[dict], list[bytes], dict]:
+def cohort_sha256(rows: list[dict]) -> str:
+    return _sha256(value_json(rows).encode("utf-8"))
+
+
+def load_cohort(path: Path | bytes, documents: int | None = None) -> tuple[list[dict], list[bytes], dict]:
     """The records of a frozen cohort file in its order, their lines, and the report's `cohort` (`frozen_cohort`).
 
     The source file is the one the cohort names; its bytes and each chosen line must have the
     recorded hashes. A missing record is an error; none is replaced.
     Departure from Rust: the cohort need not be English Re-DocRED; every row must agree with its line.
     """
-    data = path.read_bytes()
+    data = path if isinstance(path, bytes) else path.read_bytes()
     manifest = json.loads(data)
     if manifest.get("format") != COHORT_FORMAT:
         raise ValueError("unsupported frozen cohort format")
@@ -142,7 +146,7 @@ def load_cohort(path: Path, documents: int | None = None) -> tuple[list[dict], l
     lines = [found[row["id"]] for row in rows]
     records = [parse_record(line) for line in lines]
     rows = [dict(row, record_sha256=record_sha256(record)) for row, record in zip(rows, records)]
-    report = dict(name=COHORT_FORMAT, seed=COHORT_SEED, sha256=_sha256(value_json(rows).encode("utf-8")),
+    report = dict(name=COHORT_FORMAT, seed=COHORT_SEED, sha256=cohort_sha256(rows),
                   manifest_sha256=_sha256(data), manifest=manifest, records=rows, split="validation", record_rows=len(rows),
                   unique_record_hashes=len(rows), duplicate_record_rows=0,
                   selection="frozen choosing/report inventory; source bytes and exact line hashes verified; Rust canonical "
@@ -780,6 +784,11 @@ def run(options) -> tuple[dict, dict]:
         config = json.loads((options.bundle / "config.json").read_text())
         manifest_path = options.bundle / "manifest.json"
         manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else None
+    if options.recorded_input is None:
+        from dre.data.tokenizer import Tokenizer, check_tokenizer
+
+        tokenizer = Tokenizer(options.tokenizer or options.bundle / "tokenizer.json")
+        check_tokenizer(tokenizer, config)
     ontology = Ontology(config)
     limits = _limits(config)
     records, lines, cohort = load_cohort(options.cohort, options.documents)
@@ -832,7 +841,6 @@ def run(options) -> tuple[dict, dict]:
     else:
         import torch
         from dre.data.documents import DocumentPreparer
-        from dre.data.tokenizer import Tokenizer
         from dre.extract.engine import Extractor
         from dre.head.linker import LinkMention, LinkProbabilityCache
         from dre.model import RelationExtractor
@@ -857,7 +865,6 @@ def run(options) -> tuple[dict, dict]:
         if options.silence:
             for kind in options.silence:
                 model.encoder.backbone.silence(OperatorKind(kind))
-        tokenizer = Tokenizer(options.tokenizer or options.bundle / "tokenizer.json")
         labels = {alias: index for aliases in ontology.schemas.values() for alias, index in aliases.items()}
         preparer = DocumentPreparer(tokenizer, labels, config["encoder"]["max_tokens"], trusted, "scoring")
         prepared = []

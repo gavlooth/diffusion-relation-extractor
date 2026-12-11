@@ -138,6 +138,7 @@ class Tokenizer:
             if pieces[index] != token or kinds[index] not in (_CONTROL, _UNKNOWN):
                 raise ValueError(f"special tokens: id {index} should be {token}, model has {pieces[index]!r}")
         self.pad_id = pieces.index("<pad>")
+        self.model_sha256 = model_sha256
         self.vocab_size = size
         self._is_byte = kinds == _BYTE
         self._byte_value = np.array(
@@ -190,3 +191,14 @@ class Tokenizer:
         begins = np.where(is_byte, character_start, begins)
         ends = np.where(is_byte & ~last_of_character, character_start, ends)
         return begins, ends
+
+
+def check_tokenizer(tokenizer: Tokenizer, config: dict) -> None:
+    """Verify that source and definition token IDs have the meaning the weights were trained with."""
+    text = config["text"]
+    expected = text["tokenizer_model_sha256"]
+    if tokenizer.model_sha256 != expected:
+        raise ValueError(f"tokenizer model sha256 differs from the model config: {tokenizer.model_sha256}, expected {expected}")
+    expected = text["vocab_size"]
+    if tokenizer.vocab_size != expected:
+        raise ValueError(f"tokenizer vocab size differs from the model config: {tokenizer.vocab_size}, expected {expected}")

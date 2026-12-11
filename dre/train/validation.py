@@ -1,11 +1,16 @@
 """Frozen training validation cohorts and their independent wall-clock cadence."""
 
+import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
+
+from dre.data.record import value_json
+from dre.extract.ontology import Ontology
+from dre.extract.run import cohort_sha256, load_cohort, trusted_scoring_facts
 
 # H169 took the first three report rows of H107's already ranked, token-checked decision set.
 # Take longer prefixes of that same frozen selection, not a new draw from the validation split.
@@ -17,11 +22,41 @@ WAIT_PER_COST = {"quick": 25, "full": 10}
 
 
 def validation_cohorts():
-    roster = json.loads(VALIDATION_ROSTER.read_text(encoding="utf-8"))
+    data = VALIDATION_ROSTER.read_bytes()
+    roster = json.loads(data)
     records = roster.pop("records")
     if len(records) < COHORT_SIZES["full"]:
         raise ValueError("the frozen validation roster has fewer documents than the full cohort")
-    return {name: dict(roster, records=records[:size]) for name, size in COHORT_SIZES.items()}
+    roster_sha256 = hashlib.sha256(data).hexdigest()
+    return {name: dict(roster, records=records[:size], roster_sha256=roster_sha256)
+            for name, size in COHORT_SIZES.items()}
+
+
+def validation_identity(cohorts, config, trusted):
+    """Pin ordered records and which of them have complete judgements before drawing any updates."""
+    full = cohorts["full"]
+    records, _, report = load_cohort(value_json(full).encode("utf-8"))
+    complete = []
+    if trusted is not None:
+        ontology = Ontology(config)
+        for index, (record, entry) in enumerate(zip(records, report["records"], strict=True)):
+            facts = trusted_scoring_facts(record, trusted, ontology)
+            if facts is not None:
+                complete.append((index, [entry["record_sha256"], len(facts)]))
+    return dict(
+        roster_sha256=full["roster_sha256"],
+        trusted_inventory_sha256=None if trusted is None else trusted.sha256,
+        cohorts={
+            name: dict(cohort_sha256=cohort_sha256(report["records"][:size]), documents=size,
+                       trusted_records=sorted(row for index, row in complete if index < size))
+            for name, size in COHORT_SIZES.items()
+        },
+    )
+
+
+def check_validation_resume(state, identity):
+    if "validation_identity" in state and state["validation_identity"] != identity:
+        raise ValueError("validation identity differs from the checkpoint (roster or scoring coverage changed)")
 
 
 class ValidationSchedule:
@@ -51,6 +86,10 @@ def paired_quality(pair, first):
         right, wrong, missed = counts["counts"]
         summary[side] = dict(right=right, wrong=wrong, missed=missed,
                              rematched_moved_targets=counts["rematched_moved_targets"])
+        for field in ("reference_targets", "labelled_facts", "rematched_assigned", "gold_likelihood_unavailable_documents"):
+            summary[side][field] = counts[field]
+        for field in ("judged_emitted_facts", "unjudged_emitted_facts"):
+            summary[side][field] = row[field]
         for metric in metrics:
             summary[side][metric] = row[metric]
             summary[side][metric + "_ci95"] = row[metric + "_ci95"]
@@ -59,9 +98,13 @@ def paired_quality(pair, first):
     return summary
 
 
-def validate(args, options, checkpoint, step, cohort, manifest, stopped):
+def validate(args, options, checkpoint, step, cohort, manifest, identity, stopped):
     started = time.monotonic()
-    row = {"step": step, "cohort": cohort}
+    expected = identity["cohorts"][cohort]
+    row = dict(step=step, cohort=cohort, cohort_sha256=expected["cohort_sha256"], cohort_documents=expected["documents"],
+               roster_sha256=identity["roster_sha256"], trusted_inventory_sha256=identity["trusted_inventory_sha256"],
+               validation_series=hashlib.sha256(value_json(identity).encode("utf-8")).hexdigest(),
+               trusted_scoring_documents=None, scoring_coverage=None)
     try:
         with tempfile.TemporaryDirectory(dir=args.output) as directory:
             report = Path(directory) / "report.json"
@@ -89,10 +132,20 @@ def validate(args, options, checkpoint, step, cohort, manifest, stopped):
                 if process.returncode:
                     raise subprocess.CalledProcessError(process.returncode, command, stderr=stderr)
             found = json.loads(report.read_text())
-            diffusion = found["modes"]["proposed_entities"]["overall"]["diffusion"]
+            proposed = found["modes"]["proposed_entities"]
+            diffusion = proposed["overall"]["diffusion"]
+            complete = sorted(row for source in diffusion["trusted_intersection"].values()
+                              for row in source["record_hashes_and_counts"])
+            if (found["cohort"]["sha256"] != expected["cohort_sha256"]
+                    or found["trusted_inventory_sha256"] != identity["trusted_inventory_sha256"]
+                    or proposed["documents_evaluated"] != expected["documents"]
+                    or complete != expected["trusted_records"]):
+                raise ValueError("validation evaluator scored a different cohort or trusted coverage")
             row.update(paired_first_last=paired_quality(diffusion["paired_first_last"], "first"),
                        paired_settled_terminal=paired_quality(diffusion["paired_settled_terminal"], "settled"),
-                       cohort_sha256=found["cohort"]["sha256"], memory=found["memory"])
+                       trusted_scoring_documents=len(complete),
+                       scoring_coverage=proposed["recall_and_exhaustive_precision"],
+                       evaluator_sha256=found["evaluator_sha256"], memory=found["memory"])
     except subprocess.CalledProcessError as error:
         row.update(error=error.stderr or str(error), returncode=error.returncode)
     except (OSError, KeyError, TypeError, ValueError) as error:

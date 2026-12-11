@@ -130,6 +130,35 @@ def test_cohort_reader_keeps_the_order_and_refuses_changed_bytes(tmp_path):
         load_cohort(cohort)
 
 
+@pytest.mark.parametrize("from_checkpoint", [True, False])
+def test_extraction_rejects_another_valid_tokenizer_with_the_same_vocab(tmp_path, from_checkpoint):
+    import sentencepiece
+    from dre.data.tokenizer import Tokenizer
+
+    original = Path(__file__).resolve().parents[1] / "data/fixtures/fixture_unigram_4099.json"
+    spec = json.loads(original.read_text())
+    model = original.with_name(spec["model_file"]).read_bytes()
+    # Merge a new NormalizerSpec.add_dummy_prefix setting into the model, leaving the vocabulary intact.
+    changed = model + b"\x1a\x02\x18\x01"
+    processors = [sentencepiece.SentencePieceProcessor(model_proto=data) for data in (model, changed)]
+    assert processors[0].encode("Anna") != processors[1].encode("Anna")
+    alternate = tmp_path / "tokenizer.json"
+    alternate.write_text(json.dumps(dict(spec, model_sha256=hashlib.sha256(changed).hexdigest())))
+    (tmp_path / spec["model_file"]).write_bytes(changed)
+    assert Tokenizer(alternate).vocab_size == Tokenizer(original).vocab_size
+    config = {"text": {"tokenizer_model_sha256": spec["model_sha256"], "vocab_size": spec["vocab_size"]}}
+    if from_checkpoint:
+        checkpoint = tmp_path / "latest.pt"
+        torch.save({"config": config}, checkpoint)
+        bundle = ["--checkpoint", str(checkpoint)]
+    else:
+        (tmp_path / "config.json").write_text(json.dumps(config))
+        bundle = ["--bundle", str(tmp_path)]
+    with pytest.raises(ValueError, match="tokenizer model sha256 differs"):
+        main([*bundle, "--tokenizer", str(alternate), "--device", "cpu", "--output", str(tmp_path / "report.json"),
+              "--cohort", str(tmp_path / "unused.json"), "--max-slots", "1", "--max-calls", "1"])
+
+
 SCRATCH = Path.home() / "dre-scratch"
 REFERENCE = SCRATCH / "reference/12400/cases/extraction"
 SNAPSHOT = SCRATCH / "experiments/slot-born-v28-h172/snapshots/12400"

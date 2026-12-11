@@ -18,6 +18,8 @@ import copy
 import hashlib
 import json
 import os
+import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from dre.data.documents import SOURCES, Document, DocumentPreparer, record_sha256
@@ -72,29 +74,60 @@ def prepared_paths(root: str | Path, split: str) -> list[tuple[Path, str, str]]:
     return sorted(paths)
 
 
-def training_shards(prepared_root: str | Path) -> list[dict]:
-    """The loader's shard inventory: every nonempty training file with its line count, size and sha256.
+def _file_stamp(stat: os.stat_result) -> list[int]:
+    # ctime also changes when an in-place edit restores the old mtime.
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
 
-    Reads all training data once (the Rust build caches this per file); needed only to start a loader from a
-    seed rather than from a snapshot's state.
-    """
-    shards = []
-    for path, source, language in prepared_paths(prepared_root, "train"):
-        digest = hashlib.sha256()
-        lines = 0
-        last = b"\n"
-        with open(path, "rb") as file:
-            while chunk := file.read(1 << 24):
-                digest.update(chunk)
-                lines += chunk.count(b"\n")
-                last = chunk[-1:]
-        if last != b"\n":
-            lines += 1
+
+def _training_inventory(prepared_root: str | Path) -> tuple[list[dict], list[list[int]]]:
+    """Scan nonempty shards once; reuse digests only for the same unchanged local files."""
+    root = Path(prepared_root)
+    key = hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
+    cache_root = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    cache_path = cache_root / "dre" / "training-shards" / f"{key}.json"
+    try:
+        cache = json.loads(cache_path.read_bytes())
+    except FileNotFoundError:
+        cache = {}
+    shards, stamps, current = [], [], {}
+    for path, source, language in prepared_paths(root, "train"):
+        stamp = _file_stamp(path.stat())
+        saved = cache.get(str(path))
+        if saved is not None and saved[0] == stamp:
+            _, lines, checksum = saved
+        else:
+            digest = hashlib.sha256()
+            lines, last = 0, b"\n"
+            with path.open("rb") as file:
+                while chunk := file.read(1 << 24):
+                    digest.update(chunk)
+                    lines += chunk.count(b"\n")
+                    last = chunk[-1:]
+                if _file_stamp(os.fstat(file.fileno())) != stamp or _file_stamp(path.stat()) != stamp:
+                    raise ValueError(f"prepared shard changed while reading its digest: {path}")
+            lines += last != b"\n"
+            checksum = digest.hexdigest()
+        current[str(path)] = [stamp, lines, checksum]
         if lines:
-            shards.append({"path": str(path), "source": source,
-                           "language": language, "records": lines, "bytes": path.stat().st_size,
-                           "sha256": digest.hexdigest()})
-    return shards
+            shards.append(dict(path=str(path), source=source, language=language, records=lines,
+                               bytes=stamp[2], sha256=checksum))
+            stamps.append(stamp)
+    if current != cache:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=cache_path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                json.dump(current, stream)
+                stream.close()
+                temporary.replace(cache_path)
+            finally:
+                temporary.unlink(missing_ok=True)
+    return shards, stamps
+
+
+def training_shards(prepared_root: str | Path) -> list[dict]:
+    """Every nonempty training file with its line count, size and SHA-256."""
+    return _training_inventory(prepared_root)[0]
 
 
 def initial_state(config: dict, labels: list[str], shards: list[dict]) -> dict:
@@ -141,18 +174,30 @@ class Loader:
             raise ValueError("trusted inventory differs from the loader state")
         if state.get("allocation_recovery", {}).get("skipped_documents"):
             raise ValueError("loader state records skipped documents; the Rust trainer refuses to resume it")
+        current, stamps = _training_inventory(config["prepared_root"])
+        if current != state["shards"]:
+            recorded = {shard["path"]: shard for shard in state["shards"]}
+            found = {shard["path"]: shard for shard in current}
+            paths = [path for path in sorted(recorded.keys() | found.keys()) if recorded.get(path) != found.get(path)]
+            difference = ", ".join(paths) if paths else "shard order"
+            raise ValueError(f"training shard inventory differs from the saved byte cursor: {difference}")
         self.state = state
         self.preparer = preparer
-        self.files = []
-        for index, (shard, position) in enumerate(zip(state["shards"], state["positions"])):
-            if position["shard_index"] != index or position["byte_offset"] > shard["bytes"] \
-                    or position["line_offset"] > shard["records"]:
-                raise ValueError("invalid committed shard position")
-            size = os.path.getsize(shard["path"])
-            if size != shard["bytes"]:
-                raise ValueError(f"prepared shard {shard['path']} now has {size} bytes, the state recorded "
-                                 f"{shard['bytes']} (sha256 {shard['sha256']})")
-            self.files.append(open(shard["path"], "rb"))
+        with ExitStack() as opened:
+            self.files = []
+            for index, (shard, position, stamp) in enumerate(zip(current, state["positions"], stamps, strict=True)):
+                if position["shard_index"] != index or position["byte_offset"] > shard["bytes"] \
+                        or position["line_offset"] > shard["records"]:
+                    raise ValueError("invalid committed shard position")
+                file = opened.enter_context(open(shard["path"], "rb"))
+                if _file_stamp(os.fstat(file.fileno())) != stamp:
+                    raise ValueError(f"prepared shard changed after checking its digest: {shard['path']}")
+                self.files.append(file)
+            self._restore_bucket()
+            opened.pop_all()
+
+    def _restore_bucket(self):
+        state, preparer = self.state, self.preparer
         self.language_weights = [0.0] * len(state["shards"])
         for source, _ in SOURCES:
             indices = [index for index, shard in enumerate(state["shards"]) if shard["source"] == source]

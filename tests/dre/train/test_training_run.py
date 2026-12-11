@@ -1,5 +1,6 @@
 """Checkpoint and stop behaviour on a real joined tiny model and a real, cycling data shard."""
 
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -9,7 +10,7 @@ import pytest
 import torch
 
 from dre.data.loader import initial_state, training_shards
-from dre.train import run
+from dre.train import run, validation
 from test_batch import Tokenizer, document, model, trainer
 
 
@@ -26,11 +27,14 @@ def training(tmp_path, monkeypatch):
         found.config = config
         return found
 
+    tokenizer = Tokenizer()
+    tokenizer.model_sha256, tokenizer.vocab_size = "0" * 64, 32
     monkeypatch.setattr(run, "RelationExtractor", small_model)
-    monkeypatch.setattr(run, "Tokenizer", lambda path: Tokenizer())
-    monkeypatch.setattr(run, "validate", lambda args, options, checkpoint, step, cohort, manifest, stopped:
+    monkeypatch.setattr(run, "Tokenizer", lambda path: tokenizer)
+    monkeypatch.setattr(run, "validate", lambda args, options, checkpoint, step, cohort, manifest, identity, stopped:
                         dict(step=step, cohort=cohort, seconds=100))
     found = model()
+    found.config["text"] = dict(tokenizer_model_sha256=tokenizer.model_sha256, vocab_size=tokenizer.vocab_size)
     found.config["train"]["max_document_tokens"] = found.encoder.max_tokens
     found.config["output_schemas"][0]["label_mapping"]["redocred:related"] = "related"
     training = trainer(found, own=0)
@@ -48,8 +52,9 @@ def training(tmp_path, monkeypatch):
             entity["entity_type"] = "ORG"
         records.append(json.dumps(record))
     shard.write_text("\n".join(records) + "\n")
-    loader = initial_state(dict(max_tokens=found.encoder.max_tokens, documents_per_batch=1, tokens_per_batch=0,
-                                seed=training.seed, train_indefinitely=True, workers=1),
+    loader = initial_state(dict(prepared_root=str(corpus), max_tokens=found.encoder.max_tokens,
+                                documents_per_batch=1, tokens_per_batch=0, seed=training.seed,
+                                train_indefinitely=True, workers=1),
                            list(found.config["ontology"]["labels"]), training_shards(corpus))
     config, options, start = [tmp_path / name for name in ("config.json", "options.json", "start.pt")]
     config.write_text(json.dumps(found.config))
@@ -57,6 +62,18 @@ def training(tmp_path, monkeypatch):
     snapshot = training.snapshot(loader)
     snapshot["options"] = dict(snapshot["options"], eval_interval=100, validation_per_shard=2)
     torch.save(snapshot, start)
+
+    validation_source = tmp_path / "validation-source.jsonl"
+    validation_lines = [json.dumps(dict(json.loads(records[0]), id=str(index), split="validation")).encode()
+                        for index in range(16)]
+    validation_source.write_bytes(b"\n".join(validation_lines) + b"\n")
+    roster = tmp_path / "roster.json"
+    roster.write_text(json.dumps(dict(format="diffusion-step0-cohort-v1", source_file=str(validation_source),
+                                      source_sha256=hashlib.sha256(validation_source.read_bytes()).hexdigest(),
+                                      records=[dict(id=str(index), source="redocred", language="en", partition="report",
+                                                    line_sha256=hashlib.sha256(line).hexdigest())
+                                               for index, line in enumerate(validation_lines)])))
+    monkeypatch.setattr(validation, "VALIDATION_ROSTER", roster)
 
     def args(output, device="cpu"):
         if not output.exists():
@@ -116,7 +133,7 @@ def test_stop_during_update_saves_that_update_without_starting_another(training,
 def test_stop_after_quick_validation_skips_full_validation(training, tmp_path, monkeypatch):
     output = tmp_path / "stopped_between_cohorts"
 
-    def finish_validation(args, options, checkpoint, step, cohort, manifest, stopped):
+    def finish_validation(args, options, checkpoint, step, cohort, manifest, identity, stopped):
         (output / "STOP").touch()
         return dict(step=step, cohort=cohort, seconds=100)
 
@@ -124,6 +141,53 @@ def test_stop_after_quick_validation_skips_full_validation(training, tmp_path, m
     run.main(training(output))
     assert [row["step"] for row in rows(output / "metrics.jsonl")] == [12]
     assert [(row["step"], row["cohort"]) for row in rows(output / "validation.jsonl")] == [(13, "quick")]
+
+
+def test_native_resume_rejects_a_changed_roster_before_drawing(training, tmp_path):
+    output = tmp_path / "roster-changed"
+    args = training(output)
+    run.main([*args, "--stop-at-step", "13"])
+    roster_file = validation.VALIDATION_ROSTER
+    roster = json.loads(roster_file.read_text())
+    roster["records"][8] = roster["records"].pop()
+    roster_file.write_text(json.dumps(roster))
+    with pytest.raises(ValueError, match="validation identity differs"):
+        run.main(args)
+    assert [row["step"] for row in rows(output / "metrics.jsonl")] == [12]
+
+
+@pytest.mark.parametrize(("field", "value", "message"), [
+    ("model_sha256", "1" * 64, "tokenizer model sha256 differs"),
+    ("vocab_size", 33, "tokenizer vocab size differs"),
+])
+def test_native_resume_rejects_a_different_tokenizer_before_drawing(training, tmp_path, field, value, message):
+    output = tmp_path / "tokenizer-changed"
+    args = training(output)
+    tokenizer = run.Tokenizer("characters")
+    setattr(tokenizer, field, value)
+    with pytest.raises(ValueError, match=message):
+        run.main(args)
+    assert not (output / "metrics.jsonl").exists()
+
+
+def test_migration_follows_the_explicit_mapping_and_leaves_same_name_fresh_weights_intact(capsys):
+    class Blocks(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.blocks = torch.nn.ParameterList([torch.nn.Parameter(torch.zeros(1)) for _ in range(2)])
+
+    old = {"model": {"blocks.0": torch.tensor([3.]), "blocks.1": torch.tensor([7.])},
+           "next_step": 13, "seed": 7, "loader": {"byte_offset": 21}}
+    plan = {"retained": {"blocks.0": "blocks.1"}, "retired": ["blocks.1"], "fresh": ["blocks.0"],
+            "reset_reason": "the block's objective changed"}
+    model = Blocks()
+    state = run.migrate(model, old, [], ("blocks.0",), {}, plan)
+    assert model.blocks[0].item() == 0 and model.blocks[1].item() == 3
+    assert state["next_step"] == 13 and state["loader"]["byte_offset"] == 21
+    assert state["migration"]["reset_reason"] == "the block's objective changed"
+    assert json.loads(capsys.readouterr().out)["fresh"] == ["blocks.0"]
+    with pytest.raises(ValueError, match="migration inventory"):
+        run.migrate(Blocks(), old, [], ("blocks.0",), {}, dict(plan, retired=[]))
 
 
 def test_allocation_retry_is_written_to_metrics(training, tmp_path, monkeypatch):
