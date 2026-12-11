@@ -6,7 +6,7 @@ mass however far below the floating range it lies (`swept_log_posteriors`,
 `chain_likelihood.rs:595`). Queries carry no gradient: the Rust queries run on a detached call.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import groupby, islice
 
 import torch
@@ -38,6 +38,7 @@ class ConditionPass:
     entry: torch.Tensor
     after: torch.Tensor
     outside_scale: torch.Tensor
+    _count_relation: torch.Tensor | None = field(default=None, init=False, repr=False, compare=False)
 
 
 @dataclass
@@ -209,7 +210,9 @@ def posterior(pass_: ConditionPass) -> Posterior:
 @torch.no_grad()
 def relation_posterior(pass_: ConditionPass) -> torch.Tensor:
     """Exact relation law, without allocating or contracting endpoint marginals."""
-    return _posterior_laws(pass_, (RELATION,))[RELATION]
+    if pass_._count_relation is None:
+        pass_._count_relation = _posterior_laws(pass_, (RELATION,))[RELATION]
+    return pass_._count_relation
 
 
 @torch.no_grad()
@@ -303,24 +306,35 @@ class _EndRows:
 
 
 def _posterior_laws(pass_: ConditionPass, fields, keyed_ends=None) -> list[torch.Tensor]:
+    # Count and opening feedback can read the same detached pass. Keep the
+    # original field contractions and use its relation law for the second read.
+    relation = pass_._count_relation
+    if relation is not None:
+        fields = tuple(field for field in fields if field != RELATION)
+        if not fields:
+            return [relation]
+        pass_._count_relation = None
+    wants_relation = RELATION in fields
+    wants_endpoints = any(field != RELATION for field in fields)
     call, inputs, evidence = pass_.call, pass_.inputs, pass_.evidence
     documents, slots, states = call.documents, call.slots, call.states
     banks = pass_.conditioned.banks
     device = call.device
     cells = documents * slots
     weight = root_weight(pass_)
-    padded = call.padded()
     byte_classes = call.byte_source.shape[-1]
     shapes = [(documents, slots, call.classes(RELATION))]
-    if len(fields) > 1:
+    if wants_endpoints:
         shapes.extend((documents, slots, call.classes(f), byte_classes) for f in range(1, FIELDS))
-    laws = _Laws([torch.full(shape, NEG_INF, dtype=call.dtype, device=device) for shape in shapes])
+    laws = _Laws([relation if index == RELATION and relation is not None else
+                  torch.full(shape, NEG_INF, dtype=call.dtype, device=device) for index, shape in enumerate(shapes)])
     if slots == 0:
         return laws.laws
-    laws.laws[RELATION][:, :, call.no_relation] = log_sum(weight + inputs.empty, -1).masked_fill(padded, NEG_INF)
+    if wants_relation:
+        laws.laws[RELATION][:, :, call.no_relation] = log_sum(weight + inputs.empty, -1).masked_fill(call.padded(), NEG_INF)
 
     program_cells = {(d, program.slot) for program in inputs.programs if program is not None for d in program.documents}
-    gates = pass_.gated.expanded().reshape(cells, 5, call.groups, call.groups) if len(fields) > 1 else None
+    gates = pass_.gated.expanded().reshape(cells, 5, call.groups, call.groups) if wants_endpoints else None
     norms = pass_.gated.norm.reshape(cells, 5, states)
     leaves = [leaf.reshape(cells, states) for leaf in inputs.leaves]
     roles = [role.reshape(cells, states) for role in inputs.arms["roles"]]
@@ -330,7 +344,8 @@ def _posterior_laws(pass_: ConditionPass, fields, keyed_ends=None) -> list[torch
         at = d * slots + q
         w = weight.reshape(cells, states)[at]
         outside = [None] * FIELDS
-        outside[RELATION] = w + roles[0][at] + roles[1][at]
+        if wants_relation:
+            outside[RELATION] = w + roles[0][at] + roles[1][at]
         for role, (first, second) in enumerate(ROLE_FIELDS):
             if first not in fields:
                 continue
@@ -376,7 +391,7 @@ def _program_posterior(pass_, program, weight, gates, norms, laws: _Laws, fields
     context = weight[torch.tensor(rows, device=call.device), slot]  # [rows, S]
     relation, roles = parts["relation"], parts["roles"]
     outsides = {}
-    if program.entries[0]:
+    if RELATION in fields and program.entries[0]:
         owners = [row for row, _, _ in program.entries[0]]
         outsides[RELATION] = [(program.entries[0], 1, context[owners] + roles[0][owners] + roles[1][owners])]
     for segment, (first, second) in zip((1, 2), ROLE_FIELDS):
