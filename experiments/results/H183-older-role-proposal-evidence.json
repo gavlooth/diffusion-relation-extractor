@@ -1,0 +1,303 @@
+{
+  "id": "H183-older-role-proposal-evidence",
+  "verdict": "KILLED",
+  "conclusion": "Signed older role-pair agreement increased held-out choice loss against both controls on the frozen short CPU prefixes. No production model change.",
+  "capture": {
+    "checkpoint_step": 12745,
+    "checkpoint_sha256": "2ea73ff3f7323b50cfefee1018c79c7c0bda2bd0e5856ab6d94aec53b8b79759",
+    "cohort_sha256": "654f9a794f09cb80cd77c287a2593a2a183f6fe09e590211dca1e23b3cbf1503",
+    "revision_calls": 15,
+    "documents": [
+      {
+        "id": "Google Springboard",
+        "record_sha256": "35c88373ca3816b0260330f0308648517bda34c8f91d87f048634a9f1a26e9d4",
+        "calls_with_revision": [
+          {
+            "call": 2,
+            "legal_actions": 6
+          },
+          {
+            "call": 3,
+            "legal_actions": 25
+          },
+          {
+            "call": 4,
+            "legal_actions": 28
+          }
+        ],
+        "history_by_role": [
+          {
+            "0": 22,
+            "1": 2,
+            "-1": 8
+          },
+          {
+            "0": 6
+          }
+        ]
+      },
+      {
+        "id": "Pete Ham",
+        "record_sha256": "55822194f0c41e517855edcfe761876eae8b8328bf03a241aed1dc6578f2088f",
+        "calls_with_revision": [
+          {
+            "call": 2,
+            "legal_actions": 20
+          },
+          {
+            "call": 3,
+            "legal_actions": 40
+          },
+          {
+            "call": 4,
+            "legal_actions": 44
+          },
+          {
+            "call": 5,
+            "legal_actions": 44
+          }
+        ],
+        "history_by_role": [
+          {
+            "0": 51,
+            "1": 2,
+            "-1": 6
+          },
+          {
+            "0": 54,
+            "-1": 17
+          }
+        ]
+      },
+      {
+        "id": "War of the Quadruple Alliance",
+        "record_sha256": "d1233dbe2522cde90361cc0a52b2df9bf3db7b6b56e7320d75208f5b047022d7",
+        "calls_with_revision": [
+          {
+            "call": 2,
+            "legal_actions": 14
+          },
+          {
+            "call": 3,
+            "legal_actions": 32
+          },
+          {
+            "call": 4,
+            "legal_actions": 36
+          },
+          {
+            "call": 5,
+            "legal_actions": 41
+          },
+          {
+            "call": 6,
+            "legal_actions": 43
+          }
+        ],
+        "history_by_role": [
+          {
+            "0": 15,
+            "1": 1,
+            "-1": 3
+          },
+          {
+            "0": 37,
+            "1": 2,
+            "-1": 17
+          }
+        ]
+      },
+      {
+        "id": "Snoopy and His Friends",
+        "record_sha256": "d6e7b17a0c1d01687cef8130e30fb2ec953fc9309d380522c7ae2131b9cab9fb",
+        "calls_with_revision": [
+          {
+            "call": 2,
+            "legal_actions": 10
+          },
+          {
+            "call": 3,
+            "legal_actions": 27
+          },
+          {
+            "call": 4,
+            "legal_actions": 30
+          }
+        ],
+        "history_by_role": [
+          {
+            "0": 9,
+            "-1": 4
+          },
+          {
+            "0": 16,
+            "-1": 2
+          }
+        ]
+      }
+    ],
+    "wall_seconds": 38.06624478599406,
+    "peak_rss_mib": 3037.203125
+  },
+  "evidence_root": "/home/christos/dre-scratch/experiments/H183-older-role-proposal-evidence",
+  "tests": [
+    {
+      "id": "H183-older-role-proposal-evidence",
+      "test_index": 0,
+      "tier": 1,
+      "verdict": "KILLED",
+      "reasons": [
+        "signature[0] stage:revision_choice_nll: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+      ],
+      "cohort_sha256": "654f9a794f09cb80cd77c287a2593a2a183f6fe09e590211dca1e23b3cbf1503",
+      "n_documents": 4,
+      "bootstrap": {
+        "resamples": 2000,
+        "seed": 20261106,
+        "confidence": 0.95,
+        "unit": "canonical_document",
+        "interval": "percentile",
+        "zero_denominator": 0
+      },
+      "signature": [
+        {
+          "metric": "stage:revision_choice_nll",
+          "sources": [],
+          "direction": "down",
+          "control": 0.9350894511792713,
+          "treatment": 0.9440060586819974,
+          "point_estimate": 0.008916607502726048,
+          "ci95": [
+            0.0017690553763175464,
+            0.013291685333685854
+          ],
+          "n_documents": 4,
+          "min_effect": 0,
+          "passed": false,
+          "reasons": [
+            "95% CI does not exclude zero in the predicted direction",
+            "predicted effect is below min_effect"
+          ]
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "stage:revision_wrong_choice_rate",
+          "sources": [],
+          "direction": "not_up",
+          "control": 0.2791666666666666,
+          "treatment": 0.3625,
+          "point_estimate": 0.08333333333333337,
+          "ci95": [
+            0,
+            0.24999999999999994
+          ],
+          "n_documents": 4,
+          "tolerance": 0,
+          "failed": false,
+          "reasons": []
+        }
+      ],
+      "entry_commit": "fd3e1d94e28234de5b144b705fb2882d665ea218",
+      "entry_sha256": "1701ac56be77a04e23bd29d0ef546a23cf3bdba187d8c2dbeb6c1822ba44d741",
+      "report_inventory": {
+        "control": {
+          "sha256": "d9e3938f3905e922bd565317d265f9a796e3959501e76d8b080cf9f234e13494",
+          "evaluator_sha256": "c18ef4d42fc74162328147d26dd626bbbae4d6083f085a5f6f9fdb087ca8a0e2",
+          "model_sha256": "2ea73ff3f7323b50cfefee1018c79c7c0bda2bd0e5856ab6d94aec53b8b79759",
+          "cohort_sha256": "654f9a794f09cb80cd77c287a2593a2a183f6fe09e590211dca1e23b3cbf1503"
+        },
+        "treatment": {
+          "sha256": "55dcd85db0f33578a7ef51f9acb7296b1283ca3f6877cb202c2f43d61b8d83d0",
+          "evaluator_sha256": "c18ef4d42fc74162328147d26dd626bbbae4d6083f085a5f6f9fdb087ca8a0e2",
+          "model_sha256": "2ea73ff3f7323b50cfefee1018c79c7c0bda2bd0e5856ab6d94aec53b8b79759",
+          "cohort_sha256": "654f9a794f09cb80cd77c287a2593a2a183f6fe09e590211dca1e23b3cbf1503"
+        }
+      },
+      "reports": {
+        "control": "/home/christos/dre-scratch/experiments/H183-older-role-proposal-evidence/runner/H183-older-role-proposal-evidence/test-0/control/report.json",
+        "treatment": "/home/christos/dre-scratch/experiments/H183-older-role-proposal-evidence/runner/H183-older-role-proposal-evidence/test-0/treatment/report.json"
+      },
+      "decided_at": "2026-12-11T22:12:35.582Z"
+    },
+    {
+      "id": "H183-older-role-proposal-evidence",
+      "test_index": 1,
+      "tier": 1,
+      "verdict": "KILLED",
+      "reasons": [
+        "signature[0] stage:revision_choice_nll: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+      ],
+      "cohort_sha256": "654f9a794f09cb80cd77c287a2593a2a183f6fe09e590211dca1e23b3cbf1503",
+      "n_documents": 4,
+      "bootstrap": {
+        "resamples": 2000,
+        "seed": 20261106,
+        "confidence": 0.95,
+        "unit": "canonical_document",
+        "interval": "percentile",
+        "zero_denominator": 0
+      },
+      "signature": [
+        {
+          "metric": "stage:revision_choice_nll",
+          "sources": [],
+          "direction": "down",
+          "control": 0.939948933859518,
+          "treatment": 0.9440060586819974,
+          "point_estimate": 0.00405712482247933,
+          "ci95": [
+            0.0011340755489408494,
+            0.005768885298594761
+          ],
+          "n_documents": 4,
+          "min_effect": 0,
+          "passed": false,
+          "reasons": [
+            "95% CI does not exclude zero in the predicted direction",
+            "predicted effect is below min_effect"
+          ]
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "stage:revision_wrong_choice_rate",
+          "sources": [],
+          "direction": "not_up",
+          "control": 0.2791666666666666,
+          "treatment": 0.3625,
+          "point_estimate": 0.08333333333333337,
+          "ci95": [
+            0,
+            0.24999999999999994
+          ],
+          "n_documents": 4,
+          "tolerance": 0,
+          "failed": false,
+          "reasons": []
+        }
+      ],
+      "entry_commit": "fd3e1d94e28234de5b144b705fb2882d665ea218",
+      "entry_sha256": "1701ac56be77a04e23bd29d0ef546a23cf3bdba187d8c2dbeb6c1822ba44d741",
+      "report_inventory": {
+        "control": {
+          "sha256": "b87957ecdfd89bd74b860a98f3dede6f232e66ea207e3f96140f422eccaae7c6",
+          "evaluator_sha256": "c18ef4d42fc74162328147d26dd626bbbae4d6083f085a5f6f9fdb087ca8a0e2",
+          "model_sha256": "2ea73ff3f7323b50cfefee1018c79c7c0bda2bd0e5856ab6d94aec53b8b79759",
+          "cohort_sha256": "654f9a794f09cb80cd77c287a2593a2a183f6fe09e590211dca1e23b3cbf1503"
+        },
+        "treatment": {
+          "sha256": "55dcd85db0f33578a7ef51f9acb7296b1283ca3f6877cb202c2f43d61b8d83d0",
+          "evaluator_sha256": "c18ef4d42fc74162328147d26dd626bbbae4d6083f085a5f6f9fdb087ca8a0e2",
+          "model_sha256": "2ea73ff3f7323b50cfefee1018c79c7c0bda2bd0e5856ab6d94aec53b8b79759",
+          "cohort_sha256": "654f9a794f09cb80cd77c287a2593a2a183f6fe09e590211dca1e23b3cbf1503"
+        }
+      },
+      "reports": {
+        "control": "/home/christos/dre-scratch/experiments/H183-older-role-proposal-evidence/runner/H183-older-role-proposal-evidence/test-1/control/report.json",
+        "treatment": "/home/christos/dre-scratch/experiments/H183-older-role-proposal-evidence/runner/H183-older-role-proposal-evidence/test-1/treatment/report.json"
+      },
+      "decided_at": "2026-12-11T22:12:35.994Z"
+    }
+  ]
+}

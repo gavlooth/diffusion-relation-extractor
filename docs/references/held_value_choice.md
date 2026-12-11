@@ -73,6 +73,12 @@ The current-window GPU component check passed at these shapes (seconds, decimal 
 
 This measures the selector, not a whole hardest-batch training update.
 
+## Earlier offered role pairs (H183)
+
+A frozen step-12745 CPU probe captured one trajectory through the first six calls or earlier natural completion on each of four short trusted validation documents. A role pair had history when both endpoints had been offered together before the current pair became held. Gold labels used the existing document-wide coverage target. History was available in 64 of 274 legal slot-role-call events, with seven agreements and 57 disagreements. Forced draws of held pairs were excluded.
+
+In leave-one-document-out scoring of legal revision choices, signed history raised mean choice NLL by 0.00892 nats, paired 95% interval [0.00177, 0.01329], against the calibrated selector margins. Against a calibration with history presence only, it raised NLL by 0.00406 [0.00113, 0.00577]. Wrong choices rose by 8.33 points [0, 25] against either comparison. DGX captured all four prefixes in 38.07 s and 3037 MiB peak process RSS with a bank encoded from the exact checkpoint. Both registered comparisons were killed, and the selector inputs stayed as documented above. The intervals cover these documents. [H183 result](../../experiments/results/H183-older-role-proposal-evidence.json)
+
 ## Historical extraction with multiple retries per call
 
 Before limiting revision to one scope per document-call, one extraction used the frozen 30-block model, weights 12400, the fitted revision overlay, three reference documents and four trajectories per document. No old/new comparison was run.

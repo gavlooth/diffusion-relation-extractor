@@ -1,0 +1,68 @@
+{
+  "id": "H183-older-role-proposal-evidence",
+  "created": "2026-12-12T00:09:38+02:00",
+  "status": "killed",
+  "claim": "A complete older role proposal adds choice information beyond the frozen revision selector and the presence of older proposals. Signed agreement lowers held-out correct-action negative log likelihood against both controls without worsening wrong revision choices.",
+  "mechanism": "Compare a currently held complete canonical start/end role pair with the latest ordinary complete proposal for the same slot and role from a call strictly before this pair became held. Require both endpoints to have been offered. Exclude all hard-conditioned draws of held pairs, the committing call, and later calls. Accepted pair changes start a new held period and rejected retries do not. Encode whole-pair agreement as +1, disagreement as -1, absence as 0. Keep one legal subject pair, object pair or whole-fact group per document call, or leave. Sample and accept replacements using the existing joint circuit. This entry adds no model inputs and runs an offline probe only.",
+  "confounders": [
+    "Proposal presence alone can track age or delayed keeps, so include a presence-only comparator besides calibrated frozen margins.",
+    "Outputs from ordinary calls are conditioned on held values; require genuinely offered pairs and update history after the call.",
+    "The earlier reference and keep-label artifacts are historical, with missing current previous-attempt and document memory or margins. Do not mix them into this capture.",
+    "The document sample is short and fully labelled, and the six-call prefix can miss later history and all long-document behavior. The test speaks only to the frozen prefix, not to terminal F1 or a trained architecture."
+  ],
+  "cost_check": {
+    "checkpoint_step": 12745,
+    "single_cpu_core_seconds": 199.415,
+    "definition_encoding_seconds_including_checkpoint_hash": 192.534,
+    "timing_document_seconds": 3.615,
+    "timing_document_tokens": 178,
+    "timing_document_ordinary_prefix_maximum": 6,
+    "timing_document_calls_observed": 3,
+    "peak_process_rss_mib": 6091.5,
+    "source": "DGX CPU timing only on Anthony Steel (actor), outside the scoring cohort; no labels, availability or choice metrics inspected. The exact Grassmann eager equation avoids the Dynamo fullgraph global-disable error. oneDNN disabled to avoid the DGX CPU wavelet JIT error."
+  },
+  "frozen_capture": {
+    "source_commit": "df85766c",
+    "checkpoint_path": "/home/christos/dre-scratch/port/py-ghc-12745-before-retention.pt",
+    "checkpoint_sha256": "2ea73ff3f7323b50cfefee1018c79c7c0bda2bd0e5856ab6d94aec53b8b79759",
+    "definition_bank_sha256": "700a3e41c2d807a3d781255211cf68661fdf4d63219c0dcca6003899a65474b9",
+    "tokenizer_sha256": "6cd22e9e501757bcfb93749184f6e699661554207805ebe25e8072567b681cc6",
+    "tokenizer_model_sha256": "84b3a1e92342bfc6792fed0b2caa601a6039765c7ac345ab80171e6381b24907",
+    "trusted_inventory_sha256": "bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1",
+    "cohort_sha256": "654f9a794f09cb80cd77c287a2593a2a183f6fe09e590211dca1e23b3cbf1503",
+    "documents_in_order": ["Google Springboard", "Pete Ham", "War of the Quadruple Alliance", "Snoopy and His Friends"],
+    "capture_sha256": "28dcf0c212568bb06d8fed4a922a1ae083e93e62587eaece850a062fc5e920a0",
+    "scorer_sha256": "6edd949273820a535e62b8e43d3efbf74da33853159b9dd41ab4f81959e0d42f",
+    "prefix": "One model-seeded trajectory per document, first six real calls or natural completion if earlier; model's ordinary cap of 320 stays in effect. Four shortest ready trusted Re-DocRED validation records in the pinned H107 inventory, excluding the timing document, sorted by tokens and canonical hash. Capture is isolated CPU, one thread, all-or-none under the overall twenty-minute build-to-result limit.",
+    "scoring": "Use one leave action with zero margin and all legal existing actions. Compute labels with current revision_targets on the frozen held state and complete trusted facts. Fit all calibrations on other documents only with the same unit-variance prior around the frozen logits and identical optimizer runs. Compare mean loss and wrong action rate within each held-out document under a paired bootstrap. A fold whose signed history columns add no rank beyond presence is unmeasured; emit no quality comparison."
+  },
+  "signature": [{"metric": "stage:revision_choice_nll", "direction": "down", "min_effect": 0}],
+  "guardrails": [{"metric": "stage:revision_wrong_choice_rate", "direction": "not_up", "tolerance": 0}],
+  "review": {
+    "status": "approved",
+    "notes": "Freeze one native checkpoint and use its own definition bank. Pin cohort order, call prefix and timing rule. Use chronology, complete paired endpoints and a presence-only control. Require both comparisons for a positive conclusion. Cost before availability or quality, and stop on non-identifiability. Proxy evidence does not authorize a model change."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "control": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H183-older-role-proposal-evidence/evidence/current.json"},
+      "treatment": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H183-older-role-proposal-evidence/evidence/signed.json"}
+    },
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "control": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H183-older-role-proposal-evidence/evidence/presence.json"},
+      "treatment": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H183-older-role-proposal-evidence/evidence/signed.json"}
+    }
+  ],
+  "decision": {
+    "verdict": "KILLED",
+    "registration_commit": "fd3e1d94e28234de5b144b705fb2882d665ea218",
+    "tests": ["KILLED", "KILLED"],
+    "result": "experiments/results/H183-older-role-proposal-evidence.json",
+    "reason": "Signed history increased held-out choice NLL by 0.00892 nats [0.00177, 0.01329] against calibrated frozen margins and by 0.00406 [0.00113, 0.00577] against history presence alone. The registered tests both killed the candidate. Keep the existing selector and inputs."
+  }
+}
