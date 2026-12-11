@@ -689,10 +689,10 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         event = event_loss(frame.circuit, targets, conditions, forward, scored)
     zero = count.new_zeros(len(selected))
     content, hidden = (zero, zero) if event is None else (event.content, event.forward_hidden)
-    role = zero
+    role, role_targets = zero, 0
     if any(scoring):
         with profile("role_arguments"):
-            role = role_pointer_loss(frame, facts, placements)
+            role, role_targets = role_pointer_loss(frame, targets, conditions, placements)
     with profile("linker"):
         linker = linker_loss(model, encoded, selected, offsets)
     with profile("keep_replay"):
@@ -726,8 +726,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         "absent_sets": [len(sets) for sets in absent], "count_targets": count_targets,
         "missing_beyond_capacity": beyond_capacity, "forward_weights": weights, "loss_terms": terms.report(),
         "forward_hidden_fields": sum(forward_hidden),
-        # Without supplied values every placed fact has a subject and an object pointer target.
-        "role_targets": 2 * sum(fact is not None for placed in placements for fact in placed),
+        "role_targets": role_targets,
         "keep_loss_sum": float((keep["keep_units"] + keep["keep_sets"]).detach()),
         "revision_loss_sum": float(retry_sum.detach()), "revision_labelled": retry_count,
         "keep_labelled": keep["keep_labelled"],

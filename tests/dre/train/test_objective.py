@@ -10,7 +10,7 @@ import torch
 from torch import nn
 from torch.func import functional_call
 
-from dre.circuit.evidence import ChainEvidence, Hidden, Point, TupleSet, Values
+from dre.circuit.evidence import ChainEvidence, Hidden, Point, Points, TupleSet, Values
 from dre.circuit.oracle import Toy
 from dre.head.keep import GoldFact, KeepNetwork, keep_input_width
 from dre.head.linker import LinkBatch, LinkMention, SameEntityLinker
@@ -196,10 +196,8 @@ def pointer_frame():
         byte_source=torch.randn(rows, tokens + 1, classes, dtype=torch.double))
     outside = torch.zeros(rows, tokens + 1, classes, dtype=torch.bool)
     outside[0, 0, 1] = outside[0, 3, 1] = True
-    encoded = SimpleNamespace(boundary_alias_host=[[[0, -1], [1, 2], [3, 4], [5, -1]]], byte_outside=outside)
-    state = SimpleNamespace(values=torch.full((rows, slots, 5), -1), supplied=torch.zeros(rows, slots, 5, dtype=torch.bool))
-    return SimpleNamespace(heads=heads, encoded=encoded, state=state,
-                           documents=[SimpleNamespace(row=0, first=0, slots=(0, 1))])
+    encoded = SimpleNamespace(byte_outside=outside)
+    return SimpleNamespace(heads=heads, encoded=encoded, documents=[SimpleNamespace(row=0, slots=(0, 1))])
 
 
 def pointer_fact():
@@ -215,26 +213,47 @@ def point_log_probability(frame, field, slot, point):
     return token + logits.masked_fill(frame.encoded.byte_outside[0, point.token], -torch.inf).log_softmax(-1)[point.byte]
 
 
+def direct_pointer_loss(frame, gold, condition):
+    placement = [None, 0]
+    target, _, _ = content_target(condition, placement, [gold], [], False, 0)
+    loss, _ = role_pointer_loss(frame, [target], [condition], [placement])
+    return loss
+
+
 def test_role_pointer_loss_sums_paired_aliases_and_passes_gradient_checks():
     frame, gold = pointer_frame(), pointer_fact()
-    loss = role_pointer_loss(frame, [[gold]], [[None, 0]])
+    condition = ChainEvidence.hidden(2)
+    loss = direct_pointer_loss(frame, gold, condition)
     subject = torch.stack([point_log_probability(frame, 0, 1, start) + point_log_probability(frame, 1, 1, end)
                            for start, end in gold.subjects]).logsumexp(0)
     object_ = point_log_probability(frame, 2, 1, gold.objects[0][0]) + point_log_probability(frame, 3, 1, gold.objects[0][1])
     assert loss.item() == pytest.approx(-(subject + object_).item(), abs=1e-12)
     # A supplied start is not scored: the aliases that agree with it are projected to their ends.
-    frame.state.supplied[0, 1, 1], frame.state.values[0, 1, 1] = True, 1
+    supplied = condition.copy()
+    supplied.fields[1][1] = Points((Point(1, 0),))
     ends = torch.stack([point_log_probability(frame, 1, 1, Point(2, byte)) for byte in (0, 1)]).logsumexp(0)
-    assert role_pointer_loss(frame, [[gold]], [[None, 0]]).item() == pytest.approx(-(ends + object_).item(), abs=1e-12)
-    frame.state.supplied[0, 1, 1], frame.state.values[0, 1, 1] = False, -1
+    assert direct_pointer_loss(frame, gold, supplied).item() == pytest.approx(-(ends + object_).item(), abs=1e-12)
 
     def run(start, end, queries, source):
         heads = SimpleNamespace(**{**vars(frame.heads), "endpoint_log_potential": [start, end, *frame.heads.endpoint_log_potential[2:]],
                                    "byte_queries": queries, "byte_source": source})
-        return role_pointer_loss(SimpleNamespace(**{**vars(frame), "heads": heads}), [[gold]], [[None, 0]])
+        return direct_pointer_loss(SimpleNamespace(**{**vars(frame), "heads": heads}), gold, condition)
 
     assert_gradients(run, frame.heads.endpoint_log_potential[0], frame.heads.endpoint_log_potential[1],
                      frame.heads.byte_queries, frame.heads.byte_source)
+
+
+def test_role_pointer_loss_scores_the_end_paired_with_the_teacher_start():
+    frame, fact = pointer_frame(), pointer_fact()
+    gold = replace(fact, subjects=fact.subjects[:2])
+    a, b = gold.subjects[0]
+    condition = ChainEvidence.hidden(2)
+    condition.fields[1][1] = Points((a,))
+    object_start, object_end = gold.objects[0]
+    object_log_p = (point_log_probability(frame, 2, 1, object_start)
+                    + point_log_probability(frame, 3, 1, object_end))
+    expected = -(point_log_probability(frame, 1, 1, b) + object_log_p).item()
+    assert direct_pointer_loss(frame, gold, condition).item() == pytest.approx(expected, abs=1e-12)
 
 
 def linked_document():

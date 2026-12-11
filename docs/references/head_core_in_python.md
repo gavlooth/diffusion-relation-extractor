@@ -21,6 +21,8 @@ A document can share a row with other documents. Slot document IDs are **row-loc
 
 Training calls the same interface. Rebuild source banks for each differentiable forward graph; an extraction cache may be reused across calls under `no_grad`. Empty slot sets are accepted. The constructor is `Denoiser(hidden, heads, head_dim, graph_hidden)`.
 
+The direct role-pointer loss (H152, an extra adaptation) scores the exact gold mention pairs in the circuit's clean target. When forward corruption reveals one side, only mentions that share that side can teach the other side. Supplied fields are also fixed; the model's own guesses are still scored and revisable. The joint diffusion likelihood is unchanged.
+
 At the full-model level, [`RelationExtractor`](../../dre/model.py) exposes `encode(input_ids, layout, support, relations)` and `denoise(encoded, state, slots, relation_legal)`. `encode` prepares the two banks, source values, span priors and document pools. `denoise` adds pointer/relation scores and circuit gates to the core output, then returns a `ModelCall` containing the exact circuit. `prepare_encoded(h_early, h_final, layout, support, relations)` accepts already projected banks, including rows unpacked by the training reader.
 
 ## Learned reads around the core

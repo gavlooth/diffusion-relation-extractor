@@ -6,10 +6,11 @@ Ports `rollout` (attached part), `supervised_count`, `role_pointer_losses` and `
 """
 
 from dataclasses import dataclass
+from itertools import product
 
 import torch
 
-from dre.circuit.evidence import ChainEvidence, conjunction
+from dre.circuit.evidence import ChainEvidence, Hidden, conjunction
 from dre.circuit.log_space import scatter_log_sum
 from dre.train.optimizer import FlowUpdate
 
@@ -94,49 +95,51 @@ def flow_update(event: EventLoss, call, scored, target_variables, documents) -> 
     return FlowUpdate(positive, negative, reach, sum(scored), sum(target_variables))
 
 
-def role_pointer_loss(frame, facts, placements):
-    """Direct argument supervision on the pointer head (H152) `[D]`.
+def role_pointer_loss(frame, targets, conditions, placements):
+    """Direct argument supervision on the pointer head (H152, extra adaptation).
 
-    Per placed fact and role: −log Σ_alias p(start token) p(start byte | token) p(end token) p(end byte | token)
-    over the role's exact aliases; a side the caller supplied is left out and its aliases are
-    projected away before duplicates are removed. A value the model itself revealed is still scored.
+    Each role scores the clean event's exact alias pairs projected onto its unobserved sides.
+    The circuit condition fixes supplied or teacher-revealed sides, never own predictions.
+    Return the per-document NLL and the number of scored roles.
     """
-    heads, state = frame.heads, frame.state
+    heads = frame.heads
     documents = len(placements)
     device = heads.relation_log_potential.device
     result = heads.relation_log_potential.new_zeros(documents)
-    supplied, values = state.supplied.tolist(), state.values.tolist()
-    alias = frame.encoded.boundary_alias_host
     entries = [[] for _ in range(4)]  # per field: (term, row, slot, token, byte)
     term_role, role_document = [], []
-    for d, (document, placement) in enumerate(zip(frame.documents, placements, strict=True)):
+    for d, (document, target, condition, placement) in enumerate(
+        zip(frame.documents, targets, conditions, placements, strict=True)
+    ):
         for q, fact in enumerate(placement):
             if fact is None:
                 continue
             slot = document.slots[q]
-            for role, pairs in enumerate((facts[d][fact].subjects, facts[d][fact].objects)):
-                fields = (1 + 2 * role, 2 + 2 * role)
-                free = [not supplied[document.row][slot][field] for field in fields]
-                if not any(free):
+            for role, start in enumerate((1, 3)):
+                end = start + 1
+                score_start = isinstance(condition.fields[q][start], Hidden)
+                score_end = isinstance(condition.fields[q][end], Hidden)
+                if not (score_start or score_end):
                     continue
-                seen = set()
-                for pair in pairs:
-                    if any(not side_free and values[document.row][slot][field] != alias[d][point.token - document.first][point.byte]
-                           for side_free, field, point in zip(free, fields, pair)):
-                        continue
-                    projected = tuple(point if side_free else None for point, side_free in zip(pair, free))
-                    if projected in seen:
-                        continue
-                    seen.add(projected)
-                    for field, point in zip(fields, projected):
-                        if point is not None:
-                            entries[field - 1].append((len(term_role), document.row, slot, point.token, point.byte))
-                    term_role.append(len(role_document))
-                if not seen:
-                    raise ValueError("placed fact has no legal pointer mention")
+                pairs = target.endpoint_pairs(q, role)
+                if score_start and score_end:
+                    if pairs is None:
+                        pairs = product(target.fields[q][start].points, target.fields[q][end].points)
+                    for first, last in pairs:
+                        term = len(term_role)
+                        entries[start - 1].append((term, document.row, slot, first.token, first.byte))
+                        entries[end - 1].append((term, document.row, slot, last.token, last.byte))
+                        term_role.append(len(role_document))
+                else:
+                    field = start if score_start else end
+                    points = (target.fields[q][field].points if pairs is None
+                              else dict.fromkeys(pair[field - start] for pair in pairs))
+                    for point in points:
+                        entries[field - 1].append((len(term_role), document.row, slot, point.token, point.byte))
+                        term_role.append(len(role_document))
                 role_document.append(d)
     if not role_document:
-        return result
+        return result, 0
     terms = result.new_zeros(len(term_role))
     for field, own in enumerate(entries):
         if not own:
@@ -148,4 +151,4 @@ def role_pointer_loss(frame, facts, placements):
         scores = token_law.gather(-1, token.unsqueeze(-1)).squeeze(-1) + byte_law.gather(-1, byte.unsqueeze(-1)).squeeze(-1)
         terms = terms.index_add(0, term, scores)
     roles = scatter_log_sum(terms.unsqueeze(-1), torch.tensor(term_role, device=device), len(role_document)).squeeze(-1)
-    return result.index_add(0, torch.tensor(role_document, device=device), -roles.clamp_max(0))
+    return result.index_add(0, torch.tensor(role_document, device=device), -roles.clamp_max(0)), len(role_document)
