@@ -5,12 +5,14 @@ import json
 from pathlib import Path
 import shutil
 import signal
+from types import SimpleNamespace
 
 import pytest
 import torch
 
 from dre.data.loader import initial_state, training_shards
 from dre.train import run, validation
+from dre.train.optimizer import FlowUpdate
 from test_batch import Tokenizer, document, model, trainer
 
 
@@ -104,6 +106,16 @@ def test_resuming_repeats_the_uninterrupted_next_objective(training, tmp_path, d
     snapshot = torch.load(split / "latest.pt", weights_only=False, map_location="cpu")
     assert snapshot["next_step"] == 14 and snapshot["loader"]["emitted_documents"] == 4
     assert not {"eval_interval", "validation_per_shard"} & snapshot["options"].keys()
+    if device == "cpu":
+        uninterrupted = torch.load(full / "latest.pt", weights_only=False, map_location="cpu")
+        for name, value in snapshot["model"].items():
+            assert torch.equal(value, uninterrupted["model"][name]), name
+        left, right = snapshot["neural_optimizer"], uninterrupted["neural_optimizer"]
+        assert left["param_groups"] == right["param_groups"] and left["state"].keys() == right["state"].keys()
+        for index, moments in left["state"].items():
+            for name, value in moments.items():
+                assert torch.equal(value, right["state"][index][name]), (index, name)
+        assert torch.equal(snapshot["torch_rng"], uninterrupted["torch_rng"])
     assert [(row["step"], row["cohort"]) for row in rows(full / "validation.jsonl")] == [(13, "quick"), (13, "full")]
     assert [(row["step"], row["cohort"]) for row in rows(split / "validation.jsonl")] == [(14, "quick"), (14, "full")]
 
@@ -170,24 +182,108 @@ def test_native_resume_rejects_a_different_tokenizer_before_drawing(training, tm
     assert not (output / "metrics.jsonl").exists()
 
 
-def test_migration_follows_the_explicit_mapping_and_leaves_same_name_fresh_weights_intact(capsys):
-    class Blocks(torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.blocks = torch.nn.ParameterList([torch.nn.Parameter(torch.zeros(1)) for _ in range(2)])
-
-    old = {"model": {"blocks.0": torch.tensor([3.]), "blocks.1": torch.tensor([7.])},
-           "next_step": 13, "seed": 7, "loader": {"byte_offset": 21}}
-    plan = {"retained": {"blocks.0": "blocks.1"}, "retired": ["blocks.1"], "fresh": ["blocks.0"],
-            "reset_reason": "the block's objective changed"}
-    model = Blocks()
-    state = run.migrate(model, old, [], ("blocks.0",), {}, plan)
-    assert model.blocks[0].item() == 0 and model.blocks[1].item() == 3
-    assert state["next_step"] == 13 and state["loader"]["byte_offset"] == 21
-    assert state["migration"]["reset_reason"] == "the block's objective changed"
-    assert json.loads(capsys.readouterr().out)["fresh"] == ["blocks.0"]
+@pytest.mark.parametrize(("legacy", "pending_reason"), [(True, None), (False, "the circuit loss changed")])
+def test_migration_preserves_adam_history_by_name_and_starts_fresh_entries_at_zero(tmp_path, legacy, pending_reason):
+    source_model, target_model = model(), model()
+    source_model.extra = torch.nn.ParameterList([torch.nn.Parameter(torch.full((2,), value)) for value in (3., 7.)])
+    target_model.extra = torch.nn.ParameterList([torch.nn.Parameter(torch.zeros(2)) for _ in range(2)])
+    source_model.keep.decision_output = torch.nn.Linear(source_model.keep.width, 7)
+    source, target = trainer(source_model, own=0), trainer(target_model, own=0)
+    old_params, params = dict(source.model.named_parameters()), dict(target.model.named_parameters())
+    fresh = ["keep.initial", "keep.decision_output.weight", "keep.decision_output.bias"]
+    for i, name in enumerate([*fresh, "extra.0", "extra.1", "denoiser.head_norm.weight"], 1):
+        parameter = old_params[name]
+        for _ in range(i):
+            parameter.grad = torch.full_like(parameter, float(i))
+            source.neural.step()
+            source.neural.zero_grad()
+    intrinsic = (source.model.chain_circuit.initial, source.model.chain_circuit.transition)
+    positive = tuple(torch.full_like(value, 3) for value in intrinsic)
+    negative = tuple(torch.ones_like(value) for value in intrinsic)
+    reach = tuple(torch.full_like(value, 2) for value in intrinsic)
+    source.circuit.accumulate(FlowUpdate(positive, negative, reach, 1, source.schedule.accumulation_targets), source.step)
+    source.circuit.accumulate(FlowUpdate(positive, negative, reach, 1, 7), source.step)
+    loader = {"byte_offset": 21}
+    old = source.snapshot(loader)
+    if legacy:
+        old.pop("neural_parameter_names", None)
+    kept = {name: name for name in old_params.keys() - set(fresh)}
+    kept.update({"extra.0": "extra.1", "extra.1": "extra.0"})
+    plan = {"retained": kept, "retired": fresh, "fresh": fresh,
+            "reset_reason": "the keep output's units and initial-state meaning changed"}
+    if pending_reason is not None:
+        plan["pending_circuit_reset_reason"] = pending_reason
+    unchanged = {name: params[name].detach().clone() for name in fresh}
+    torch.rand(3)
+    migration = run.migrate(target, old, [], (), plan)
+    assert torch.equal(torch.get_rng_state(), old["torch_rng"])
+    assert target.circuit.steps == source.circuit.steps == 1
+    for channel, values in source.circuit.momentum.items():
+        for before, after in zip(values, target.circuit.momentum[channel], strict=True):
+            assert torch.equal(before, after)
+    if pending_reason is None:
+        assert target.circuit.pending.targets == source.circuit.pending.targets == 7
+        for channel in ("positive", "negative", "reach"):
+            for before, after in zip(getattr(source.circuit.pending, channel),
+                                     getattr(target.circuit.pending, channel), strict=True):
+                assert torch.equal(before, after)
+    else:
+        assert target.circuit.pending is None and source.circuit.pending.targets == 7
+        assert migration["circuit"]["reason"] == pending_reason
+    for name in ("extra.0", "extra.1", "denoiser.head_norm.weight"):
+        parameter = params[kept[name]]
+        assert torch.equal(parameter, old_params[name])
+        before, after = source.neural.state[old_params[name]], target.neural.state[parameter]
+        for key in ("step", "exp_avg", "exp_avg_sq"):
+            assert torch.equal(after[key], before[key])
+    reference = torch.optim.AdamW([torch.nn.Parameter(value.clone()) for value in unchanged.values()],
+                                 lr=target.schedule.settings["learning_rate"], weight_decay=0)
+    for name, reference_parameter in zip(fresh, reference.param_groups[0]["params"], strict=True):
+        assert params[name] not in target.neural.state
+        assert torch.equal(params[name], unchanged[name])
+        params[name].grad = torch.full_like(params[name], 0.25)
+        reference_parameter.grad = params[name].grad.clone()
+    target.neural.step()
+    reference.step()
+    for name, reference_parameter in zip(fresh, reference.param_groups[0]["params"], strict=True):
+        assert torch.equal(params[name], reference_parameter)
+        assert target.neural.state[params[name]]["step"].item() == 1
+    run.save_checkpoint(tmp_path / "migrated.pt", target, SimpleNamespace(snapshot=lambda: loader), {}, migration)
+    snapshot = torch.load(tmp_path / "migrated.pt", weights_only=False)
+    assert snapshot["migration"]["reset_reason"] == plan["reset_reason"]
+    assert snapshot["migration"]["adamw"] == {
+        "retained": {name: kept[name] for name in ("extra.0", "extra.1", "denoiser.head_norm.weight")},
+        "fresh": sorted(fresh), "retired": sorted(fresh),
+    }
     with pytest.raises(ValueError, match="migration inventory"):
-        run.migrate(Blocks(), old, [], ("blocks.0",), {}, dict(plan, retired=[]))
+        run.migrate(target, old, [], (), dict(plan, retired=[]))
+
+
+def test_migration_warm_starts_paired_keep_from_the_live_five_field_weights():
+    source_model, target_model = model(), model()
+    width = source_model.keep.width
+    source_model.keep.decision_output = torch.nn.Linear(width, 5)
+    source_model.keep.set_check_first = torch.nn.Linear(width + 5, width)
+    source, target = trainer(source_model, own=0), trainer(target_model, own=0)
+    names = {"keep.decision_output.weight", "keep.decision_output.bias", "keep.set_check_first.weight"}
+    source_params = dict(source_model.named_parameters())
+    for name in names:
+        source_params[name].grad = torch.ones_like(source_params[name])
+    source.neural.step()
+    old = source.snapshot({})
+    plan = {"retained": {name: name for name in old["model"] if name not in names},
+            "retired": sorted(names), "fresh": sorted(names), "reset_reason": "the two pointer fields now share a keep"}
+    record = run.migrate(target, old, [], (), plan)
+    state = torch.arange(width, dtype=torch.float32)
+    old_logits = source_model.keep.decision_output(state)
+    torch.testing.assert_close(target_model.keep.decision_output(state), old_logits[[0, 1, 3]])
+    for old_mask, new_mask in (([1., 1., 1., 0., 0.], [1., 1., 0.]), ([0., 0., 0., 1., 1.], [0., 0., 1.])):
+        before = source_model.keep.set_check_first(torch.cat((state, torch.tensor(old_mask))))
+        after = target_model.keep.set_check_first(torch.cat((state, torch.tensor(new_mask))))
+        torch.testing.assert_close(after, before)
+    params = dict(target_model.named_parameters())
+    assert all(params[name] not in target.neural.state for name in names)
+    assert record["warm_started"] == sorted(names)
 
 
 def test_allocation_retry_is_written_to_metrics(training, tmp_path, monkeypatch):

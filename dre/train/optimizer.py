@@ -101,6 +101,16 @@ class Schedule:
 _NO_DECAY_NAME = re.compile(
     r"(\.(gamma|bias)$|_(bias|scale|scales|offsets|gate|sink|prior_strength)$|\.cache\.(gate|sink)$"
     r"|\.embedding\.table\.weight$)")
+INTRINSIC_PARAMETERS = ("chain_circuit.initial", "chain_circuit.transition")
+
+# Version 1 snapshots without names in their AdamW state need the source model's
+# normalization paths, not the destination modules (which may have been retired).
+_V1_NORM = re.compile(
+    r"(?:encoder\.backbone\.blocks\.\d+\.operator\.(?:norm|(?:discretizer|query|key|smoothing)_norm)"
+    r"|denoiser\.(?:field_query\.query_norm|head_norm"
+    r"|text_read_[12]\.(?:(?:query|key|value)_)?norm|slot_mixer_[12]\.(?:update_)?norm)"
+    r"|mention_head\.(?:first|second)_norm|(?:level_clock|trajectory_stop)\.readout\.norm)"
+)
 
 
 def parameter_kinds(model) -> dict[str, str]:
@@ -125,27 +135,98 @@ def parameter_kinds(model) -> dict[str, str]:
         if isinstance(module, (nn.LayerNorm, nn.RMSNorm)):
             scales.add(f"{name}.weight")
             shifts.add(f"{name}.bias")
-    kinds = {}
-    for name, _ in model.named_parameters():
-        if name in ("chain_circuit.initial", "chain_circuit.transition"):
-            kind = "intrinsic"
-        elif ".soft_mask_relation." in name or ".soft_mask_endpoint." in name or name == "denoiser.soft_evidence":
-            kind = "soft_mask"
-        elif name.startswith("gates.") or name.startswith("chain_circuit.transition_gate_delta."):
-            kind = "gate"
-        elif name.startswith("keep."):
-            kind = "keep"
-        elif name.startswith(("count.", "same_entity_linker.")):
-            kind = "auxiliary"
-        elif name in shifts:
-            kind = "network"
-        elif (name in scales or _NO_DECAY_NAME.search(name) or name.endswith("norm_gain")
-              or name.startswith("span_band.") or name == "mention_head.prior_strengths"):
-            kind = "no_decay"
-        else:
-            kind = "network"
-        kinds[name] = kind
-    return kinds
+    return {name: _parameter_kind(name, scales, shifts) for name, _ in model.named_parameters()}
+
+
+def _parameter_kind(name, scales, shifts):
+    if name in INTRINSIC_PARAMETERS:
+        return "intrinsic"
+    if ".soft_mask_relation." in name or ".soft_mask_endpoint." in name or name == "denoiser.soft_evidence":
+        return "soft_mask"
+    if name.startswith("gates.") or name.startswith("chain_circuit.transition_gate_delta."):
+        return "gate"
+    if name.startswith("keep."):
+        return "keep"
+    if name.startswith(("count.", "same_entity_linker.")):
+        return "auxiliary"
+    if name in shifts:
+        return "network"
+    if (name in scales or _NO_DECAY_NAME.search(name) or name.endswith("norm_gain")
+            or name.startswith("span_band.") or name == "mention_head.prior_strengths"):
+        return "no_decay"
+    return "network"
+
+
+def _neural_groups(named, kinds, lngram):
+    grouped = {}
+    for name, value in named:
+        kind = kinds[name]
+        if kind == "intrinsic":
+            continue
+        if lngram and re.search(r"\.tables\.[0-9]+\.weight$", name):
+            kind = "lngram"
+        grouped.setdefault(kind, []).append(value)
+    return grouped
+
+
+def adamw_names(model, optimizer):
+    """Names in the order the optimizer serializes each group's parameter IDs."""
+    names = {parameter: name for name, parameter in model.named_parameters()}
+    return {group["kind"]: [names[parameter] for parameter in group["params"]] for group in optimizer.param_groups}
+
+
+def _v1_adamw_names(snapshot):
+    parameters = snapshot["model"]
+    norms = {root for name in parameters if _V1_NORM.fullmatch(root := name.rpartition(".")[0])}
+    scales = {f"{name}.weight" for name in norms}
+    shifts = {f"{name}.bias" for name in norms}
+    kinds = {name: _parameter_kind(name, scales, shifts) for name in parameters}
+    return _neural_groups(((name, name) for name in parameters), kinds,
+                          snapshot["config"]["train"]["optimizer"]["lngram_tables_reference_rule"])
+
+
+def _adamw_ids(optimizer, names, expected):
+    by_name = {}
+    ids = set()
+    if set(names) != {group["kind"] for group in optimizer["param_groups"]}:
+        raise ValueError("migration cannot match the AdamW parameter groups to names")
+    for group in optimizer["param_groups"]:
+        group_names, group_ids = names[group["kind"]], group["params"]
+        if len(group_names) != len(group_ids):
+            raise ValueError(f"migration cannot match the AdamW group {group['kind']} to names")
+        for name, index in zip(group_names, group_ids, strict=True):
+            if name in by_name or index in ids:
+                raise ValueError("migration found a duplicate AdamW parameter name or ID")
+            by_name[name] = index
+            ids.add(index)
+    if by_name.keys() != expected or not optimizer["state"].keys() <= ids:
+        raise ValueError("migration cannot match the AdamW state to the model's parameter inventory")
+    return by_name
+
+
+def migrate_adamw(model, optimizer, snapshot, retained, retired, fresh):
+    """Attach retained states by name, leaving new parameters unstepped."""
+    source = snapshot["neural_optimizer"]
+    target = optimizer.state_dict()
+    names = snapshot.get("neural_parameter_names")
+    source_ids = _adamw_ids(source, _v1_adamw_names(snapshot) if names is None else names,
+                           snapshot["model"].keys() - INTRINSIC_PARAMETERS)
+    target_ids = _adamw_ids(target, adamw_names(model, optimizer),
+                           set(retained.values()).union(fresh).difference(INTRINSIC_PARAMETERS))
+    restored = {}
+    for old_name, new_name in retained.items():
+        if (old_name in source_ids) != (new_name in target_ids):
+            raise ValueError(f"migration maps parameters of different optimizer types: {old_name} -> {new_name}")
+        if old_name not in source_ids or (state := source["state"].get(source_ids[old_name])) is None:
+            continue
+        parameter = snapshot["model"][old_name]
+        for moment in ("exp_avg", "exp_avg_sq"):
+            if state[moment].shape != parameter.shape or state[moment].dtype != parameter.dtype:
+                raise ValueError(f"migration found an incompatible AdamW moment: {old_name} {moment}")
+        target["state"][target_ids[new_name]] = state
+        restored[old_name] = new_name
+    optimizer.load_state_dict(target)
+    return dict(retained=restored, retired=sorted(retired & source_ids.keys()), fresh=sorted(fresh & target_ids.keys()))
 
 
 def neural_optimizer(model, schedule: Schedule) -> torch.optim.AdamW:
@@ -157,16 +238,7 @@ def neural_optimizer(model, schedule: Schedule) -> torch.optim.AdamW:
     if schedule.phase != "Joint":
         raise ValueError(f"training phase {schedule.phase} is not ported; snapshot 12400 trains in the joint phase")
     settings = schedule.settings
-    lngram = settings["lngram_tables_reference_rule"]
-    kinds = parameter_kinds(model)
-    grouped = {}
-    for name, parameter in model.named_parameters():
-        kind = kinds[name]
-        if kind == "intrinsic":
-            continue
-        if lngram and re.search(r"\.tables\.[0-9]+\.weight$", name):
-            kind = "lngram"
-        grouped.setdefault(kind, []).append(parameter)
+    grouped = _neural_groups(model.named_parameters(), parameter_kinds(model), settings["lngram_tables_reference_rule"])
     groups = [{"params": parameters, "kind": kind,
                "weight_decay": settings["weight_decay"] if kind == "network" else 0.0,
                "clipped": kind in ("network", "no_decay", "lngram")}

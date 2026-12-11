@@ -22,8 +22,8 @@ from dre.data.packing import plan_training_batch
 from dre.head.relation import definition_batch
 from dre.layout import BatchLayout
 from dre.train.objective import batch_objective
-from dre.train.optimizer import (CircuitOptimizer, Schedule, clip_gradients, neural_optimizer, schedule_end,
-                                 set_learning_rates)
+from dre.train.optimizer import (CircuitOptimizer, Schedule, adamw_names, clip_gradients, neural_optimizer,
+                                 schedule_end, set_learning_rates)
 
 
 class Timings:
@@ -261,6 +261,7 @@ class Trainer:
         device = self.model.device
         return {"version": 1, "config": self.model.config, "options": self.options, "model": self.model.state_dict(),
                 "neural_optimizer": self.neural.state_dict(), "circuit_optimizer": self.circuit.state_dict(),
+                "neural_parameter_names": adamw_names(self.model, self.neural),
                 "loader": loader_state, "next_step": self.step, "seed": self.seed, "schedule_end": self.schedule.end,
                 "total_steps": self.total_steps, "packing": asdict(self.limits),
                 "torch_rng": torch.get_rng_state(),
@@ -275,9 +276,15 @@ class Trainer:
             raise ValueError("the training snapshot was written under another schedule or seed")
         self.model.load_state_dict(snapshot["model"])
         self.neural.load_state_dict(snapshot["neural_optimizer"])
+        self.restore_circuit(snapshot["circuit_optimizer"])
+        self.step = snapshot["next_step"]
+        self.restore_rng(snapshot)
+        return snapshot["loader"]
+
+    def restore_circuit(self, state):
         # A checkpoint can be read on the CPU without duplicating all model weights on the GPU.
         # Unlike AdamW, the circuit optimiser does not move its tensors when loading a state.
-        circuit = snapshot["circuit_optimizer"].copy()
+        circuit = state.copy()
         move = lambda values: tuple(value.to(self.model.device) for value in values)
         if (pending := circuit["pending"]) is not None:
             circuit["pending"] = replace(pending, positive=move(pending.positive), negative=move(pending.negative),
@@ -285,8 +292,8 @@ class Trainer:
         if circuit["momentum"] is not None:
             circuit["momentum"] = {name: move(values) for name, values in circuit["momentum"].items()}
         self.circuit.load_state_dict(circuit)
-        self.step = snapshot["next_step"]
+
+    def restore_rng(self, snapshot):
         torch.set_rng_state(snapshot["torch_rng"])
         if self.model.device.type == "cuda" and snapshot["cuda_rng"] is not None:
             torch.cuda.set_rng_state_all(snapshot["cuda_rng"])
-        return snapshot["loader"]
