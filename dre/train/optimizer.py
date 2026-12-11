@@ -204,13 +204,36 @@ def _adamw_ids(optimizer, names, expected):
     return by_name
 
 
+def _snapshot_adamw_names(snapshot):
+    names = snapshot.get("neural_parameter_names")
+    return _v1_adamw_names(snapshot) if names is None else names
+
+
+def _snapshot_adamw_ids(snapshot, names):
+    return _adamw_ids(snapshot["neural_optimizer"], names, snapshot["model"].keys() - INTRINSIC_PARAMETERS)
+
+
+def restore_adamw_with_fresh_entries(model, optimizer, snapshot, fresh):
+    """Keep the original group settings and histories except for the changed keep tensors."""
+    source = snapshot["neural_optimizer"]
+    names = _snapshot_adamw_names(snapshot)
+    if (names != adamw_names(model, optimizer)
+            or [group["kind"] for group in source["param_groups"]] != [group["kind"] for group in optimizer.param_groups]):
+        raise ValueError("native keep upgrade needs the same AdamW parameter order; use --migrate-from")
+    ids = _snapshot_adamw_ids(snapshot, names)
+    removed = {ids[name] for name in fresh}
+    old_state = source["state"]
+    kept = {index: state for index, state in old_state.items() if index not in removed}
+    optimizer.load_state_dict(dict(source, state=kept))
+    return dict(retained={name: name for name, index in ids.items() if index in kept},
+                retired=list(fresh), fresh=list(fresh))
+
+
 def migrate_adamw(model, optimizer, snapshot, retained, retired, fresh):
     """Attach retained states by name, leaving new parameters unstepped."""
     source = snapshot["neural_optimizer"]
     target = optimizer.state_dict()
-    names = snapshot.get("neural_parameter_names")
-    source_ids = _adamw_ids(source, _v1_adamw_names(snapshot) if names is None else names,
-                           snapshot["model"].keys() - INTRINSIC_PARAMETERS)
+    source_ids = _snapshot_adamw_ids(snapshot, _snapshot_adamw_names(snapshot))
     target_ids = _adamw_ids(target, adamw_names(model, optimizer),
                            set(retained.values()).union(fresh).difference(INTRINSIC_PARAMETERS))
     restored = {}

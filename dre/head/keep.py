@@ -33,6 +33,10 @@ def migrate_keep_tensors(tensors, prefix="keep."):
     """Warm-start three unit heads from a native five-field keep network."""
     weight, bias, sets = (prefix + name for name in
                           ("decision_output.weight", "decision_output.bias", "set_check_first.weight"))
+    width = tensors[weight].shape[-1]
+    if (tensors[weight].shape != (5, width) or tensors[bias].shape != (5,)
+            or tensors[sets].shape != (width, width + 5)):
+        raise ValueError("the five-field keep tensors have incompatible shapes")
     # Keep the relation and earlier (start) decisions; sum the columns of a
     # pair so the old set check sees exactly the same masks for full pairs.
     masks = tensors[sets][..., -5:]
@@ -186,6 +190,7 @@ class KeepNetwork(nn.Module):
             with torch.no_grad():
                 getattr(self.memory, "weight_" + part).copy_(torch.cat(weights))
                 getattr(self.memory, "bias_" + part).copy_(torch.cat(biases))
+        return sum(tensors[name].numel() - value.numel() for name, value in paired.items())
 
 
 def keep_loss(logits, labels, weights):

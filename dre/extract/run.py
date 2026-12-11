@@ -775,7 +775,8 @@ def parser() -> argparse.ArgumentParser:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--bundle", type=Path, help="snapshot directory: config.json, tokenizer.json, manifest.json")
-    source.add_argument("--checkpoint", type=Path, help="trusted Python training checkpoint; supply --tokenizer")
+    source.add_argument("--checkpoint", type=Path,
+                        help="trusted Python checkpoint; upgrades old keep weights in memory; supply --tokenizer")
     p.add_argument("--output", type=Path, required=True, help="report file; the answers go beside it as *.proposed-tuples.json")
     p.add_argument("--cohort", type=Path, required=True, help="frozen cohort file")
     p.add_argument("--split", choices=("validation",), default="validation")
@@ -915,7 +916,7 @@ def run(options) -> tuple[dict, dict]:
         model = RelationExtractor(config)
         packing = checkpoint["packing"] if options.checkpoint else {}
         if options.checkpoint:
-            model.load_state_dict(checkpoint["model"])
+            model.load_checkpoint_weights(checkpoint["model"])
             del checkpoint
         else:
             load_report = model.load_rust(weights)
