@@ -1,6 +1,7 @@
 """Consumer-visible diffusion properties of the joined model and reverse process."""
 
 import json
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -307,8 +308,9 @@ def test_gold_likelihood_distinguishes_impossible_targets_from_invalid_scores(mo
 
     monkeypatch.setattr("dre.train.diagnostics.role_slot_queries", corrupted)
     if evidence == -torch.inf:
-        measured = gold_log_probabilities(frame, [document])
-        assert measured["positions"] == [[0]] and measured["rematched"][0].tolist() == [-torch.inf]
+        (target,), = gold_log_probabilities(frame, [document])
+        assert target == dict(fact=(0, 1, 1), fixed_slot=0, rematched_slot=0,
+                              fixed_log_p=-torch.inf, rematched_log_p=-torch.inf)
     else:
         with pytest.raises(ValueError, match="invalid gold likelihood"):
             gold_log_probabilities(frame, [document])
@@ -403,10 +405,12 @@ def test_engine_keeps_the_intermediate_growth_free_gold_frame(monkeypatch):
     zero = extraction.trajectories[0]
     anchor, terminal = zero.steps[1], zero.last
     assert (anchor.call, terminal.call) == (2, 4)
-    measured = gold_log_probabilities(anchor.frame, [document], row=anchor.row)
-    end = gold_log_probabilities(terminal.frame, [document], fixed=measured["positions"], row=terminal.row)
-    assert measured["positions"] == end["fixed_positions"] == [[0]]
-    assert measured["fixed"][0].isfinite().all() and end["fixed"][0].isfinite().all()
+    measured, = gold_log_probabilities(anchor.frame, [document], row=anchor.row)
+    end, = gold_log_probabilities(terminal.frame, [document], anchors=[measured], row=terminal.row)
+    (first_fact,), (last_fact,) = measured, end
+    assert first_fact["fact"] == last_fact["fact"] == (0, 1, 1)
+    assert first_fact["rematched_slot"] == first_fact["fixed_slot"] == last_fact["fixed_slot"] == 0
+    assert math.isfinite(first_fact["fixed_log_p"]) and math.isfinite(last_fact["fixed_log_p"])
 
 
 @torch.no_grad()
@@ -447,16 +451,20 @@ def test_batched_readouts_match_one_row_draws_exits_and_gold_likelihood():
                 assert (batched.call, batched.drawn, batched.births.newborn_count) == \
                        (step.call, step.drawn, step.births.newborn_count)
                 assert batched.scores == pytest.approx(step.scores, rel=1e-9, abs=1e-12)
-            fixed_batch = fixed_single = None
+            anchors_batch = anchors_single = None
             for batched, step in ((batch.first, expected[0]), (batch.last, expected[-1])):
-                actual = gold_log_probabilities(batched.frame, [document], fixed=fixed_batch,
-                                                supplied_mentions=[pairs], row=batched.row)
-                reference = gold_log_probabilities(step.frame, [document], fixed=fixed_single, supplied_mentions=[pairs])
-                for field in ('positions', 'fixed_positions', 'moved'):
-                    assert actual[field] == reference[field]
-                for field in ('fixed', 'rematched'):
-                    torch.testing.assert_close(actual[field][0], reference[field][0])
-                fixed_batch, fixed_single = actual['positions'], reference['positions']
+                actual, = gold_log_probabilities(batched.frame, [document], anchors=anchors_batch,
+                                                 supplied_mentions=[pairs], row=batched.row)
+                reference, = gold_log_probabilities(step.frame, [document], anchors=anchors_single, supplied_mentions=[pairs])
+                for found, wanted in zip(actual, reference, strict=True):
+                    for field in ('fact', 'fixed_slot', 'rematched_slot'):
+                        assert found[field] == wanted[field]
+                    for field in ('fixed_log_p', 'rematched_log_p'):
+                        if wanted[field] is None:
+                            assert found[field] is None
+                        else:
+                            assert found[field] == pytest.approx(wanted[field], rel=1e-9, abs=1e-12)
+                anchors_batch, anchors_single = [actual], [reference]
 
 
 def test_deadlines_admit_only_completed_legal_readouts_without_stopping_batch_peers(monkeypatch):
