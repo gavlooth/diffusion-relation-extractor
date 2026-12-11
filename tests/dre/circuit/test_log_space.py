@@ -141,8 +141,9 @@ def test_fixed_product_table_preserves_underflow_repairs_and_absent_columns(dtyp
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_cuda_product_matches_dense_log_sum_on_full_state_axis(dtype):
-    a, b = [v.detach().cuda() for v in operands(2, 8, 1024, 17, dtype, True)]
+@pytest.mark.parametrize("shared", [False, True])
+def test_cuda_product_matches_dense_log_sum_on_full_state_axis(dtype, shared):
+    a, b = [v.detach().cuda() for v in operands(2, 17, 1024, 33, dtype, shared)]
     a[:, 1] = a[:, 0]
     a[:, 2] = -torch.inf
     a[:, 2, 2] = 0
@@ -160,8 +161,12 @@ def test_cuda_product_matches_dense_log_sum_on_full_state_axis(dtype):
     grad = torch.linspace(-1., 1., actual.numel(), device='cuda', dtype=dtype).reshape_as(actual)
     tol = 2e-5 if dtype == torch.float32 else 2e-12
     torch.testing.assert_close(actual.double(), expected, atol=tol, rtol=2e-7 if dtype == torch.float32 else 0)
-    for ours, oracle in zip(torch.autograd.grad(actual, (a, b), grad),
-                            torch.autograd.grad(expected, (a, b), grad.double()), strict=True):
+    gradients = torch.autograd.grad(actual, (a, b), grad)
+    repeat = torch.autograd.grad(log_space.log_product(a, b), (a, b), grad)
+    bits = torch.int32 if dtype == torch.float32 else torch.int64
+    for ours, again, oracle in zip(gradients, repeat,
+                                  torch.autograd.grad(expected, (a, b), grad.double()), strict=True):
+        assert torch.equal(ours.view(bits), again.view(bits))
         torch.testing.assert_close(ours, oracle, atol=tol, rtol=tol)
     with torch.no_grad():
         torch.testing.assert_close(log_space.log_product(a, log_space.ProductTable(b)), actual, atol=0, rtol=0)

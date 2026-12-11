@@ -61,19 +61,17 @@ def _repair_scores(A, B, batch, table, row, column, repair, sa0, sa1, sa2, sb0, 
     v = tl.arange(0, V)
     valid = repair[:, None] & (v[None, :] < VALUES)
     a = tl.load(A + batch * sa0 + row * sa1 + v[None, :] * sa2, valid, other=-float('inf'))
-    b = tl.load(B + table * sb0 + v[None, :] * sb1 + column[:, None] * sb2, valid, other=-float('inf'))
+    b = tl.load(B + table * sb0 + v[None, :] * sb1 + column * sb2, valid, other=-float('inf'))
     score = a + b
     top = tl.reduce(score, 1, _max_with_nan)
     shift = tl.where(tl.abs(top) == float('inf'), 0., top)
     weights = libdevice.exp(score - shift[:, None])
-    return weights, tl.sum(weights, 1), shift, valid
+    return weights, tl.sum(weights, 1), shift
 
 
 @tr.jit
-def _finish(A, B, ATOP, BTOP, MASS, OUT, DY, DMASS, DA, DB,
-            rows, columns, sa0, sa1, sa2, sb0, sb1, sb2, sy0, sy1, sy2,
-            VALUES: tl.constexpr, LIMIT: tl.constexpr, CEILING: tl.constexpr,
-            SHARED: tl.constexpr, ADJOINT: tl.constexpr, LEFT: tl.constexpr, RIGHT: tl.constexpr,
+def _finish(A, B, ATOP, BTOP, MASS, OUT, rows, columns, sa0, sa1, sa2, sb0, sb1, sb2,
+            VALUES: tl.constexpr, LIMIT: tl.constexpr, SHARED: tl.constexpr,
             T: tl.constexpr, R: tl.constexpr, V: tl.constexpr):
     batch = tl.program_id(2)
     table = 0 if SHARED else batch
@@ -87,17 +85,10 @@ def _finish(A, B, ATOP, BTOP, MASS, OUT, DY, DMASS, DA, DB,
     mass = tl.load(MASS + output, in_range, other=0.)
     present = (a_top != -float('inf')) & (b_top != -float('inf'))
     unsafe = mass <= tl.full((), LIMIT, mass.dtype)
-    if ADJOINT:
-        dy = tl.load(DY + batch * sy0 + row * sy1 + column * sy2, in_range, other=0.)
-        unsafe |= tl.abs(dy) > tl.full((), CEILING, mass.dtype) * mass
-        safe = present & ~unsafe
-        adjoint = libdevice.div_rn(dy, tl.where(safe, mass, 1.))
-        tl.store(DMASS + output, tl.where(safe, adjoint, 0.), in_range)
-    else:
-        invalid = (a_top != a_top) | (b_top != b_top) | (mass != mass)
-        value = (libdevice.log(mass) + a_top) + b_top
-        tl.store(OUT + output, tl.where(invalid, float('nan'), tl.where(present & ~unsafe, value, -float('inf'))),
-                 in_range)
+    invalid = (a_top != a_top) | (b_top != b_top) | (mass != mass)
+    value = (libdevice.log(mass) + a_top) + b_top
+    tl.store(OUT + output, tl.where(invalid, float('nan'), tl.where(present & ~unsafe, value, -float('inf'))),
+             in_range)
 
     needs_repair = present & unsafe
     if tl.sum(needs_repair.to(tl.int32), 0) > 0:
@@ -106,49 +97,93 @@ def _finish(A, B, ATOP, BTOP, MASS, OUT, DY, DMASS, DA, DB,
             repair = tl.gather(needs_repair, i, 0)
             if tl.sum(repair.to(tl.int32), 0) > 0:
                 c = column0 + i
-                w, total, top, valid = _repair_scores(A, B, batch, table, row, c, repair,
-                                                    sa0, sa1, sa2, sb0, sb1, sb2, VALUES, V)
-                if ADJOINT:
-                    grad = tl.gather(dy, i, 0)
-                    empty = total <= 0
-                    scale = libdevice.div_rn(tl.where(empty, 0., grad), tl.where(empty, 1., total))
-                    grad = w * scale[:, None]
-                    v = tl.arange(0, V)
+                _, total, top = _repair_scores(A, B, batch, table, row, c[:, None], repair,
+                                              sa0, sa1, sa2, sb0, sb1, sb2, VALUES, V)
+                index = (batch * rows + row) * columns + c
+                tl.store(OUT + index, libdevice.log(total) + top, repair)
+
+
+@tr.jit
+def _mass_adjoint(ATOP, BTOP, MASS, DY, DMASS, REPAIR, count, rows, columns, sy0, sy1, sy2,
+                  LIMIT: tl.constexpr, CEILING: tl.constexpr, SHARED: tl.constexpr, T: tl.constexpr):
+    i = tl.program_id(0) * T + tl.arange(0, T)
+    batch = i // (rows * columns)
+    row, column = i // columns % rows, i % columns
+    table = 0 if SHARED else batch
+    valid = i < count
+    a_top = tl.load(ATOP + i // columns, valid, other=-float('inf'))
+    b_top = tl.load(BTOP + table * columns + column, valid, other=-float('inf'))
+    mass = tl.load(MASS + i, valid, other=0.)
+    dy = tl.load(DY + batch * sy0 + row * sy1 + column * sy2, valid, other=0.)
+    present = (a_top != -float('inf')) & (b_top != -float('inf'))
+    unsafe = (mass <= tl.full((), LIMIT, mass.dtype)) | (tl.abs(dy) > tl.full((), CEILING, mass.dtype) * mass)
+    safe = present & ~unsafe
+    adjoint = libdevice.div_rn(dy, tl.where(safe, mass, 1.))
+    tl.store(DMASS + i, tl.where(safe, adjoint, 0.), valid)
+    tl.store(REPAIR + i, present & unsafe, valid)
+
+
+@tr.jit
+def _repair_adjoint(A, B, DY, REPAIR, OUT, rows, columns, contributors,
+                    sa0, sa1, sa2, sb0, sb1, sb2, sy0, sy1, sy2,
+                    VALUES: tl.constexpr, LEFT: tl.constexpr, SHARED: tl.constexpr,
+                    T: tl.constexpr, R: tl.constexpr, V: tl.constexpr):
+    # A block owns one left row or one right column across all its contributing outputs.
+    # In a shared table, the right reduction traverses batches then rows.
+    index, group = tl.program_id(0), tl.program_id(1)
+    table = 0 if SHARED else group
+    if LEFT:
+        base, stride = (group * rows + index) * columns, 1
+    else:
+        base, stride = table * rows * columns + index, columns
+    v = tl.arange(0, V)
+    dtype: tl.constexpr = tl.float64 if A.dtype.element_ty == tl.float64 else tl.float32
+    gradient = tl.full((V,), 0., dtype)
+    for start in range(0, contributors, T):
+        tile = start + tl.arange(0, T)
+        needs_repair = tl.load(REPAIR + base + tile * stride, tile < contributors, other=False)
+        if tl.sum(needs_repair.to(tl.int32), 0) > 0:
+            for block in range(0, T, R):
+                i = block + tl.arange(0, R)
+                repair = tl.gather(needs_repair, i, 0)
+                if tl.sum(repair.to(tl.int32), 0) > 0:
+                    at = start + i
                     if LEFT:
-                        # Sum contributions from repaired columns in this tile before the atomic.
-                        tl.atomic_add(DA + (batch * rows + row) * VALUES + v, tl.sum(grad, 0), v < VALUES,
-                                      sem='relaxed')
-                    if RIGHT:
-                        offset = (table * VALUES + v[None, :]) * columns + c[:, None]
-                        tl.atomic_add(DB + offset, grad, valid, sem='relaxed')
-                else:
-                    index = (batch * rows + row) * columns + c
-                    tl.store(OUT + index, libdevice.log(total) + top, repair)
+                        batch, row, column = group, index, at
+                    else:
+                        batch = at // rows if SHARED else group
+                        row, column = at % rows, index
+                    dy = tl.load(DY + batch * sy0 + row * sy1 + column * sy2, repair, other=0.)
+                    weights, total, _ = _repair_scores(
+                        A, B, batch[:, None] if not LEFT and SHARED else batch, table,
+                        row if LEFT else row[:, None], column[:, None] if LEFT else column,
+                        repair, sa0, sa1, sa2, sb0, sb1, sb2, VALUES, V)
+                    empty = total <= 0
+                    scale = libdevice.div_rn(tl.where(empty, 0., dy), tl.where(empty, 1., total))
+                    gradient += tl.sum(weights * scale[:, None], 0)
+    width = rows if LEFT else columns
+    tl.store(OUT + (group * width + index) * VALUES + v, gradient, v < VALUES)
 
 
 class FinishProduct(torch.autograd.Function):
     """Use the matmul adjoint for ordinary outputs and log-sum weights for repairs."""
 
     @staticmethod
-    def _launch(a, b, a_top, b_top, mass, limit, out, dy, dm, da, db):
-        batches, rows, columns = mass.shape
-        if not mass.numel():
-            return
-        values = a.shape[-1]
+    def _repair_tiles(values):
         v = tr.next_power_of_2(values)
         t = 32
-        r = min(t, max(1, 1024 // v))
-        ceiling = adjoint_ceiling(a, b, columns) if dy is not None else 0.
-        _finish[(tr.cdiv(columns, t), rows, batches)](
-            a, b, a_top, b_top, mass, out, dy, dm, da, db,
-            rows, columns, *a.stride(), *b.stride(), *(dy.stride() if dy is not None else (0, 0, 0)),
-            values, limit, ceiling, b.shape[0] == 1, dy is not None, da is not None, db is not None, t, r, v,
-            enable_fp_fusion=False)
+        return t, min(t, max(1, 1024 // v)), v
 
     @staticmethod
     def forward(ctx, a, b, a_top, b_top, mass, limit):
         out = torch.empty_like(mass)
-        FinishProduct._launch(a, b, a_top, b_top, mass, limit, out, None, None, None, None)
+        batches, rows, columns = mass.shape
+        if mass.numel():
+            values = a.shape[-1]
+            t, r, v = FinishProduct._repair_tiles(values)
+            _finish[(tr.cdiv(columns, t), rows, batches)](
+                a, b, a_top, b_top, mass, out, rows, columns, *a.stride(), *b.stride(),
+                values, limit, b.shape[0] == 1, t, r, v, enable_fp_fusion=False)
         ctx.save_for_backward(a, b, a_top, b_top, mass)
         ctx.limit = limit
         return out
@@ -157,9 +192,31 @@ class FinishProduct(torch.autograd.Function):
     def backward(ctx, dy):
         a, b, a_top, b_top, mass = ctx.saved_tensors
         dm = torch.empty_like(mass)
-        da = torch.zeros(a.shape, dtype=a.dtype, device=a.device) if ctx.needs_input_grad[0] else None
-        db = torch.zeros(b.shape, dtype=b.dtype, device=b.device) if ctx.needs_input_grad[1] else None
-        FinishProduct._launch(a, b, a_top, b_top, mass, ctx.limit, None, dy, dm, da, db)
+        left, right = ctx.needs_input_grad[:2]
+        if not mass.numel():
+            return torch.zeros_like(a) if left else None, torch.zeros_like(b) if right else None, None, None, dm, None
+        batches, rows, columns = mass.shape
+        tables = b.shape[0]
+        shared = tables == 1
+        repair = torch.empty(mass.shape, dtype=torch.bool, device=mass.device)
+        _mass_adjoint[(tr.cdiv(mass.numel(), 256),)](
+            a_top, b_top, mass, dy, dm, repair, mass.numel(), rows, columns, *dy.stride(),
+            ctx.limit, adjoint_ceiling(a, b, columns), shared, 256, enable_fp_fusion=False)
+        values = a.shape[-1]
+        t, r, v = FinishProduct._repair_tiles(values)
+        strides = (*a.stride(), *b.stride(), *dy.stride())
+        da = db = None
+        if left:
+            da = a.new_empty(a.shape)
+            _repair_adjoint[(rows, batches)](
+                a, b, dy, repair, da, rows, columns, columns, *strides,
+                values, True, shared, t, r, v, enable_fp_fusion=False)
+        if right:
+            db = b.new_empty((tables, columns, values))
+            _repair_adjoint[(columns, tables)](
+                a, b, dy, repair, db, rows, columns, batches * rows if shared else rows, *strides,
+                values, False, shared, t, r, v, enable_fp_fusion=False)
+            db = db.transpose(1, 2)
         return da, db, None, None, dm, None
 
 
