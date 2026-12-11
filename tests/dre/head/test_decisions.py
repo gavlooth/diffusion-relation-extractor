@@ -1,7 +1,6 @@
 """Decision-network gradients, exact legal count laws and small exhaustive decision oracles."""
 
 from dataclasses import replace
-import itertools
 import json
 import math
 import os
@@ -14,10 +13,9 @@ from torch.func import functional_call
 
 from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey,
                             count_scalars, state_measures)
-from dre.head.keep import (GoldFact, KeepNetwork, KeepStep, keep_input_hidden, keep_input_width,
-                           keep_level_column, keep_loss, keep_loss_term, keep_slot_scalars,
-                           keep_target, marginal_summaries, migrate_keep_tensors, others_mean,
-                           right_together, set_loss, slots_that_can_close)
+from dre.head.keep import (KeepNetwork, KeepStep, keep_input_hidden, keep_input_width, keep_level_column,
+                           keep_loss, keep_loss_term, keep_slot_scalars, marginal_summaries,
+                           migrate_keep_tensors, others_mean, set_loss)
 from dre.head.rules import OpeningDecision, accepts_retry, slot_birth_plan
 from dre.testing.gradients import assert_gradients
 
@@ -137,53 +135,6 @@ def test_documents_do_not_influence_each_others_keep_or_count_laws():
     values[0, 2] += 100
     torch.testing.assert_close(pools, count.pool(values, valid, slots=True))
     assert torch.equal(pools[1], torch.zeros_like(pools[1]))
-
-
-def test_keep_labels_preserve_joint_aliases_and_distinct_fact_coverage():
-    fact = GoldFact(1, ((2, 3), (4, 5)), ((6, 7),))
-    drawn, held = (1, 2, 5, 6, 7), [None] * 5
-    right = right_together(held, drawn, [fact], 7)
-    assert not right >> 7 & 1  # start and end from different aliases are not a pair
-    mask, tied = keep_target(right, [-1., -2., -3.])
-    assert mask == 5 and not tied
-    # A different fact can support the entire subject but not this relation.
-    # Among the two equal-size sets, the role's whole-event log mass wins.
-    other = replace(fact, label=2, subjects=((2, 5),))
-    right = right_together(held, drawn, [fact, other], 7)
-    assert keep_target(right, [-4., -2., -1.]) == (6, True)
-    held = [[None] * 5, [1, 2, 3, 6, 7], [0, None, None, None, None]]
-    can_close, fits = slots_that_can_close(held, [fact], 0)
-    assert fits and can_close == [True, True, False]
-
-
-def test_keep_labels_equal_exhaustive_search_on_random_states():
-    import random
-    rng = random.Random(5)
-
-    def fits_without(held, facts, without):
-        open_slots = [slot for slot, values in enumerate(held) if values[0] != 0 and slot != without]
-        return any(all(fact.agrees(held[slot]) for fact, slot in zip(facts, chosen))
-                   for chosen in itertools.permutations(open_slots, len(facts)))
-
-    for _ in range(400):
-        pair = lambda: (rng.randrange(3), rng.randrange(3))  # noqa: E731
-        facts = [GoldFact(rng.choice((1, 2)), tuple(pair() for _ in range(rng.randint(1, 2))),
-                          tuple(pair() for _ in range(rng.randint(1, 2)))) for _ in range(rng.randint(0, 3))]
-        held = [[rng.choice((None, None, 0, 1, 2))] + [rng.choice((None, None, 0, 1, 2)) for _ in range(4)]
-                for _ in range(rng.randint(1, 4))]
-        can_close, facts_fit = slots_that_can_close(held, facts, 0)
-        assert facts_fit == fits_without(held, facts, None)
-        assert can_close == [facts_fit and values[0] != 0 and fits_without(held, facts, slot)
-                             for slot, values in enumerate(held)]
-        values, drawn = held[0], [rng.randrange(3) for _ in range(5)]
-        field_units = (0, 1, 1, 2, 2)
-        hidden = sum({1 << unit for unit, held_value in zip(field_units, values) if held_value is None})
-        right = right_together(values, drawn, facts, hidden)
-        for mask in range(8):
-            if not mask & ~hidden:
-                shown = [draw if held_value is None and mask >> unit & 1 else held_value
-                         for held_value, draw, unit in zip(values, drawn, field_units)]
-                assert bool(right >> mask & 1) == any(fact.agrees(shown) for fact in facts)
 
 
 def test_keep_loss_derivative_at_zero_and_weighted_set_loss():

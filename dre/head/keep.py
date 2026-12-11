@@ -226,52 +226,24 @@ class GoldFact:
                         for fields, aliases in (((1, 2), self.subjects), ((3, 4), self.objects))))
 
 
-def right_together(held, drawn, facts, offered: int) -> int:
-    """Each bit `mask` says whether the units in `mask` agree with one fact.
+def keep_label_scores(logits, prefixes, checked, set_logits):
+    """Detached loss savings from each possible positive unit mask, relative to deferring."""
+    bits = 1 << torch.arange(KEEP_UNITS, device=logits.device)
+    units = (torch.arange(1 << KEEP_UNITS, device=logits.device)[:, None] & bits) != 0
+    unit_gain = logits.float()[:, None].masked_fill(~units, 0).sum(-1)
+    subsets = (~prefixes[:, None] | units[None, :, None]).all(-1) & checked[:, None]
+    weight = prefixes[:, -1].sum(-1) / checked.sum(-1).clamp_min(1)
+    return unit_gain + set_logits.float()[:, None].masked_fill(~subsets, 0).sum(-1) * weight[:, None]
 
-    A selected role contributes all its offered fields, plus any held side.
-    The start and end of that role must agree through the same mention alias.
-    Once the whole offered set is right, every subset is also right.
-    """
-    right = 0
-    for fact in facts:
-        if held[0] is not None and held[0] != fact.label:
-            continue
-        allowed = offered if drawn[0] == fact.label else offered & ~1
-        for unit, aliases in enumerate((fact.subjects, fact.objects), 1):
+
+def keep_mask(fact, proposal, offered):
+    """The offered additions that agree with this slot's assigned fact."""
+    mask = int(proposal[0] == fact.label)
+    for unit, aliases in enumerate((fact.subjects, fact.objects), 1):
+        if offered >> unit & 1:
             start, end = KEEP_FIELDS[unit]
-            head, tail = held[start], held[end]
-            if head is not None or tail is not None:
-                if not any((head is None or head == a) and (tail is None or tail == b) for a, b in aliases):
-                    break
-            proposed = (drawn[start] if head is None else head, drawn[end] if tail is None else tail)
-            if proposed not in aliases:
-                allowed &= ~(1 << unit)
-        else:
-            subset = allowed
-            right |= 1
-            while subset:
-                right |= 1 << subset
-                subset = (subset - 1) & allowed
-        if right >> offered & 1:
-            break
-    return right
-
-
-def keep_target(right: int, alone) -> tuple[int, bool]:
-    offered = sum(1 << f for f, value in enumerate(alone) if value is not None)
-    legal = [mask for mask in range(1 << KEEP_UNITS) if not mask & ~offered and right >> mask & 1]
-    if not legal:
-        return 0, False
-    most = max(mask.bit_count() for mask in legal)
-    legal = [mask for mask in legal if mask.bit_count() == most]
-    if len(legal) == 1:
-        return legal[0], False
-    # Match the f32 values read by the Rust label, accumulated in f64.
-    rounded = [None if x is None else torch.tensor(max(x, LOG_FLOOR), dtype=torch.float32).item() for x in alone]
-    return max(legal, key=lambda mask: sum(rounded[f] for f in range(KEEP_UNITS) if mask >> f & 1)), True
-
-
+            mask |= ((proposal[start], proposal[end]) in aliases) << unit
+    return mask & offered
 
 
 def keep_slot_scalars(*, held, offered, logits, previous, empty, lengths, distance,
@@ -368,50 +340,3 @@ def keep_inputs(slot_states, relations, subject, object_, before, marginals, aft
     """Four vectors and the fixed-order scalar blocks, detached from the head."""
     return torch.cat((slot_states, relations, subject, object_, before, marginals, after), -1).detach()
 
-def slots_that_can_close(held, facts, no_relation: int, allowed_relations=None):
-    """Per slot whether it can close while every distinct fact still fits, one to one, on the other
-    open slots; and whether every fact fits on the open slots (`slots_that_can_close`).
-
-    One maximum matching. A slot it leaves out can close, and so can every slot whose fact such a
-    slot can take in its place, step after step.
-    """
-    open_slots = [slot for slot, values in enumerate(held) if values[0] != no_relation]
-    agreeing = {}
-    compatible = []
-    for slot in open_slots:
-        allowed = None if allowed_relations is None else tuple(allowed_relations[slot])
-        key = (tuple(held[slot]), allowed)
-        if key not in agreeing:
-            agreeing[key] = [index for index, fact in enumerate(facts)
-                             if (allowed is None or fact.label in allowed) and fact.agrees(held[slot])]
-        compatible.append(agreeing[key])
-    slot_for_fact = [None] * len(facts)
-
-    def place(taker, seen):
-        for fact in compatible[taker]:
-            if seen[fact]:
-                continue
-            seen[fact] = True
-            if slot_for_fact[fact] is None or place(slot_for_fact[fact], seen):
-                slot_for_fact[fact] = taker
-                return True
-        return False
-
-    unused, matched = [], 0
-    for taker in range(len(open_slots)):
-        if matched < len(facts) and place(taker, [False] * len(facts)):
-            matched += 1
-        else:
-            unused.append(taker)
-    can_close = [False] * len(held)
-    if matched != len(facts):
-        return can_close, False
-    for taker in unused:
-        can_close[open_slots[taker]] = True
-    while unused:
-        for fact in compatible[unused.pop()]:
-            other = slot_for_fact[fact]
-            if not can_close[open_slots[other]]:
-                can_close[open_slots[other]] = True
-                unused.append(other)
-    return can_close, True

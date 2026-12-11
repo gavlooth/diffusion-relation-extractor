@@ -25,8 +25,7 @@ from dre.data.packing import shape_bucket
 from dre.extract.reverse import ReverseProcess, random_key
 from dre.head.count import CountContext, CountRecord, DocumentCountKey, count_target
 from dre.head.linker import LinkBatch, LinkMention
-from dre.head.keep import slots_that_can_close
-from dre.head.revision import RevisionRecord, revision_loss, revision_target
+from dre.head.revision import RevisionRecord, revision_loss, revision_targets
 from dre.head.relation import schema_label_indices
 from dre.head.state import FieldState, SlotLayout, SoftMask, SourceSupport
 from dre.layout import BatchLayout
@@ -428,39 +427,31 @@ def _record_keep(results, documents, facts, trajectories, owners):
         held = [[None if value < 0 else value for value in slot]
                 for slot in result.frame.state.values[row, :len(result.drawn)].tolist()]
         trajectories[owner].append(label_call(
-            slots=torch.tensor([examples.slots[i][1] for i in at], device=device), inputs=examples.inputs[index],
-            held=held, drawn=[examples.drawn[i] for i in at], alone=[examples.alone[i] for i in at],
-            prefixes=examples.prefixes[index], checked=examples.checked[index],
+            slots=[examples.slots[i][1] for i in at], inputs=examples.inputs[index],
+            held=held, drawn=[examples.drawn[i] for i in at], offered=[examples.offered[i] for i in at],
+            scores=[examples.scores[i] for i in at], prefixes=examples.prefixes[index], checked=examples.checked[index],
             facts=[fact.canonical for fact in facts[owner]], no_relation=result.frame.circuit.no_relation))
 
 
 def _record_revision(examples, documents, facts, records, no_relation, owners):
     if examples is None:
         return
-    coverage, gold = {}, {}
     indices, targets, rows, counts, leave = [], [], [], [], []
+    current = None
     for index, (row, slot) in enumerate(examples.slots):
         owner = owners[row]
         if not documents[owner].fully_labelled:
             continue
-        if row not in gold:
-            gold[row] = [fact.canonical for fact in facts[owner]]
-        fits = True
-        if examples.held[row][slot][0] == no_relation:
-            if row not in coverage:
-                coverage[row] = slots_that_can_close(examples.held[row], gold[row], no_relation)[1]
-            fits = coverage[row]
-        target = revision_target(examples.held[row][slot], examples.supplied[row][slot], gold[row], no_relation,
-                                 fully_labelled=True, facts_fit=fits)
-        if target is not None:
-            if not rows or rows[-1] != owner:
-                rows.append(owner)
-                counts.append(0)
-                leave.append(True)
-            counts[-1] += 1
-            leave[-1] &= target[0]
-            indices.append(index)
-            targets.append(target[1:])
+        if row != current:
+            current = row
+            gold = [fact.canonical for fact in facts[owner]]
+            target = revision_targets(examples.held[row], examples.supplied[row], gold, no_relation)
+            rows.append(owner)
+            counts.append(0)
+            leave.append(not any(any(right) for right in target))
+        counts[-1] += 1
+        indices.append(index)
+        targets.append(target[slot])
     if indices:
         index = torch.tensor(indices, device=examples.inputs.device)
         inputs, masks = examples.inputs[index], examples.masks[index]

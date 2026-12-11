@@ -121,9 +121,10 @@ def test_ordinary_keep_commits_a_due_role_as_one_proposal(role, start):
     start_z = condition_pass(result.frame.circuit, result.condition, [evidence]).forward.log_evidence[0]
     evidence.fields[0][start + 1] = Points(tuple(points[result.drawn[0][start + 1]]))
     pair_z = condition_pass(result.frame.circuit, result.condition, [evidence]).forward.log_evidence[0]
-    assert own.alone[0][role] == pytest.approx((pair_z - base).item(), abs=1e-5)
-    end_probability_feature = 4 * model.keep.hidden + 17 + start + 1
-    assert own.inputs[0, end_probability_feature].item() == pytest.approx((pair_z - start_z).exp().item())
+    start_probability_feature = 4 * model.keep.hidden + 17 + start
+    p_start, p_end_given_start = own.inputs[0, start_probability_feature:start_probability_feature + 2].tolist()
+    assert p_end_given_start == pytest.approx((pair_z - start_z).exp().item())
+    assert p_start * p_end_given_start == pytest.approx((pair_z - base).exp().item())
 
 
 @pytest.mark.parametrize("release_pair", [False, True])

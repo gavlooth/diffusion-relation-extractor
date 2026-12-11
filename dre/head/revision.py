@@ -12,6 +12,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from dre.encoder.kron_hola import RmsNorm
+from dre.head.coverage import compatibility, maximum_matching
 from dre.head.rules import HeldScope
 
 
@@ -32,31 +33,57 @@ def _action_masks(free, positive):
             free - (free + 1) * ((free == 0) | (free == subject) | (free == object_)))
 
 
-def revision_target(held, supplied, facts, no_relation, *, fully_labelled, facts_fit=True):
-    """All tied smallest legal removals. Unknown inventories and impossible repairs have no label.
+def revision_targets(held, supplied, facts, no_relation):
+    """Which scopes give the document strictly more distinct feasible gold facts."""
+    targets = [(False, False, False)] * len(held)
+    if not held or not facts:
+        return targets
+    edges = compatibility(held, facts, no_relation)
+    owners, covered = maximum_matching(edges, len(facts))
+    if covered == min(len(held), len(facts)):
+        return targets
 
-    Endpoint aliases are tested as pairs, never as independent boundary alternatives.
-    A held EMPTY is right when the frozen document can already cover its labelled facts.
-    """
-    if not fully_labelled:
-        return None
-    masks = group_masks(held, supplied, no_relation)
-    if held[0] == no_relation:
-        action = 0 if facts_fit else 3
-        return [i == action for i in range(4)] if masks[action] >= 0 else None
-    if any(fact.agrees(held) for fact in facts):
-        return [True, False, False, False]
-    right = []
-    for action, mask in enumerate(masks):
-        if mask <= 0:
-            continue
-        shown = [None if mask >> f & 1 else value for f, value in enumerate(held)]
-        if any(fact.agrees(shown) for fact in facts):
-            right.append(action)
-    if not right:
-        return None
-    smallest = min(masks[action].bit_count() for action in right)
-    return [action in right and masks[action].bit_count() == smallest for action in range(4)]
+    # A release only adds edges at one slot. It can gain exactly one fact iff
+    # a new edge joins both sides of an augmenting path in the frozen graph.
+    # The two reachable sets cannot intersect in a maximum matching.
+    assigned = {slot: fact for fact, slot in enumerate(owners) if slot >= 0}
+    from_free_slot = set(range(len(held))) - assigned.keys()
+    pending = list(from_free_slot)
+    while pending:
+        for fact in edges[pending.pop()]:
+            slot = owners[fact]
+            if slot not in from_free_slot:
+                from_free_slot.add(slot)
+                pending.append(slot)
+    to_free_fact = {fact for fact, owner in enumerate(owners) if owner < 0}
+    by_fact = [[] for _ in facts]
+    for slot, neighbours in enumerate(edges):
+        if slot not in from_free_slot:
+            for fact in neighbours:
+                by_fact[fact].append(slot)
+    pending = list(to_free_fact)
+    while pending:
+        for slot in by_fact[pending.pop()]:
+            fact = assigned[slot]
+            if fact not in to_free_fact:
+                to_free_fact.add(fact)
+                pending.append(fact)
+
+    reachable = [facts[fact] for fact in to_free_fact]
+    gain = {}
+    for slot in from_free_slot:
+        values = held[slot]
+        right = []
+        for mask in group_masks(values, supplied[slot], no_relation)[1:]:
+            if mask <= 0:
+                right.append(False)
+                continue
+            shown = tuple(None if mask >> f & 1 else value for f, value in enumerate(values))
+            if shown not in gain:
+                gain[shown] = shown[0] != no_relation and any(fact.agrees(shown) for fact in reachable)
+            right.append(gain[shown])
+        targets[slot] = tuple(right)
+    return targets
 
 
 class RevisionNetwork(nn.Module):

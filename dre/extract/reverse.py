@@ -16,7 +16,8 @@ from dre.circuit.draws import per_document
 from dre.circuit.evidence import field_conjunction
 from dre.circuit.queries import ProposalSource, SlotQuery, condition_pass, proposal_log_probabilities, slot_queries
 from dre.head.count import CountContext
-from dre.head.keep import KEEP_UNITS, SourceSpans, keep_inputs, keep_slot_scalars, marginal_summaries
+from dre.head.keep import (KEEP_UNITS, SourceSpans, keep_inputs, keep_label_scores,
+                           keep_slot_scalars, marginal_summaries)
 from dre.head.revision import chosen_scopes, revision_inputs
 from dre.head.rules import OpeningDecision, conditional_log_probability, retry_held_values, sample_listed, slot_birth_plan
 from dre.head.state import FieldState, SlotLayout, SoftMask
@@ -52,23 +53,12 @@ class PreparedCall:
 @dataclass
 class KeepExamples:
     inputs: torch.Tensor
-    previous: torch.Tensor
-    groups: torch.Tensor
-    read: object
     slots: list[tuple[int, int]]
-    held: list[list[int | None]]
     drawn: list[list[int]]
-    alone: list[list[float | None]]  # one log mass per offered relation or role unit
-    offered: torch.Tensor
-    supplied: list[list[bool]]
-
-    @property
-    def prefixes(self):
-        return self.read.prefixes
-
-    @property
-    def checked(self):
-        return self.read.checked
+    offered: list[int]  # relation and role-pair unit masks, in slot order
+    scores: list[list[float]]  # detached keep loss savings for the unit masks
+    prefixes: torch.Tensor
+    checked: torch.Tensor
 
 
 @dataclass
@@ -407,22 +397,19 @@ class ReverseProcess:
         totals = commit.sum((1, 2))
         payload = [totals, scores.flatten()]
         if len(addresses):
-            payload.append(unit_logs.flatten())
+            savings = keep_label_scores(read.step.logits, read.prefixes, read.checked, read.set_logits)
+            payload.append(savings.flatten())
         readouts = torch.cat([*payload, invalid_scores]).tolist()
         if readouts.pop():
             raise ValueError("invalid canonical sampled-event score or condition")
         if len(addresses):
             first = self.rows + scores.numel()
-            logs = [readouts[i:i + KEEP_UNITS] for i in range(first, len(readouts), KEEP_UNITS)]
+            size = 1 << KEEP_UNITS
+            label_scores = [readouts[i:i + size] for i in range(first, len(readouts), size)]
             own_addresses = [tuple(address) for address in addresses.tolist()]
-            mask = offered_units.tolist()
-            alone_host = [[v if yes else None for v, yes in zip(row, eligible, strict=True)]
-                          for row, eligible in zip(logs, mask, strict=True)]
-            held_host = held[addresses[:, 0], addresses[:, 1]].tolist()
-            examples = KeepExamples(inputs, previous, row_at, read, own_addresses,
-                [[None if v < 0 else v for v in slot] for slot in held_host],
-                [drawn_host[row][slot] for row, slot in own_addresses], alone_host, offered_units,
-                supplied[addresses[:, 0], addresses[:, 1]].tolist())
+            offers = [rel | (sub << 1) | (obj << 2) for rel, sub, obj in offered_units.tolist()]
+            examples = KeepExamples(inputs, own_addresses, [drawn_host[row][slot] for row, slot in own_addresses],
+                                    offers, label_scores, read.prefixes, read.checked)
         values = torch.where(commit, drawn_device, self.state.values) if any(readouts[:self.rows]) else self.state.values
         results = []
         for row, birth in enumerate(prepared.births):

@@ -374,27 +374,68 @@ def test_keep_field_labels_without_a_checked_set_do_not_step_the_set_head():
     torch.testing.assert_close(optimizer.state[parameter]["step"], step, atol=0, rtol=0)
 
 
-def test_keep_labels_read_the_state_and_the_facts_not_the_decision():
+def test_keep_labels_preserve_paired_aliases_and_detach_the_replay_inputs():
     gold = GoldFact(1, ((2, 3), (4, 5)), ((6, 7),))
     held = [[None] * 5, [1, 2, 3, None, None], [None] * 5]
-    inputs = torch.zeros(3, keep_input_width(1))
+    inputs = torch.zeros(3, keep_input_width(1), requires_grad=True)
     prefixes = torch.zeros(3, 3, 3, dtype=torch.bool)
     prefixes[0] = torch.tensor([[False, True, False], [False, True, True], [True, True, True]])
     checked = torch.zeros(3, 3, dtype=torch.bool)
     checked[0] = True
     record = label_call(
-        slots=torch.tensor([0, 1, 2]), inputs=inputs, held=held,
+        slots=[0, 1, 2], inputs=inputs, held=held,
         drawn=[[1, 2, 5, 6, 7], [1, 2, 3, 6, 9], [0, 9, 9, 9, 9]],
-        alone=[[-1.0, -3.0, -5.0], [None, None, -1.0], [-0.5, None, None]],
+        offered=[0b111, 0b100, 0b001], scores=[[0.] * 8] * 3,
         prefixes=prefixes, checked=checked,
         facts=[gold], no_relation=0)
+    assert not record.inputs.requires_grad
     # A full pair cannot earn credit for matching just one endpoint or mixing aliases.
     assert record.labels[0].tolist() == [1, 0, 1] and record.known[0].tolist() == [1] * 3
     assert record.right[0, 0b101] == 1 and record.right[0, 0b111] == 0
     assert record.labels[1].tolist() == [0, 0, 0] and record.known[1].tolist() == [0, 0, 1]
-    assert record.labels[2].tolist() == [1, 0, 0] and record.right[2].all()
+    assert record.labels[2].tolist() == [1, 0, 0] and record.right[2].sum() == 2
     model = KeepNetwork(1, width=2, digest=2, scalar_width=2)
     loss = replay_keep_loss(model, [[record]])
     assert loss["keep_labelled"] == 5
     assert float(loss["keep_units"].detach()) == pytest.approx(5 * math.log(2))
     assert float(loss["keep_sets"].detach()) == pytest.approx(3 * math.log(2))
+
+
+@pytest.mark.parametrize("relation,kept", [(1, 0b111), (0, 0b001)])
+def test_keep_labels_choose_one_jointly_feasible_commit(relation, kept):
+    fact = GoldFact(1, ((2, 3),), ((6, 7),))
+    offered = 0b111 if relation else 0b001
+    prefixes = torch.eye(3, dtype=torch.bool).cumsum(0).bool().expand(2, -1, -1)
+    record = label_call(
+        slots=[0, 1], inputs=torch.zeros(2, 1), held=[[None] * 5 for _ in range(2)],
+        drawn=[[relation, 2, 3, 6, 7]] * 2, offered=[offered] * 2, scores=[[0.] * 8] * 2,
+        prefixes=prefixes, checked=torch.full((2, 3), bool(relation)), facts=[fact], no_relation=0)
+    assert sorted(record.labels.to(torch.int).mv(torch.tensor([1, 2, 4], dtype=torch.int)).tolist()) == [0, kept]
+    assert record.right[:, kept].sum().item() == 1
+
+
+def test_interchangeable_keep_slots_credit_the_lower_unit_and_set_loss():
+    from dre.head.keep import keep_label_scores
+
+    fact = GoldFact(1, ((2, 3),), ((6, 7),))
+    prefixes = torch.eye(3, dtype=torch.bool).cumsum(0).bool().expand(2, -1, -1)
+    checked = torch.ones(2, 3, dtype=torch.bool)
+    # Units alone prefer the first slot; the full set reverses that preference.
+    unit_logits = torch.tensor([[2., 1., 0.], [1., 0., -1.]])
+    set_logits = torch.tensor([[0., 0., -4.], [0., 0., 4.]])
+    for flip in (False, True):
+        units, sets = (unit_logits.flip(0), set_logits.flip(0)) if flip else (unit_logits, set_logits)
+        scores = keep_label_scores(units, prefixes, checked, sets).tolist()
+        record = label_call(
+            slots=[0, 1], inputs=torch.zeros(2, 1), held=[[None] * 5 for _ in range(2)],
+            drawn=[[1, 2, 3, 6, 7]] * 2, offered=[0b111] * 2, scores=scores,
+            prefixes=prefixes, checked=checked, facts=[fact], no_relation=0)
+        assert record.labels.tolist() == ([[1, 1, 1], [0, 0, 0]] if flip else [[0, 0, 0], [1, 1, 1]])
+
+
+def test_keep_does_not_assign_a_new_copy_of_an_already_complete_fact():
+    from dre.train.keep import keep_targets
+
+    fact = GoldFact(1, ((2, 3),), ((6, 7),))
+    held = [[1, 2, 3, 6, 7], [None] * 5]
+    assert keep_targets([1], held, [[1, 2, 3, 6, 7]], [0b111], [[0.] * 8], [fact], 0) == [0]

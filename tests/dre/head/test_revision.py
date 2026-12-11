@@ -1,6 +1,8 @@
 """Pre-draw repair choices, joint alias labels and isolated policy gradients."""
 
+from itertools import permutations
 import math
+from random import Random
 from types import SimpleNamespace
 
 import torch
@@ -10,7 +12,7 @@ from dre.head.keep import GoldFact, SourceSpans
 from dre.circuit.evidence import Point
 from dre.head.state import FieldState
 from dre.head.revision import (RevisionExamples, RevisionNetwork, RevisionRecord, chosen_scopes, group_masks,
-                               revision_inputs, revision_loss, revision_target)
+                               revision_inputs, revision_loss, revision_targets)
 
 
 def test_legal_groups_preserve_pairs_supplied_values_and_empty():
@@ -21,28 +23,52 @@ def test_legal_groups_preserve_pairs_supplied_values_and_empty():
     assert group_masks([1, 2, 3, 4, 5], [True] * 5, 0) == [0, -1, -1, -1]
 
 
-def test_labels_choose_all_tied_smallest_groups_and_leave_compatible_values_alone():
+def test_revision_uses_paired_aliases_and_does_not_retry_irrecoverable_or_unneeded_slots():
     first = GoldFact(1, ((2, 3), (4, 5)), ((6, 7),))
     second = GoldFact(1, ((2, 9),), ((6, 8),))
-    args = dict(supplied=[False] * 5, no_relation=0, fully_labelled=True)
-    assert revision_target([1, 2, 3, 6, 7], facts=[first], **args) == [True, False, False, False]
-    # The retained subject/object pair fits a different labelled fact in either repair.
-    assert revision_target([1, 2, 9, 6, 7], facts=[first, second], **args) == [False, True, True, False]
-    # Start and end from different aliases must not form a fictitious right pair.
-    assert revision_target([1, 2, 5, 6, 7], facts=[first], **args) == [False, True, False, False]
-    assert revision_target([8, 2, 3, 6, 7], facts=[first], **args) == [False, False, False, True]
-    assert revision_target([8, 2, 3, 6, 7], [True, False, False, False, False], [first], 0,
-                           fully_labelled=True) is None
-    assert revision_target([1, 2, 3, 6, 7], [False] * 5, [first], 0, fully_labelled=False) is None
+
+    def targets(held, facts, supplied=(False,) * 5):
+        return revision_targets([held], [supplied], facts, 0)[0]
+
+    assert targets([1, 2, 3, 6, 7], [first]) == (False, False, False)
+    assert targets([1, 2, 9, 6, 7], [first, second]) == (True, True, True)
+    # Mixing endpoints from different aliases needs a real pair release.
+    assert targets([1, 2, 5, 6, 7], [first]) == (True, False, True)
+    assert targets([8, 2, 3, 6, 7], [first]) == (False, False, True)
+    assert targets([8, 2, 3, 6, 7], [first], [True, False, False, False, False]) == (False, False, False)
+    assert targets([0, None, None, None, None], [first]) == (False, False, True)
+    assert targets([0, 8, 8, 8, 8], [first], [True, False, False, False, False]) == (False, False, False)
+    assert revision_targets([[0, None, None, None, None], [None] * 5], [[False] * 5] * 2, [first], 0) == [
+        (False, False, False), (False, False, False)]
 
 
-def test_held_empty_label_uses_only_frozen_document_coverage():
-    fact = GoldFact(1, ((2, 3),), ((6, 7),))
-    for fits, target in ((True, [True, False, False, False]), (False, [False, False, False, True])):
-        assert revision_target([0, 8, 8, 8, 8], [False] * 5, [fact], 0,
-                               fully_labelled=True, facts_fit=fits) == target
-    assert revision_target([0, 8, 8, 8, 8], [True] * 5, [fact], 0,
-                           fully_labelled=True, facts_fit=False) is None
+def test_revision_release_gains_equal_exhaustive_distinct_coverage():
+    rng = Random(5)
+
+    def coverage(held, facts):
+        for count in range(min(len(held), len(facts)), 0, -1):
+            if any(all(fact.agrees(slot) for slot, fact in zip(slots, gold))
+                   for slots in permutations(held, count) for gold in permutations(facts, count)):
+                return count
+        return 0
+
+    for _ in range(250):
+        def pair():
+            return rng.randrange(3), rng.randrange(3)
+
+        facts = [GoldFact(rng.choice((1, 2)), tuple(pair() for _ in range(rng.randint(1, 2))),
+                          tuple(pair() for _ in range(rng.randint(1, 2)))) for _ in range(rng.randint(0, 3))]
+        held = [[rng.choice((None, 0, 1, 2))] + [rng.choice((None, None, 0, 1, 2)) for _ in range(4)]
+                for _ in range(rng.randint(1, 4))]
+        supplied = [[value is not None and rng.random() < .25 for value in slot] for slot in held]
+        baseline = coverage(held, facts)
+        actual = revision_targets(held, supplied, facts, 0)
+        for i, (values, fixed) in enumerate(zip(held, supplied, strict=True)):
+            expected = []
+            for mask in group_masks(values, fixed, 0)[1:]:
+                released = [None if mask >> f & 1 else value for f, value in enumerate(values)]
+                expected.append(mask > 0 and coverage([*held[:i], released, *held[i + 1:]], facts) > baseline)
+            assert actual[i] == tuple(expected)
 
 
 def test_policy_and_tied_choice_loss_have_correct_small_case_gradients():
@@ -148,7 +174,7 @@ def test_inputs_read_lone_held_endpoints_and_prior_returns_without_a_source_grad
     assert source.grad is None and document.grad is None
 
 
-def test_training_records_omit_partial_inventories_and_keep_every_tied_repair():
+def test_training_records_omit_partial_inventories_and_credit_every_coverage_gain():
     from dre.train.objective import _record_revision
     first = GoldFact(1, ((2, 3),), ((6, 7),))
     second = GoldFact(1, ((2, 9),), ((6, 8),))
@@ -161,5 +187,22 @@ def test_training_records_omit_partial_inventories_and_keep_every_tied_repair():
     _record_revision(examples, documents, facts, records, 0, range(len(documents)))
     record, = records
     assert record.rows.tolist() == [0] and record.counts == (3,) and not record.leave.item()
-    assert record.right.tolist() == [[True, True, False], [False, False, True], [False, False, False]]
+    assert record.right.tolist() == [[False, True, True], [False, False, True], [False, False, False]]
     torch.testing.assert_close(record.inputs, examples.inputs[:3])
+
+
+def test_releasing_a_copy_gives_the_document_room_for_a_distinct_fact():
+    from dre.train.objective import _record_revision
+
+    first = GoldFact(1, ((2, 3),), ((6, 7),))
+    uncovered = GoldFact(2, ((4, 5),), ((8, 9),))
+    values = torch.tensor([[[1, 2, 3, 6, 7], [1, 2, 3, 6, 7]]])
+    masks = torch.tensor([[0, 6, 24, 31]] * 2)
+    examples = RevisionExamples(torch.zeros(2, 7), masks, [(0, 0), (0, 1)],
+                                values, torch.zeros_like(values, dtype=torch.bool), [2])
+    records = [[]]
+    _record_revision(examples, [SimpleNamespace(fully_labelled=True)],
+                     [[SimpleNamespace(canonical=fact) for fact in (first, uncovered)]], records, 0, [0])
+    record, = records[0]
+    assert not record.leave.item()
+    assert record.right.tolist() == [[False, False, True]] * 2

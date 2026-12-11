@@ -1,15 +1,17 @@
 """Labels and recurrent replay of the keep network's own-trajectory examples (H165 to H172).
 
-Ports `KeepExamples::record` and `KeepExamples::loss_of` of `rust/src/train/production_triplet.rs`.
-The keep network is an extra adaptation (an architectural deviation from S2 Algorithm 3); its loss
+The recurrent replay follows `KeepExamples::loss_of` of `rust/src/train/production_triplet.rs`.
+The keep network and its document-wide target are extra adaptations to S2 Algorithm 3; its loss
 reads detached inputs and reaches no other parameter.
 """
 
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 
-from dre.head.keep import KEEP_UNITS, keep_loss, keep_target, right_together, slots_that_can_close
+from dre.head.coverage import compatibility, maximum_matching
+from dre.head.keep import KEEP_UNITS, keep_loss, keep_mask
 
 
 @dataclass
@@ -20,45 +22,132 @@ class KeepRecord:
     inputs: torch.Tensor  # [N, keep_input_width]
     labels: torch.Tensor  # [N, 3] 1 where the unit's label says right
     known: torch.Tensor  # [N, 3] 1 where the unit was offered
-    right: torch.Tensor  # [N, 8] 1 where the unit mask is right together
+    right: torch.Tensor  # [N, 8] subsets of the selected commit mask
     prefixes: torch.Tensor  # [N, 3, 3] bool, the offered units' ranked prefixes on the call
     checked: torch.Tensor  # [N, 3] bool, the prefixes that are set examples
     labelled: int
     has_sets: bool
 
 
-def label_call(*, slots, inputs, held, drawn, alone, prefixes, checked, facts, no_relation):
-    """The labels of one document's slots read on one call (`KeepExamples::record`).
+def _best_assignment(weights):
+    """Rectangular shortest augmenting path assignment; zero-weight edges can go unused."""
+    swap = weights.shape[0] > weights.shape[1]
+    weights = weights.T if swap else weights
+    m, n = weights.shape
+    u, v = np.zeros(m), np.zeros(n)
+    columns, rows = np.full(m, -1), np.full(n, -1)
+    all_columns = np.arange(n)
+    for first in range(m):
+        # Find the cheapest alternating path to a free column in reduced costs.
+        start = first
+        remaining = all_columns
+        distance, parent = np.full(n, np.inf), np.empty(n, dtype=int)
+        seen = []
+        best = 0.
+        while True:
+            trial = best - weights[start, remaining] - u[start] - v[remaining]
+            better = trial < distance[remaining]
+            at = remaining[better]
+            distance[at] = trial[better]
+            parent[at] = start
+            best = distance[remaining].min()
+            ties = remaining[distance[remaining] == best]
+            free = ties[rows[ties] == -1]
+            if free.size:
+                end = free[0]
+                break
+            j = ties[0]
+            seen.append(j)
+            start = rows[j]
+            remaining = remaining[remaining != j]
+        # The path is tight after updating the row and column potentials.
+        u[first] += best
+        for col in seen:
+            delta = best - distance[col]
+            u[rows[col]] += delta
+            v[col] -= delta
+        while end != -1:
+            row = parent[end]
+            rows[end] = row
+            end, columns[row] = columns[row], end
+    return zip(columns, range(m), strict=True) if swap else enumerate(columns)
 
-    `held` holds every slot of the document before the draw; `slots[i]` indexes it. A label is a
-    function of the held values, the drawn values, their read log probabilities and the labelled
-    facts alone, never of the keep decision taken on the call (H169).
-    """
-    can_close, _ = slots_that_can_close(held, facts, no_relation)
+
+def keep_targets(slots, held, drawn, offered, scores, facts, no_relation):
+    """One jointly feasible commit vector; tied structural optima compete by keep loss."""
+    targets = [0] * len(slots)
+    if not any(offered):
+        return targets
+    closing = {i for i, (values, offer) in enumerate(zip(drawn, offered, strict=True))
+               if offer & 1 and values[0] == no_relation}
+    if not facts:
+        for i in closing:
+            targets[i] = 1
+        return targets
+    edges = compatibility(held, facts, no_relation)
+    compatible_slots = [slot for slot, neighbours in enumerate(edges) if neighbours]
+    capacity = min(len(compatible_slots), len(facts))
+    if closing and capacity == len(facts) and maximum_matching(edges, len(facts))[1] == len(facts):
+        for i in closing:
+            targets[i] = 1
+    if not capacity:
+        return targets
+
+    at_slot = dict(zip(slots, range(len(slots)), strict=True))
+    # Separate the priorities by the maximum contribution of all lower ones:
+    # distinct facts, then already complete slots, then newly committed units.
+    complete_value = capacity * (KEEP_UNITS + 1) + 1
+    fact_value = capacity * (complete_value + KEEP_UNITS + 1) + 1
+    # Extra adaptation: use the frozen model's best acceptable commit vector
+    # rather than enumerating all distinct acceptable vectors for a marginal loss.
+    # Each vector's BCE savings are additive; their entire range is less than one structural point.
+    loss_scale = 1 + 2 * sum(max(map(abs, row)) for row in scores)
+    weights = np.zeros((len(compatible_slots), len(facts)))
+    masks = np.zeros(weights.shape, dtype=np.uint8)
+    for row, slot in enumerate(compatible_slots):
+        values = held[slot]
+        i = at_slot.get(slot)
+        complete = all(value is not None for value in values)
+        base = fact_value + complete * complete_value
+        neighbours = edges[slot]
+        if i is None or not offered[i]:
+            weights[row, neighbours] = base
+        elif i in closing:
+            close = targets[i]
+            weights[row, neighbours] = base - close * (1 + scores[i][1] / loss_scale)
+        else:
+            proposal = tuple(draw if value is None else value for value, draw in zip(values, drawn[i], strict=True))
+            for fact in neighbours:
+                mask = keep_mask(facts[fact], proposal, offered[i])
+                masks[row, fact] = mask
+                weights[row, fact] = base + mask.bit_count() + scores[i][mask] / loss_scale
+
+    for row, fact in _best_assignment(weights):
+        if weights[row, fact]:
+            i = at_slot.get(compatible_slots[row])
+            if i is not None:
+                targets[i] = int(masks[row, fact])
+    return targets
+
+
+def label_call(*, slots, inputs, held, drawn, offered, scores, prefixes, checked, facts, no_relation):
+    """Keep (or defer) whole offered units jointly across one frozen document-call."""
+    targets = keep_targets(slots, held, drawn, offered, scores, facts, no_relation)
     labels, known, right_sets = [], [], []
     labelled, has_sets = 0, False
-    for slot, values, logs in zip(slots.tolist(), drawn, alone, strict=True):
-        offered = sum(1 << unit for unit, value in enumerate(logs) if value is not None)
-        count = offered.bit_count()
+    for offer, target in zip(offered, targets, strict=True):
+        count = offer.bit_count()
         labelled += count
         has_sets |= count > 1
-        if offered == 0:
-            right, target = 0, 0
-        elif values[0] == no_relation:
-            # Every set of the offered units takes the slot's one EMPTY label.
-            right = (1 << (1 << KEEP_UNITS)) - 1 if can_close[slot] else 0
-            target = offered if can_close[slot] else 0
-        else:
-            right = right_together(held[slot], values, facts, offered)
-            target, _ = keep_target(right, logs)
         labels.append([target >> unit & 1 for unit in range(KEEP_UNITS)])
-        known.append([offered >> unit & 1 for unit in range(KEEP_UNITS)])
-        right_sets.append([right >> mask & 1 for mask in range(1 << KEEP_UNITS)])
+        known.append([offer >> unit & 1 for unit in range(KEEP_UNITS)])
+        right_sets.append([not (mask & ~target) for mask in range(1 << KEEP_UNITS)])
 
     def tensor(rows):
         return torch.tensor(rows, device=inputs.device, dtype=inputs.dtype).reshape(len(slots), -1)
 
-    return KeepRecord(slots, inputs.detach(), tensor(labels), tensor(known), tensor(right_sets),
+    return KeepRecord(torch.tensor(slots, device=inputs.device), inputs.detach(),
+                      tensor(labels), tensor(known), tensor(right_sets),
                       prefixes.detach().bool(), checked.detach().bool(), labelled, has_sets)
 
 

@@ -21,11 +21,37 @@ Every hidden transform is at least as wide as what it reads. Role-specific trans
 
 ## Label and transition
 
-On a fully labelled document, test each legal removal against complete paired endpoint aliases of each labelled fact. The smallest repairs to each repairable slot are alternative correct choices for the document's single retry. If every known slot can be left alone, leaving the document alone is correct. A held EMPTY can be left alone if the frozen document can already cover the labelled facts; otherwise its whole-fact group is a repair. Impossible repairs and partial inventories provide no label. The loss is negative log total probability of the correct choices under one distribution per document-call, including one leave-alone action. The objective uses pre-draw records from own rollouts and forward-corrupted states; there is no gold-dependent extraction path (D4, D6).
+For revision, freeze the document's held values, including supplied fields. Match slots one to one with distinct labelled facts whose relation and paired aliases agree. An EMPTY slot covers no fact; a hidden slot can cover any fact that fits its shown values.
+
+Compare every legal release with leaving the document alone. Releasing one slot can add at most one fact to the maximum coverage; all scopes that add one get credit, and no scope that ties leave does. For example, releasing either of two complete copies may make room for an uncovered fact. The loss is still the negative log total probability of the correct choices under one distribution per document-call, including one leave action. The objective uses pre-draw records from own rollouts and forward-corrupted states. Partial inventories give no label (D4, D6).
 
 Only the selected scope is released before sampling. The circuit supplies both probabilities under that same condition (D8). A different finite replacement is kept only if the selected scope's joint event improves above the FP32 partition resolution. Other slots and supplied fields stay held. An EMPTY replacement does not hold endpoints, and a replacement for a previously closed EMPTY does not add endpoint commitments.
 
 **Extra adaptations to S1/S2.** The policy MLP, slot/document memories and legal fact-field groups are task additions, not paper mechanisms. The one-scope limit and acceptance follow the final Rust extractor (`4706ac68^:rust/src/extract/coupled.rs`); a learned score replaces its fixed per-field surprise ranking. The pre-draw choice replaces H172's separate late reopening output, labels and write. Source pointers, soft masking, corrupted-state likelihood, cross-slot reads and terminal circuit readout are unchanged (D1–D11; [contract](soft_diffusion.md), S1 arXiv:2510.17206 and S2 arXiv:2610.25723).
+
+## Joint keep labels
+
+For keep, freeze the draw as well as the held values. Assign at most one distinct fact to each open slot. Among assignments with maximum coverage, first preserve as many already complete gold matches as possible, then keep as many offered units as possible. An offered role gets credit only through the same mention alias as any held side. An offered EMPTY can close a slot only if all facts still fit; such closures are accepted together on slots not needed by the assignment.
+
+Interchangeable assignments are not permanently labelled differently. Among structurally tied choices, use the whole commit vector with the lowest current unit and ranked-prefix set loss. This is an extra adaptation to S2 Algorithm 3: summing probability over all distinct acceptable commit vectors would require tracking an exponentially large set, whereas the lowest-loss vector can be found with one weighted assignment. The label uses the detached scores on the frozen call, not the keep decision that happened to be taken. The unit and set heads train on the selected mask and its subsets respectively. Any subset of the chosen commits still admits the same assignment.
+
+This is structural supervision, not a finished-answer value estimate. It does not award retries or repeated commits for their own sake, and a release that improves feasible coverage need not produce a successful redraw.
+
+## Saved-call label and cost comparison
+
+The three `baseline-full-{0,1,2}.pt` files in `~/dre-scratch/clock-and-stop/` held 56 pre-call states. The accepted revision scopes changed on 46 states, and leave changed on two. Of 4,040 legal scope labels, 1,376 changed (1,143 newly positive; 233 no longer positive). The original audit tally reproduced: 425 complete slots matched exactly one gold identity, 211 were copies beyond the first, and whole release increased coverage in 355 of the 425.
+
+The snapshots did not include keep proposals. The historical CPU replay used their recorded openings, hold states, RNGs and the step-12400 reference weights; all 53 ordinary calls reproduced their recorded commit counts. For this comparison the historical five-field offers, log masses and logits were projected to relation and whole-role units, and only recorded prefixes that were already unions of whole offered units were compared. On those proposals, 234/1,812 keep unit labels changed (213 lost; 21 gained), on 201/965 offered slots across 43/53 calls. The set comparison changed 171/1,467 prefixes. The sole previous positive EMPTY among 29 offers stayed positive; the simultaneous-closure conflict is exercised by a regression test. The projection is not a replay of the current pair-confidence head or a measurement of output quality.
+
+DGX Spark, one CPU thread: host compatibility and matching only, excluding denoiser and device transfer. These are document-calls at each trajectory's largest saved shape.
+
+| Slots × facts | Revision median / p95 | Keep median / p95 |
+|---|---:|---:|
+| 49 × 34 | 1.31 / 1.65 ms | 1.75 / 2.57 ms |
+| 46 × 29 | 1.29 / 1.46 ms | 1.52 / 1.78 ms |
+| 50 × 23 | 1.03 / 1.15 ms | 0.88 / 1.39 ms |
+
+Revision uses one maximum match and alternating reachability, not a new match per scope. Keep uses one weighted assignment over the compatible slot-by-fact matrix, plus a cardinality check when an EMPTY closure could be feasible. The pre-build dense random 256 × 256 assignment probe alone took 69.6 ms median and about 0.56 MB temporary allocation; it is not a training-step measurement. No model calls are added to either training path.
 
 ## Measured start-up fit and cost
 
@@ -73,3 +99,19 @@ Source: `~/dre-scratch/held-value-choice/held-value-choice-30.json`; overlay SHA
 Retired Python parameters: `keep.reopen_output.weight`, `keep.reopen_output.bias`; their Rust names have prefix `denoiser.keep_network.`. Added parameters have prefix `revision.`; every retained parameter keeps its name and shape. A restart needs the fitted revision overlay and parameter-name optimizer migration, not positional optimizer loading.
 
 DGX checks passed: 18 focused label/keep checks; 10 final revision/union-oracle checks; three overlay/report/circuit checks; caller document-isolation checks; the short recorded fit; and the GPU component check. They cover tied labels, supplied values, EMPTY coverage, paired aliases, partial inventories, lone-endpoint/returned inputs, small-case parameter gradients, document isolation, exact circuit events, and initialized-only overlay loading.
+
+## Historical slot-local targets
+
+The previous revision target:
+
+> On a fully labelled document, test each legal removal against complete paired endpoint aliases of each labelled fact. The smallest repairs to each repairable slot are alternative correct choices for the document's single retry. If every known slot can be left alone, leaving the document alone is correct. A held EMPTY can be left alone if the frozen document can already cover the labelled facts; otherwise its whole-fact group is a repair. Impossible repairs and partial inventories provide no label. The loss is negative log total probability of the correct choices under one distribution per document-call, including one leave-alone action. The objective uses pre-draw records from own rollouts and forward-corrupted states; there is no gold-dependent extraction path (D4, D6).
+
+The previous keep target, from [H169](../../experiments/ledger/H169-keep-labels-that-do-not-depend-on-the-keep-decision.json) (2026-12-09; H165 and H168 precede it in the [diffusion history](soft_diffusion.md#history--keep-labels-graded-by-the-calls-decisions)):
+
+> A non-EMPTY proposal set is right together when its drawn values and the held values agree with one labelled fact, using the same mention alias for both endpoints of a role. Take the right-together set with the most proposals, then the greater sum of their individual log probabilities (floored in `f32`), then the smaller mask. A proposal is labelled right if it is in that set, regardless of what the network keeps on the call. Held values that agree with no labelled fact make every offered proposal wrong.
+>
+> An offered EMPTY relation is right when every distinct labelled fact still fits one to one on the document's other open slots under their held values. Duplicated slots do not cover a fact twice; closed slots cover none. The label is independent of the keep decision.
+>
+> A partly labelled document gives no example. Its right draws could be labelled and its wrong ones could not, and only judgements where both labels are possible keep a positive logit meaning more likely right than wrong.
+
+Those labels were checked separately for each slot, so multiple copies could all be positive and multiple individually valid EMPTY closures could be jointly invalid.
