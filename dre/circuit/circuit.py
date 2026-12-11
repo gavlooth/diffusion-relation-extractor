@@ -17,7 +17,7 @@ from torch.nn import functional
 
 from dre.circuit.call import ChainCall
 from dre.circuit.evidence import RELATION, ChainEvidence, Point, Points, TupleSet, Values
-from dre.circuit.log_space import split_shift
+from dre.circuit.log_space import split_shift, take_rows
 
 EDGES = 5
 
@@ -178,11 +178,11 @@ class ChainCircuit(nn.Module):
             soft = [gather(heads.relation_soft, 0.0)] + [values.new_zeros(len(documents), slots, width) for _ in range(4)]
         band = heads.end_band
         if band is not None:
-            band = functional.pad(band, (0, 0, 0, 1)).reshape(batch * physical, -1)[index]
+            band = take_rows(functional.pad(band, (0, 0, 0, 1)).reshape(batch * physical, -1), index)
             band = band.reshape(len(documents), width, -1)
         prior = heads.end_prior
         if prior is not None:
-            prior = prior.transpose(1, 2).reshape(batch * physical, 2)[index]
+            prior = take_rows(prior.transpose(1, 2).reshape(batch * physical, 2), index)
             prior = prior.reshape(len(documents), width, 2).transpose(1, 2)
         return ChainCall(
             counts=counts,

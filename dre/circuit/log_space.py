@@ -159,13 +159,64 @@ def log_product(a: torch.Tensor, b: torch.Tensor | ProductTable) -> torch.Tensor
     return _FinishProduct.apply(a, b, a_top, b_top, mass, limit)
 
 
-def scatter_log_sum(rows: torch.Tensor, index: torch.Tensor, outputs: int) -> torch.Tensor:
-    """Row e of `rows` `[E, W]` summed into output `index[e]`, in log space: `[outputs, W]`."""
-    width = rows.shape[1]
-    expanded = index.reshape(-1, 1).expand(-1, width)
-    top = torch.full((outputs, width), NEG_INF, dtype=rows.dtype, device=rows.device)
-    top = top.scatter_reduce(0, expanded, rows.detach(), "amax", include_self=True)
-    top = finite(top)
-    mass = torch.zeros((outputs, width), dtype=rows.dtype, device=rows.device)
-    mass = mass.index_add(0, index, torch.exp(rows - top[index]))
+def segment_offsets(sorted_index: torch.Tensor, outputs: int) -> torch.Tensor:
+    """Starts of contiguous groups in sorted_index (empty groups have length zero)."""
+    return torch.searchsorted(sorted_index, torch.arange(outputs + 1, device=sorted_index.device))
+
+
+def segment_log_sum(rows: torch.Tensor, offsets: torch.Tensor) -> torch.Tensor:
+    """One log sum per segment of `[entries, width]`, visiting entries in order."""
+    if not rows.numel():
+        return rows.new_full((len(offsets) - 1, rows.shape[1]), NEG_INF)
+    top = finite(torch.segment_reduce(rows.detach(), "max", offsets=offsets, unsafe=True))
+    owner = torch.repeat_interleave(offsets.diff(), output_size=rows.shape[0])
+    mass = torch.segment_reduce((rows - top[owner]).exp(), "sum", offsets=offsets, unsafe=True)
     return safe_log(mass) + top
+
+
+def scatter_log_sum(rows: torch.Tensor, index: torch.Tensor, outputs: int) -> torch.Tensor:
+    """Group rows by index and sum them in input order without floating atomics."""
+    sorted_index, order = index.sort(stable=True)
+    return segment_log_sum(rows[order], segment_offsets(sorted_index, outputs))
+
+
+def sum_rows(rows: torch.Tensor, index: torch.Tensor, outputs: int) -> torch.Tensor:
+    """Indexed sums in input order; small touched sets do not scan a large destination."""
+    if not index.numel():
+        return rows.new_zeros((outputs, *rows.shape[1:]))
+    sorted_index, order = index.sort(stable=True)
+    values = rows[order].unsqueeze(-1) if rows.ndim == 1 else rows[order].flatten(1)
+    if outputs > len(index):
+        used, lengths = sorted_index.unique_consecutive(return_counts=True)
+        summed = torch.segment_reduce(values, "sum", lengths=lengths, unsafe=True)
+        result = summed.new_zeros(outputs, summed.shape[1]).index_copy(0, used, summed)
+    else:
+        offsets = segment_offsets(sorted_index, outputs)
+        result = torch.segment_reduce(values, "sum", offsets=offsets, unsafe=True)
+    return result.reshape(outputs, *rows.shape[1:])
+
+
+class _TakeRows(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, rows, index):
+        ctx.save_for_backward(index.flatten())
+        ctx.index_ndim = index.ndim
+        ctx.count = len(rows)
+        return rows[index]
+
+    @staticmethod
+    def backward(ctx, gradient):
+        index, = ctx.saved_tensors
+        rows = gradient.reshape(len(index), *gradient.shape[ctx.index_ndim:])
+        return sum_rows(rows, index, ctx.count), None
+
+
+def take_rows(values: torch.Tensor, *coordinates: torch.Tensor) -> torch.Tensor:
+    """Gather nonnegative leading coordinates with a fixed-order adjoint for repeated indices."""
+    if not torch.is_grad_enabled() or not values.requires_grad:
+        return values[coordinates]
+    dims = len(coordinates)
+    index = coordinates[0]
+    for dim, other in enumerate(coordinates[1:], 1):
+        index = index * values.shape[dim] + other
+    return _TakeRows.apply(values.flatten(0, dims - 1), index)

@@ -13,7 +13,7 @@ from itertools import accumulate
 import torch
 from torch.utils.checkpoint import checkpoint
 
-from dre.circuit.log_space import NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum
+from dre.circuit.log_space import NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum, take_rows
 
 PLAIN = ("plain",)
 
@@ -97,13 +97,13 @@ class KeyedEnds:
     def _byte_rows(self, d, q, role, t):
         """Base log byte rows for aligned requests and their value/point indices."""
         call = self.call
-        query = call.byte_query[1 + 2 * role, d, q]
+        query = take_rows(call.byte_query, 1 + 2 * role, d, q)
         held = None if self.held is None else self.held[d, q, role]
         source = call.byte_source
         if t.ndim == 2:
             query = query.unsqueeze(1)
             d = d.unsqueeze(1)
-        logits = query + source[d, t]
+        logits = query + take_rows(source, d, t)
         outside = call.byte_outside[d, t]
         unsupported = outside.all(-1, keepdim=True)
         log = logits.masked_fill(outside, NEG_INF).masked_fill(unsupported, 0.).log_softmax(-1)
@@ -118,10 +118,10 @@ class KeyedEnds:
         call = self.call
         width = call.end_band.shape[-1]
         distance = last - first
-        band = call.end_band[d, first, distance.clamp(0, width - 1)]
+        band = take_rows(call.end_band, d, first, distance.clamp(0, width - 1))
         if call.end_strength is not None:
-            band = band * call.end_strength[role]
-        tail = call.end_tail[role] if call.end_tail is not None else 0.
+            band = band * take_rows(call.end_strength, role)
+        tail = take_rows(call.end_tail, role) if call.end_tail is not None else 0.
         score = torch.where(distance < width, band, tail).masked_fill(distance < 0, NEG_INF)
         if self.held is not None:
             score = torch.where(self.held[d, q, role], score.detach(), score)
@@ -138,7 +138,7 @@ class KeyedEnds:
         alias = call.canonical_alias[d]
         legal = valid[:, None, None] & (alias > key[:, None, None]) & (alias < self.none[d, None, None])
         law = self._byte_rows(d, q, role, t.expand(len(d), -1))
-        base = self.potential[d, role, q].unsqueeze(-1) + law + score
+        base = take_rows(self.potential, d, role, q).unsqueeze(-1) + law + score
         base = base.masked_fill(~legal, NEG_INF)
         # NONE is a different positive endpoint, not a byte position or EMPTY.
         return torch.where(none[:, None, None] & (alias == self.none[d, None, None]), 0., base)
@@ -150,7 +150,7 @@ class KeyedEnds:
         if base.ndim == 3:
             active = active[:, None, None]
             d, q, role = (x[:, None, None] for x in (d, q, role))
-        tilt = self.call.canonical[1 + 2 * role, d, q, alias.clamp_min(0)]
+        tilt = take_rows(self.call.canonical, 1 + 2 * role, d, q, alias.clamp_min(0))
         base = base + tilt.masked_fill(~active | (alias < 0) | base.isneginf(), 0.)
         return base
 
@@ -181,7 +181,7 @@ class KeyedEnds:
         return weight.masked_fill(~legal, NEG_INF)
 
     def _product(self, d, role, rows):
-        return log_product(rows.unsqueeze(1), self.table[self._table_documents(d), role]).squeeze(1)
+        return log_product(rows.unsqueeze(1), take_rows(self.table, self._table_documents(d), role)).squeeze(1)
 
     def _grouped_product(self, requests, rows, *, transpose=False):
         """One batched product sharing each document/role table across all its slots."""
@@ -207,7 +207,7 @@ class KeyedEnds:
         i, at = self._index(owners, positions)
         extent = max(positions) + 1
         if len(groups) * extent > len(requests) * table.shape[-1]:
-            return log_product(rows.unsqueeze(1), table[i]).squeeze(1)
+            return log_product(rows.unsqueeze(1), take_rows(table, i)).squeeze(1)
         packed = rows.new_full((len(groups), extent, rows.shape[-1]), NEG_INF)
         return log_product(packed.index_put((i, at), rows), table)[i, at]
 
@@ -245,8 +245,8 @@ class KeyedEnds:
 
         def partial(last, key):
             valid = aliases[last, 1:] > key.unsqueeze(-1)
-            pos = base[last] + log_sum(positive[last].masked_fill(~valid, NEG_INF), -1, keepdim=True)
-            return log_add(pos, zero[last].masked_fill((zero_key[last] <= key).unsqueeze(-1), NEG_INF))
+            pos = take_rows(base, last) + log_sum(take_rows(positive, last).masked_fill(~valid, NEG_INF), -1, keepdim=True)
+            return log_add(pos, take_rows(zero, last).masked_fill((zero_key[last] <= key).unsqueeze(-1), NEG_INF))
         # An empty prefix has exactly zero mass and its byte adjoints are zero.
         suffix = groups.masked_fill(groups.isneginf(), NEG_INF).flip(0).logcumsumexp(0).flip(0)
         suffix = torch.cat((suffix, suffix.new_full((1, call.states), NEG_INF)), 0)
@@ -272,7 +272,7 @@ class KeyedEnds:
             near = (near + band.unsqueeze(-1)).masked_fill((last >= tokens).unsqueeze(-1), NEG_INF)
             bounds = overlap[sl]
             suffix_at, = self._index([min(max(low, high), tokens) for low, high in bounds])
-            tail = suffix[suffix_at]
+            tail = take_rows(suffix, suffix_at)
             extras = [(row, j) for row, (low, high) in enumerate(bounds) for j in range(low, high)]
             extra_tile = max(1, tile * width)
             for extra_at in range(0, len(extras), extra_tile):
@@ -337,10 +337,10 @@ class KeyedEnds:
         none, first, valid = self._geometry(d, key)
         alias = call.canonical_alias[d, t, b]
         law = self._byte_rows(d, q, role, t).gather(-1, b[:, None]).squeeze(-1)
-        base = self.potential[d, role, q, t] + self._score(d, q, role, first, t - (b == 0).long()) + law
+        base = take_rows(self.potential, d, role, q, t) + self._score(d, q, role, first, t - (b == 0).long()) + law
         base = base.masked_fill(~valid | (alias <= key) | (alias >= self.none[d]), NEG_INF)
         base = self._tilted(base, d, q, role, key, alias)
-        logits = base[:, None] + self.table[self._table_documents(d), role, t]
+        logits = base[:, None] + take_rows(self.table, self._table_documents(d), role, t)
         none_mass = self._tilted(torch.zeros_like(base), d, q, role, key, alias)
         logits = torch.where((none & (alias == self.none[d]))[:, None], none_mass[:, None], logits)
         return scatter_log_sum(logits, row, len(inputs))
@@ -391,7 +391,7 @@ class KeyedEnds:
         if len(unique) == len(requests):
             return values
         at = {request: i for i, request in enumerate(unique)}
-        return values[self._index([at[request] for request in requests])[0]]
+        return take_rows(values, self._index([at[request] for request in requests])[0])
 
     def aliases(self, requests, outside, *, retain=True):
         """Alias log masses with weighted outside end states, in request order."""
@@ -430,7 +430,7 @@ class KeyedEnds:
 
     def _head_point_scores(self, d, q, role, key, row, token, byte):
         weights = self._weights(d, q, role, key)
-        return weights[row, token, byte] - finite(log_sum(weights.flatten(1), -1))[row]
+        return take_rows(weights, row, token, byte) - take_rows(finite(log_sum(weights.flatten(1), -1)), row)
 
     def draw_rows(self, d, q, subjects, key, spec, state):
         """One sampled state column per start, subjects first and objects after."""
@@ -444,7 +444,7 @@ class KeyedEnds:
             if not len(docs):
                 continue
             table = self.call.tables[field]
-            columns.append(table.transpose(-1, -2)[docs if table.shape[0] > 1 else torch.zeros_like(docs), states])
+            columns.append(take_rows(table.transpose(-1, -2), docs if table.shape[0] > 1 else torch.zeros_like(docs), states))
         column = columns[0] if len(columns) == 1 else torch.cat(columns)
         column = column - finite(column.detach().amax(-1, keepdim=True))
         column = column.masked_fill((key == self.none[d]).unsqueeze(-1), 0.)

@@ -13,7 +13,7 @@ import torch
 from dre.circuit.call import Conditioned
 from dre.circuit.circuit import local_token
 from dre.circuit.evidence import ChainEvidence, Hidden, conjunction
-from dre.circuit.log_space import log_sum, scatter_log_sum
+from dre.circuit.log_space import log_sum, scatter_log_sum, sum_rows, take_rows
 from dre.train.optimizer import FlowUpdate
 
 
@@ -151,10 +151,10 @@ def role_pointer_loss(frame, targets, conditions, placements, conditioned=None):
         term, d, q, t, b = torch.tensor(points, device=device).unbind(1)
         bank = conditioned.banks[1 + 2 * role]
         potential = bank.potential
-        token = potential[d, q, t] - log_sum(potential, -1)[d, q]
+        token = take_rows(potential, d, q, t) - take_rows(log_sum(potential, -1), d, q)
         byte = bank.byte_law.base_rows(d, q, t)
         at = torch.arange(len(term), device=device)
-        terms = terms.index_add(0, term, token + byte[at, b])
+        terms = terms.index_copy(0, term, token + byte[at, b])
 
     keyed = conditioned.banks[2].keyed
     if ends:
@@ -170,6 +170,6 @@ def role_pointer_loss(frame, targets, conditions, placements, conditioned=None):
             at = torch.tensor(tile, device=device).unbind(1)
             row, t, b, term = torch.tensor(points, device=device).unbind(1)
             scores = keyed.head_point_scores(*at, row, t, b)
-            terms = terms.index_add(0, term, scores)
+            terms = terms.index_copy(0, term, terms[term] + scores)
     roles = scatter_log_sum(terms.unsqueeze(-1), torch.tensor(term_role, device=device), len(role_document)).squeeze(-1)
-    return result.index_add(0, torch.tensor(role_document, device=device), -roles.clamp_max(0)), len(role_document)
+    return sum_rows(-roles.clamp_max(0), torch.tensor(role_document, device=device), call.documents), len(role_document)

@@ -25,7 +25,7 @@ import torch
 from torch.utils.checkpoint import checkpoint
 
 from dre.circuit.evidence import RELATION, ChainEvidence, Hidden, Point, Points, Values
-from dre.circuit.log_space import NEG_INF, finite, log_product, log_sum, scatter_log_sum
+from dre.circuit.log_space import NEG_INF, finite, log_product, log_sum, scatter_log_sum, take_rows
 
 PLAIN = ("plain",)
 ROLE_FIELDS = ((1, 2), (3, 4))
@@ -395,18 +395,18 @@ def _leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
     for kind, at in groups.items():
         d, q = torch.tensor([(specs[i][0], specs[i][1]) for i in at], dtype=torch.long, device=device).unbind(1)
         if kind == "plain":
-            rows = leaves[field_index][d, q]
+            rows = take_rows(leaves[field_index], d, q)
         elif kind == "value":
             v = torch.tensor([specs[i][2][1] for i in at], device=device)
-            table = bank.table[d if bank.table.shape[0] > 1 else torch.zeros_like(d), v]
-            rows = bank.score()[d, q, v].unsqueeze(1) + table - finite(bank.normaliser[d, q])
+            table = take_rows(bank.table, d if bank.table.shape[0] > 1 else torch.zeros_like(d), v)
+            rows = take_rows(bank.score(), d, q, v).unsqueeze(1) + table - finite(take_rows(bank.normaliser, d, q))
         elif kind == "except":
             excluded = [(k, v) for k, i in enumerate(at) for v in specs[i][2][1]]
-            events = bank.score()[d, q]
+            events = take_rows(bank.score(), d, q)
             if excluded:
                 row, value = torch.tensor(excluded, dtype=torch.long, device=device).unbind(1)
                 events[row, value] = NEG_INF
-            rows = _per_document_product(bank, events, [specs[i][0] for i in at]) - finite(bank.normaliser[d, q])
+            rows = _per_document_product(bank, events, [specs[i][0] for i in at]) - finite(take_rows(bank.normaliser, d, q))
         elif kind == "point":
             rows = point_rows(bank, d, q, [specs[i][2][1] for i in at])
         elif kind == "set":
@@ -415,7 +415,7 @@ def _leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
             # Each token's byte mass, recomputed only at the tokens with an excluded byte.
             # A normalized byte law sums to one at every supported token. Do not materialize
             # or cache its dense [D, Q, V, C] tensor inside a recomputed program tile.
-            events = bank.score()[d, q].masked_fill(bank.byte_law.outside[d].all(-1), NEG_INF)
+            events = take_rows(bank.score(), d, q).masked_fill(bank.byte_law.outside[d].all(-1), NEG_INF)
             cells = sorted({(k, point.token) for k, i in enumerate(at) for point in specs[i][2][1]})
             if cells:
                 k, t = torch.tensor(cells, dtype=torch.long, device=device).unbind(1)
@@ -424,8 +424,8 @@ def _leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
                 where = torch.tensor(hit, dtype=torch.long, device=device).T
                 laws = bank.byte_law.rows(d[k], q[k], t)
                 laws[tuple(where)] = NEG_INF
-                events = events.index_put((k, t), bank.score()[d[k], q[k], t] + log_sum(laws, -1))
-            rows = _per_document_product(bank, events, [specs[i][0] for i in at]) - finite(bank.normaliser[d, q])
+                events = events.index_put((k, t), take_rows(bank.score(), d[k], q[k], t) + log_sum(laws, -1))
+            rows = _per_document_product(bank, events, [specs[i][0] for i in at]) - finite(take_rows(bank.normaliser, d, q))
         else:
             raise ValueError(f"unknown leaf {kind}")
         parts.append((at, rows))
@@ -446,7 +446,7 @@ def leaf_rows(call, banks, leaves, field_index: int, specs) -> torch.Tensor:
     """Identical events at the same document and slot share their contraction."""
     unique, inverse = _unique(specs)
     rows = _leaf_rows(call, banks, leaves, field_index, unique)
-    return rows[torch.tensor(inverse, dtype=torch.long, device=call.device)]
+    return rows if len(unique) == len(specs) else take_rows(rows, torch.tensor(inverse, device=call.device))
 
 
 @dataclass
@@ -518,10 +518,12 @@ def emissions(call, programs, banks, leaves, transfer, gates, norms, cell_at=Non
         if cell_at is not None:
             cells = [cell_at[cell] for cell in cells]
         cells = torch.tensor(cells, device=device)
-        tail = start_leaves + transfer.backward_message(second, end_leaves, gates[cells, second], norms[cells, second])
-        root = transfer.backward_message(first, tail, gates[cells, first], norms[cells, first])
-        inverse = torch.tensor(inverse, dtype=torch.long, device=device)
-        start_leaves, end_leaves, tail, root = (part[inverse] for part in (start_leaves, end_leaves, tail, root))
+        tail = start_leaves + transfer.backward_message(second, end_leaves, take_rows(gates[:, second], cells),
+                                                         take_rows(norms[:, second], cells))
+        root = transfer.backward_message(first, tail, take_rows(gates[:, first], cells), take_rows(norms[:, first], cells))
+        if len(unique) != len(found):
+            inverse = torch.tensor(inverse, dtype=torch.long, device=device)
+            start_leaves, end_leaves, tail, root = (take_rows(part, inverse) for part in (start_leaves, end_leaves, tail, root))
         roles.append(scatter_log_sum(root, owners(segment), count))
         starts.append(start_leaves)
         ends.append(end_leaves)

@@ -21,7 +21,7 @@ import torch
 from dre.circuit import programs as program_rows
 from dre.circuit.evidence import FIELDS, RELATION, ChainEvidence, Hidden, Point, Points, Values, conjunction
 from dre.circuit.keyed_end import KeyedEnds
-from dre.circuit.log_space import NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum, split_shift
+from dre.circuit.log_space import NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum, split_shift, take_rows
 from dre.circuit.transfer import Gates, Transfer, initial_law
 
 
@@ -56,7 +56,7 @@ class ByteLaw:
 
     def base_rows(self, d, q, t) -> torch.Tensor:
         """Untilted log law `[E, C]` of the (document, slot, token) triples."""
-        logits = self.query[d, q] + self.source[d, t]
+        logits = take_rows(self.query, d, q) + take_rows(self.source, d, t)
         outside = self.outside[d, t]
         logits = logits.masked_fill(outside, NEG_INF)
         unsupported = outside.all(-1, keepdim=True)
@@ -69,13 +69,13 @@ class ByteLaw:
         law = self.base_rows(d, q, t)
         if self.canonical is None:
             return law
-        return law + self.factors(d, q, t) - finite(self.partition[d, q, t]).unsqueeze(-1)
+        return law + self.factors(d, q, t) - finite(take_rows(self.partition, d, q, t)).unsqueeze(-1)
 
     def factors(self, d, q, t) -> torch.Tensor:
         """Canonical factor of each byte's boundary `[E, C]`, read by flat index."""
         slots, boundaries = self.canonical.shape[1:]
         at = (d * slots + q).unsqueeze(-1) * boundaries + self.alias[d, t]
-        return self.canonical.reshape(-1)[at]
+        return take_rows(self.canonical.reshape(-1), at)
 
     def dense_base(self) -> torch.Tensor:
         """The untilted log law `[D, Q, V, C]`, by broadcasting (no gathered copies)."""
@@ -89,10 +89,11 @@ class ByteLaw:
 
     def dense_factors(self) -> torch.Tensor:
         """Canonical factor of every (token, byte) `[D, Q, V, C]`."""
-        documents, slots, _ = self.canonical.shape
+        documents, slots = self.canonical.shape[:2]
         tokens, bytes_ = self.alias.shape[1:]
-        index = self.alias.reshape(documents, 1, tokens * bytes_).expand(documents, slots, -1)
-        return torch.gather(self.canonical, 2, index).reshape(documents, slots, tokens, bytes_)
+        d = torch.arange(documents, device=self.alias.device).unsqueeze(1)
+        return take_rows(self.canonical.transpose(1, 2), d, self.alias.flatten(1)).transpose(1, 2).reshape(
+            documents, slots, tokens, bytes_)
 
     def dense(self) -> torch.Tensor:
         """The log law `[D, Q, V, C]`, formed once per bank."""
@@ -105,7 +106,7 @@ class ByteLaw:
 
     def cell_rows(self, d, q) -> torch.Tensor:
         """The log law of whole slots `[E, V, C]`."""
-        return self.dense()[d, q]
+        return take_rows(self.dense(), d, q)
 
 
 @dataclass
@@ -722,10 +723,10 @@ def point_rows(bank: Bank, d, q, points) -> torch.Tensor:
 
 
 def _point_rows(bank, d, q, t, b):
-    score = bank.score()[d, q, t]
+    score = take_rows(bank.score(), d, q, t)
     law = bank.byte_law.rows(d, q, t).gather(1, b.unsqueeze(1)).squeeze(1)
-    table = bank.table[d if bank.table.shape[0] > 1 else torch.zeros_like(d), t]
-    return (score + law).unsqueeze(1) + table - finite(bank.normaliser[d, q])
+    table = take_rows(bank.table, d if bank.table.shape[0] > 1 else torch.zeros_like(d), t)
+    return (score + law).unsqueeze(1) + table - finite(take_rows(bank.normaliser, d, q))
 
 
 def point_set_leaves(bank: Bank, entries) -> torch.Tensor:

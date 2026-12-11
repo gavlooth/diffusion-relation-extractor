@@ -15,7 +15,8 @@ from dre.circuit import programs
 from dre.circuit.call import ChainCall, Conditioned, Forward, Inputs, point_set_leaves
 from dre.circuit.draws import categorical
 from dre.circuit.evidence import FIELDS, RELATION, ChainEvidence, Hidden, Point, Points, Values
-from dre.circuit.log_space import NEG_INF, finite, log_add, log_product, log_sum, safe_log, scatter_log_sum, split_shift
+from dre.circuit.log_space import (NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum, segment_log_sum,
+                                   segment_offsets, split_shift)
 from dre.circuit.transfer import Gates, Transfer
 
 ROLE_FIELDS = ((1, 2), (3, 4))
@@ -619,18 +620,15 @@ def canonical_marginals(law: Posterior, alias: torch.Tensor, boundaries: int, no
     inactive = law.log_relation[:, :, no_relation]
     endpoints = []
     aliases_by_field = law.positive_aliases()
-    index = alias.flatten(1).unsqueeze(1).expand(documents, slots, -1)
-    legal = index >= 0
-    index = torch.where(legal, index, torch.full_like(index, boundaries))
+    flat = alias.flatten(1)
+    d, point = (flat >= 0).nonzero(as_tuple=True)
+    sorted_index, order = (d * boundaries + flat[d, point]).sort(stable=True)
+    offsets = segment_offsets(sorted_index, documents * boundaries)
+    d, point = d[order], point[order]
     for aliases in aliases_by_field:
-        flat = aliases.flatten(2)
-        values = flat.masked_fill(~legal, NEG_INF)
-        top = torch.full((documents, slots, boundaries + 1), NEG_INF, dtype=flat.dtype, device=flat.device)
-        top = finite(top.scatter_reduce(2, index, values, "amax"))
-        mass = torch.zeros_like(top).scatter_add(2, index, torch.exp(values - top.gather(2, index)))
-        canonical = safe_log(mass) + top
-        canonical[:, :, boundaries] = inactive
-        endpoints.append(canonical)
+        values = aliases.flatten(2).transpose(1, 2)[d, point]
+        canonical = segment_log_sum(values, offsets).reshape(documents, boundaries, slots).transpose(1, 2)
+        endpoints.append(torch.cat((canonical, inactive.unsqueeze(-1)), -1))
     return CanonicalMarginals(law.log_relation, endpoints, aliases_by_field)
 
 
