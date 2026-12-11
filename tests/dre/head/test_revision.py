@@ -183,9 +183,11 @@ def test_training_records_omit_partial_inventories_and_credit_every_coverage_gai
                                 [(0, 0), (0, 1), (0, 2), (1, 0)], held, [[[False] * 5] * 3, [[False] * 5]])
     documents = [SimpleNamespace(fully_labelled=True), SimpleNamespace(fully_labelled=False)]
     facts = [[SimpleNamespace(canonical=first), SimpleNamespace(canonical=second)], [SimpleNamespace(canonical=first)]]
-    records = []
+    records = [[], []]
     _record_revision(examples, documents, facts, records, 0, range(len(documents)))
-    record, = records
+    complete, partial = records
+    assert partial == []
+    record, = complete
     assert record.rows.tolist() == [0] and record.counts == (3,) and not record.leave.item()
     assert record.right.tolist() == [[False, True, True], [False, False, True], [False, False, False]]
     torch.testing.assert_close(record.inputs, examples.inputs[:3])
@@ -196,10 +198,10 @@ def test_releasing_a_copy_gives_the_document_room_for_a_distinct_fact():
 
     first = GoldFact(1, ((2, 3),), ((6, 7),))
     uncovered = GoldFact(2, ((4, 5),), ((8, 9),))
-    values = torch.tensor([[[1, 2, 3, 6, 7], [1, 2, 3, 6, 7]]])
+    held = [[[1, 2, 3, 6, 7], [1, 2, 3, 6, 7]]]
     masks = torch.tensor([[0, 6, 24, 31]] * 2)
     examples = RevisionExamples(torch.zeros(2, 7), masks, [(0, 0), (0, 1)],
-                                values, torch.zeros_like(values, dtype=torch.bool), [2])
+                                held, [[[False] * 5] * 2])
     records = [[]]
     _record_revision(examples, [SimpleNamespace(fully_labelled=True)],
                      [[SimpleNamespace(canonical=fact) for fact in (first, uncovered)]], records, 0, [0])
