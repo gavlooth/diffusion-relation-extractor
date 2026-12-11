@@ -1,8 +1,8 @@
 """Exact circuit draws, with the recorded stream order preserved.
 
 Each document uses the last root's uniform first, then the stream at ``1 + 24*q``
-for slot q, backwards. Branches consume the same uniforms as the scalar draw;
-only independent documents and field values are evaluated together.
+for slot q, backwards. Positive branches reserve row, role-entry and relation-entry
+uniforms even for a plain slot. Fixed leaves don't consume a value uniform.
 """
 
 from dataclasses import dataclass
@@ -25,11 +25,10 @@ class DocumentSample:
 
 
 def categorical(weights, uniforms):
-    """Independent inverse CDFs in float64, including the scalar roundoff rule.
-
-    Impossible rows return zero and a false validity bit: callers only reject rows
-    actually visited, not impossible alternatives of another branch.
-    """
+    """FP64 inverse CDF; the negative index denotes an impossible event."""
+    if weights.is_cuda:
+        from dre.circuit import draws_cuda
+        return draws_cuda.categorical(weights, uniforms)
     weights = weights.double()
     total = torch.logsumexp(weights, -1)
     valid = torch.isfinite(total)
@@ -37,13 +36,14 @@ def categorical(weights, uniforms):
     hit = uniforms.unsqueeze(-1) < cumulative
     first = hit.to(torch.int8).argmax(-1)
     last = weights.shape[-1] - 1 - torch.isfinite(weights).flip(-1).to(torch.int8).argmax(-1)
-    return torch.where(hit.any(-1), first, last), valid
+    return torch.where(valid, torch.where(hit.any(-1), first, last), -1)
 
 
-def _plain_spec(value):
-    if isinstance(value, Points):
-        return ("aliases", tuple(sorted(set(value.points))), False)
-    return ("tokens", ())
+_PLAIN = ("tokens", ())
+
+
+def _aliases(points, excluded=False):
+    return ("aliases", tuple(sorted(set(points))), excluded)
 
 
 def _spec(leaf):
@@ -53,191 +53,223 @@ def _spec(leaf):
     if kind == "point":
         return ("point", leaf[1])
     if kind == "plain":
-        return ("tokens", ())
+        return _PLAIN
     if kind == "except":
         return ("tokens", tuple(leaf[1]))
-    return ("aliases", tuple(sorted(set(leaf[1]))), kind == "except_points")
+    return _aliases(leaf[1], excluded=kind == "except_points")
+
+
+def _draw_plan(pass_):
+    """Host indices for evidence: one range of program rows per cell, one per field group per row.
+
+    The entries keep their order in ProgramEmissions. A leaf code packs its position in `specs`
+    and the number of uniforms it consumes (0 for a fixed leaf, otherwise 1 or 2).
+    """
+    call = pass_.call
+    cells = [0, 0, 1, 2, 2, 2, 2] * (call.documents * call.slots)
+    spec_ids = {_PLAIN: 0}
+    specs = [_PLAIN]
+
+    def code(spec, field):
+        size = 0 if spec[0] in ("point", "token") else 1 if field == RELATION else 2
+        index = spec_ids.get(spec)
+        if index is None:
+            index = spec_ids[spec] = len(specs)
+            specs.append(spec)
+        return 3 * index + size
+
+    for d, (count, evidence) in enumerate(zip(call.counts, pass_.evidence)):
+        base = d * call.slots * 7
+        for q, fields in enumerate(evidence.fields[:count]):
+            at = base + q * 7
+            for f, value in enumerate(fields[1:], 1):
+                if isinstance(value, Points):
+                    cells[at + 2 + f] = code(_aliases(value.points), f)
+
+    row_ranges = []
+    entries = [[], [], []]
+    for q, program in enumerate(pass_.inputs.programs):
+        if program is None:
+            continue
+        row_base = len(row_ranges) // 6
+        row_ranges.extend([0] * (6 * len(program.row_documents)))
+        for row, d in enumerate(program.row_documents, row_base):
+            cell = (d * call.slots + q) * 7
+            if cells[cell + 1] == 0:
+                cells[cell] = row
+            cells[cell + 1] = row + 1
+        for k, segment in enumerate(program.entries):
+            flat = entries[k]
+            width = 1 if k == 0 else 2
+            col = 2 * k
+            entry = 0
+            for row in range(len(program.row_documents)):
+                dest = (row_base + row) * 6 + col
+                row_ranges[dest] = len(flat) // width
+                while entry < len(segment) and segment[entry][0] == row:
+                    first, second = segment[entry][1:]
+                    flat.append(code(_spec(first), 0 if k == 0 else col - 1))
+                    if k:
+                        flat.append(code(_spec(second), col))
+                    entry += 1
+                row_ranges[dest + 1] = len(flat) // width
+    return cells, row_ranges, entries, specs
+
+
+def _cpu_paths(pass_, uniforms, cells, rows, entries):
+    """CPU traversal of the same sparse document and leaf ranges."""
+    call, inputs = pass_.call, pass_.inputs
+    programs = inputs.arms["programs"]
+    gates, weights = call.edge_gates(), pass_.transfer.weights
+    group = torch.arange(call.states) // (call.states // call.groups)
+    tails = [tail.reshape(call.documents, call.slots, call.states) for tail in inputs.arms["tails"]]
+
+    for d, count in enumerate(call.counts):
+        u = torch.tensor(uniforms[d], dtype=torch.float64)
+        path = [None] * count
+
+        def choose(w, at):
+            index = int(categorical(w.unsqueeze(0), u[at:at + 1])[0])
+            if index < 0:
+                raise ValueError("a draw from an impossible event")
+            return index
+
+        if count:
+            root = choose(pass_.forward.out[count - 1][d], 0)
+        for q in reversed(range(count)):
+            base = cursor = 1 + 24 * q
+            at = (d * call.slots + q) * 7
+            row_first, row_last, *codes = cells[at:at + 7]
+            scripted = row_first < row_last
+
+            def edge_row(e, origin):
+                norm = pass_.normalisers[d, q, e, origin]
+                return (weights[e, origin] + gates[d, q, e, group[origin], group]
+                        - finite(norm)).masked_fill(torch.isinf(norm), NEG_INF).double()
+
+            branch = torch.stack((inputs.positive[d, q, root], inputs.empty[d, q, root])) + pass_.entry[d, q, root]
+            positive = choose(branch, cursor) == 0
+            cursor += 1
+            if positive:
+                if scripted:
+                    row = row_first + choose(programs.masses[row_first:row_last, root], cursor)
+                cursor += 1
+                leaf_paths = [None] * 5
+                for k in (2, 1):
+                    a, b = 2 * k - 1, 2 * k
+                    edge = edge_row(a, root)
+                    if scripted:
+                        begin, end = rows[6 * row + 2 * k:6 * row + 2 * k + 2]
+                        candidates = programs.tails[k - 1][begin:end].double()
+                        if not len(candidates):
+                            raise ValueError("a draw from an impossible event")
+                        index = choose(torch.logsumexp(edge + candidates, -1), cursor)
+                        tail, end_leaf = candidates[index], programs.ends[k - 1][begin + index]
+                        codes[a:b + 1] = entries[k][2 * (begin + index):2 * (begin + index) + 2]
+                    else:
+                        tail, end_leaf = tails[k - 1][d, q], inputs.leaves[b][d, q]
+                    start = choose(edge + tail, cursor + 1)
+                    cursor += 2
+                    leaf_paths[a] = (codes[a], start, cursor - base)
+                    cursor += codes[a] % 3
+                    stop_at = cursor
+                    cursor += codes[b] % 3
+                    stop = choose(end_leaf.double() + edge_row(b, start), cursor)
+                    leaf_paths[b] = (codes[b], stop, stop_at - base)
+                    cursor += 1
+                if scripted:
+                    begin, end = rows[6 * row:6 * row + 2]
+                    if begin == end:
+                        raise ValueError("a draw from an impossible event")
+                    codes[0] = entries[0][begin + choose(programs.relation_leaves[begin:end, root], cursor)]
+                cursor += 1
+                leaf_paths[0] = (codes[0], root, cursor - base)
+                cursor += codes[0] % 3
+                path[q] = leaf_paths
+            if q:
+                norm = pass_.normalisers[d, q, 0]
+                col = (weights[0, :, root] + gates[d, q, 0, group, group[root]]
+                       - finite(norm)).masked_fill(torch.isinf(norm), NEG_INF)
+                root = choose(pass_.forward.out[q - 1][d].double() + col.double(), cursor)
+        yield path
+
+
+def _cuda_paths(pass_, uniforms, cells, rows, entries):
+    from dre.circuit.draws_cuda import paths
+
+    call = pass_.call
+    counts_at = len(cells)
+    cells.extend(call.counts)
+    rows_at = len(cells)
+    cells.extend(rows)
+    entry_at = []
+    for segment in entries:
+        entry_at.append(len(cells))
+        cells.extend(segment)
+    plan = torch.tensor(cells, dtype=torch.int32, device=call.device)
+    stride = per_document(call.slots)
+    u = torch.tensor([row[:stride] + [0.] * max(0, stride - len(row)) for row in uniforms],
+                     dtype=torch.float64, device=call.device)
+    for d, path in enumerate(paths(pass_, u, plan, counts_at, rows_at, entry_at).cpu().tolist()):
+        if not path[0]:
+            raise ValueError("a draw from an impossible event")
+        yield [None if path[at] < 0 else zip(path[at:at + 15:3], path[at + 1:at + 15:3], path[at + 2:at + 15:3])
+               for at in range(1, 1 + call.counts[d] * 15, 15)]
 
 
 @torch.no_grad()
 def sample(pass_, uniforms: list[list[float]]) -> list[DocumentSample]:
-    """Draw on the device; copy the selected paths, then the field values, once."""
+    """Draw the latent paths in order, then all selected values of each field together."""
     call = pass_.call
-    documents, slots, states = call.documents, call.slots, call.states
-    if len(uniforms) != documents:
+    if len(uniforms) != call.documents:
         raise ValueError("one uniform stream per document")
     if any(len(u) < per_document(count) for u, count in zip(uniforms, call.counts)):
         raise ValueError("too few uniforms for the document")
     inactive = call.classes(1)
     samples = [DocumentSample(0, [[call.no_relation] + [inactive] * 4 for _ in range(count)],
                               [[Point(inactive, 0)] * 4 for _ in range(count)]) for count in call.counts]
-    if not slots or not documents:
+    if not call.slots or not call.documents:
         return samples
-    banks = pass_.conditioned.banks
-    events = pass_.inputs.events
-    device = call.device
-    u = torch.tensor([list(row[:per_document(slots)]) + [0.] * max(0, per_document(slots) - len(row))
-                      for row in uniforms], dtype=torch.float64, device=device)
-    # All ragged program indices and spec sizes cross to the device together.
-    metadata, specs, plans = [], [], []
-
-    def pack(values, columns=1):
-        start = len(metadata)
-        metadata.extend(values)
-        return (start, len(metadata), columns)
-
-    def spec_id(spec, field):
-        index = len(specs)
-        specs.append(spec)
-        metadata.append(0 if spec[0] in ("point", "token") else (1 if field == RELATION else 2))
-        return index, len(metadata) - 1
-
-    for q, program in enumerate(pass_.inputs.programs):
-        plain = []
-        for d in range(documents):
-            fields = pass_.evidence[d].fields[q] if q < call.counts[d] else [None] * 5
-            plain.append([spec_id(_plain_spec(value), f) for f, value in enumerate(fields)])
-        row_documents = ([] if program is None else program.row_documents) + list(range(documents))
-        rows = len(row_documents) - documents
-        segments = []
-        for segment, fields in enumerate(((0,), (1, 2), (3, 4))):
-            entries = [] if program is None else program.entries[segment]
-            owners = [entry[0] for entry in entries] + list(range(rows, rows + documents))
-            ids, counts = [], []
-            for entry in entries:
-                for side, field in enumerate(fields, 1):
-                    index, size = spec_id(_spec(entry[side]), field)
-                    ids.append(index)
-                    counts.append(size)
-            for d in range(documents):
-                for field in fields:
-                    index, size = plain[d][field]
-                    ids.append(index)
-                    counts.append(size)
-            segments.append((pack(owners), pack(ids, len(fields)), pack(counts, len(fields))))
-        use_program = [int(program is not None and d in program.documents) for d in range(documents)]
-        plans.append((pack(row_documents), pack(use_program), pack([1] * rows + [0] * documents), segments))
-    indices = torch.tensor(metadata, dtype=torch.long, device=device)
-
-    def unpack(part):
-        start, end, columns = part
-        return indices[start:end].reshape(-1, columns).squeeze(-1) if columns == 1 else indices[start:end].reshape(-1, columns)
-
-    d = torch.arange(documents, device=device)
-    counts = torch.tensor(call.counts, device=device)
-    group_of = torch.arange(states, device=device) // (states // call.groups)
-    gates, weights = call.edge_gates(), pass_.transfer.weights
-    out = torch.stack(pass_.forward.out, 1)
-    positive, empty = pass_.entry + pass_.inputs.positive, pass_.entry + pass_.inputs.empty
-    tails = [tail.reshape(documents, slots, states) for tail in pass_.inputs.arms["tails"]]
-    invalid = torch.zeros(documents, dtype=torch.bool, device=device)
-
-    def choose(log_weights, uniform, visited):
-        nonlocal invalid
-        picked, valid = categorical(log_weights, uniform)
-        invalid |= visited & ~valid
-        return picked
-
-    root = choose(out[d, (counts - 1).clamp_min(0)], u[:, 0], counts > 0)
-    paths, positives = [], []
-    for q in reversed(range(slots)):
-        active = counts > q
-        cursor = torch.full_like(d, 1 + 24 * q)
-
-        def draw(advance=1):
-            nonlocal cursor
-            at = cursor
-            cursor = cursor + advance
-            return at
-
-        def edge_row(edge, origin):
-            norm = pass_.normalisers[d, q, edge, origin]
-            row = weights[edge, origin] + gates[d, q, edge, group_of[origin]][:, group_of] - finite(norm).unsqueeze(-1)
-            return row.masked_fill(torch.isinf(norm).unsqueeze(-1), NEG_INF)
-
-        is_positive = active & (choose(torch.stack((positive[d, q, root], empty[d, q, root]), -1),
-                                      u[d, draw()], active) == 0)
-        positives.append(is_positive)
-        empty_next = cursor
-        row_at = draw(is_positive.long())
-        row_part, program_part, row_kind_part, segments = plans[q]
-        row_documents = unpack(row_part)
-        program = pass_.inputs.programs[q]
-        parts = None if program is None else pass_.inputs.arms["programs"].of(q)
-        if parts is None:
-            row = d
-        else:
-            masses = parts["relation"][:, root] + parts["roles"][0][:, root] + parts["roles"][1][:, root]
-            row_weights = torch.cat((masses, masses.new_zeros(documents, documents))).T
-            use_program = unpack(program_part).bool()
-            allowed = (row_documents.unsqueeze(0) == d.unsqueeze(1)) & (use_program.unsqueeze(1) == unpack(row_kind_part).bool())
-            row = choose(row_weights.masked_fill(~allowed, NEG_INF), u[d, row_at], is_positive)
-        path = [None] * 5
-        for role in (1, 0):
-            first, second = 2 * role + 1, 2 * role + 2
-            owner_part, spec_part, size_part = segments[role + 1]
-            owners, ids = unpack(owner_part), unpack(spec_part)
-            sizes = indices[unpack(size_part)]
-            entry_documents = row_documents[owners]
-            tail, end = tails[role][:, q], pass_.inputs.leaves[second][:, q]
-            if parts is not None:
-                tail = torch.cat((parts["tails"][role], tail))
-                end = torch.cat((parts["ends"][role], end))
-            edge = edge_row(first, root)
-            entry_mass = torch.logsumexp(edge[entry_documents].double() + tail.double(), -1)
-            entry_weights = entry_mass.unsqueeze(0).expand(documents, -1).masked_fill(owners.unsqueeze(0) != row.unsqueeze(1), NEG_INF)
-            pick = choose(entry_weights, u[d, draw()], is_positive)
-            start = choose(edge.double() + tail[pick].double(), u[d, draw()], is_positive)
-            value_at = []
-            for side in range(2):
-                size = sizes[pick, side]
-                at = draw(size)
-                value_at.append((at, at + (size == 2).long()))
-            stop = choose(end[pick].double() + edge_row(second, start).double(), u[d, draw()], is_positive)
-            for side, (field, state) in enumerate(((first, start), (second, stop))):
-                path[field] = torch.stack((ids[pick, side], state, *value_at[side]), -1)
-        owner_part, spec_part, size_part = segments[0]
-        owners, ids = unpack(owner_part), unpack(spec_part)
-        relation_at = draw()
-        if parts is None:
-            pick = d
-        else:
-            leaves = torch.cat((parts["relation_leaves"][:, root], pass_.inputs.leaves[0][:, q, root]))
-            relation_weights = leaves.T.masked_fill(owners.unsqueeze(0) != row.unsqueeze(1), NEG_INF)
-            pick = choose(relation_weights, u[d, relation_at], is_positive)
-        size = indices[unpack(size_part)][pick]
-        at = draw(size)
-        path[0] = torch.stack((ids[pick], root, at, at), -1)
-        paths.append(torch.stack(path, 1))
-        if q:
-            norm = pass_.normalisers[:, q, 0]
-            column = weights[0, :, root].T + gates[d[:, None], q, 0, group_of[None, :], group_of[root, None]] - finite(norm)
-            column = column.masked_fill(torch.isinf(norm), NEG_INF)
-            previous = choose(out[:, q - 1].double() + column.double(),
-                              u[d, torch.where(is_positive, cursor, empty_next)], active)
-            root = torch.where(active, previous, root)
-    if invalid.any():
-        raise ValueError("a draw from an impossible event")
-    paths = torch.stack(paths, 1).flip(1).cpu().tolist()
-    positives = torch.stack(positives, 1).flip(1).cpu().tolist()
-    pending = [[] for _ in banks]
-    for d, document in enumerate(paths):
-        for q in range(call.counts[d]):
-            if positives[d][q]:
-                for f, (spec, state, first, second) in enumerate(document[q]):
-                    pending[f].append((d, q, state, specs[spec], (uniforms[d][first], uniforms[d][second])))
-    for field, entries in enumerate(pending):
-        for (d, q, _, _, _), point in zip(entries, _draw_values(call, banks[field], events[field], field, entries)):
+    cells, rows, entries, specs = _draw_plan(pass_)
+    traverse = _cuda_paths if call.device.type == "cuda" else _cpu_paths
+    pending = [[] for _ in pass_.conditioned.banks]
+    for d, path in enumerate(traverse(pass_, uniforms, cells, rows, entries)):
+        for q, leaf_paths in enumerate(path):
+            if leaf_paths is None:
+                continue
+            base = 1 + 24 * q
+            for f, (code, state, first) in enumerate(leaf_paths):
+                first += base
+                second = first + int(code % 3 == 2)
+                pending[f].append((d, q, state, specs[code // 3], (uniforms[d][first], uniforms[d][second])))
+    picked = _draw_values(call, pass_.conditioned.banks, pass_.inputs.events, pending)
+    for field, (entries, points) in enumerate(zip(pending, picked)):
+        for (d, q, _, _, _), point in zip(entries, points):
             samples[d].facts[q][field] = point.token
             if field:
                 samples[d].endpoints[q][field - 1] = point
-    for drawn in samples:
-        drawn.count = sum(fact[0] != call.no_relation for fact in drawn.facts)
+            else:
+                samples[d].count += point.token != call.no_relation
     return samples
 
 
-def _draw_values(call, bank, event, field, entries):
-    """Batch token and alias draws of one field, constructing sparse indices once."""
+def _draw_values(call, banks, events, pending):
+    """Evaluate the selected values on device and return every field in one copy."""
+    fields = [_field_values(call, bank, event, field, entries)
+              for field, (bank, event, entries) in enumerate(zip(banks, events, pending))]
+    batches = [values for _, _, values in fields if values is not None]
+    if batches:
+        values = iter(torch.cat(batches).cpu().tolist() if len(batches) > 1 else batches[0].cpu().tolist())
+        for points, variable, _ in fields:
+            for i in variable:
+                token, byte = next(values)
+                if token < 0 or byte < 0:
+                    raise ValueError("a draw from an impossible event")
+                points[i] = Point(token, byte)
+    return [points for points, _, _ in fields]
+
+
+def _field_values(call, bank, event, field, entries):
     result, variable = [], []
     for i, (_, _, _, spec, _) in enumerate(entries):
         if spec[0] == "point":
@@ -250,13 +282,13 @@ def _draw_values(call, bank, event, field, entries):
             variable.append(i)
             result.append(None)
     if not variable:
-        return result
+        return result, variable, None
     chosen = [entries[i] for i in variable]
     index = torch.tensor([[d, q, state] for d, q, state, _, _ in chosen], device=call.device)
     d, q, state = index.unbind(1)
     uniform = torch.tensor([u for _, _, _, _, u in chosen], dtype=torch.float64, device=call.device)
     table_d = d if bank.table.shape[0] > 1 else torch.zeros_like(d)
-    scores = (event[d, q] + bank.table[table_d, :, state]).double()
+    scores = event[d, q] + bank.table[table_d, :, state]
     excluded, aliases, points = [], [], []
     for row, (_, _, _, spec, _) in enumerate(chosen):
         if spec[0] == "tokens":
@@ -278,18 +310,17 @@ def _draw_values(call, bank, event, field, entries):
             at = torch.tensor(points, device=call.device).T
             allowed[at[0], at[1], at[2]] = ~alias_index[at[0], 1].bool()
         alias_law = law.masked_fill(~allowed, NEG_INF)
+        scores = scores.double()
         scores[alias_rows] += torch.logsumexp(alias_law, -1)
-    tokens, valid = categorical(scores, uniform[:, 0])
+    tokens = categorical(scores, uniform[:, 0])
     if field == RELATION or call.byte_source.shape[2] <= 1:
         bytes_ = torch.zeros_like(tokens)
     else:
-        law = bank.byte_law.rows(d, q, tokens).double()
+        # An impossible token row will be rejected after the single output copy.
+        safe = tokens.clamp_min(0)
+        law = bank.byte_law.rows(d, q, safe)
         if aliases:
-            law[alias_rows] = alias_law[torch.arange(len(aliases), device=call.device), tokens[alias_rows]]
-        bytes_, byte_valid = categorical(law, uniform[:, 1])
-        valid &= byte_valid
-    if not valid.all():
-        raise ValueError("a draw from an impossible event")
-    for i, (token, byte) in zip(variable, torch.stack((tokens, bytes_), -1).cpu().tolist()):
-        result[i] = Point(token, byte)
-    return result
+            law = law.double()
+            law[alias_rows] = alias_law[torch.arange(len(aliases), device=call.device), safe[alias_rows]]
+        bytes_ = categorical(law, uniform[:, 1])
+    return result, variable, torch.stack((tokens, bytes_), -1)

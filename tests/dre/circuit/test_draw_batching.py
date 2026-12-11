@@ -7,16 +7,35 @@ import torch
 
 import draw_oracle
 import query_oracle
-from dre.circuit.call import ChainCall, point_set_leaves
+from dre.circuit.call import point_set_leaves
 from dre.circuit.draws import _draw_values, categorical, per_document, sample
-from dre.circuit.evidence import ChainEvidence, Point, Points
+from dre.circuit.evidence import ChainEvidence, Point, Values
 from dre.circuit.oracle import Toy
 from dre.circuit.queries import condition_pass, posterior
 from test_log_evidence import conditions
 
 
-def batch_call(seed, dtype, soft=True):
-    toy = Toy.random(seed, soft=soft)
+@pytest.fixture(params=[
+    "cpu", pytest.param("cuda", marks=[pytest.mark.gpu,
+                                       pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")]),
+])
+def device(request):
+    return request.param
+
+
+def on_device(call, device):
+    tensors = {}
+    for field in fields(call):
+        value = getattr(call, field.name)
+        if isinstance(value, torch.Tensor):
+            tensors[field.name] = value.to(device)
+        if isinstance(value, list) and value and isinstance(value[0], torch.Tensor):
+            tensors[field.name] = [v.to(device) for v in value]
+    return replace(call, **tensors)
+
+
+def batch_call(seed, dtype, soft=True, **shape):
+    toy = Toy.random(seed, soft=soft, **shape)
     call = toy.call()
     changes = {}
     for field in fields(call):
@@ -36,9 +55,10 @@ def batch_call(seed, dtype, soft=True):
 @pytest.mark.parametrize('dtype', [torch.float64, torch.float32])
 @pytest.mark.parametrize('name', ['hidden', 'revealed', 'empty', 'supplied', 'negative', 'negative fixed ends',
                                   'supplied and negative', 'slot pairs'])
-def test_random_draws_and_laws_equal_scalar_implementation(dtype, name):
+def test_random_draws_and_laws_equal_scalar_implementation(dtype, name, device):
     for seed in range(3):
         toy, call = batch_call(103 + seed, dtype)
+        call = on_device(call, device)
         own = conditions(toy)[name]
         short = own.copy()
         short.fields = short.fields[:1]
@@ -81,8 +101,9 @@ def test_batched_point_sets_keep_empty_and_duplicate_aliases_and_gradients():
     torch.testing.assert_close(a, b, rtol=0, atol=0)
 
 
-def test_each_draw_spec_equals_scalar_for_same_uniforms():
+def test_each_draw_spec_equals_scalar_for_same_uniforms(device):
     toy, call = batch_call(27, torch.float64)
+    call = on_device(call, device)
     pass_ = condition_pass(call, [ChainEvidence.hidden(n) for n in call.counts])
     specs = [('point', Point(1, 1)), ('token', 2), ('tokens', ()), ('tokens', (0,)),
              ('aliases', (Point(1, 0),), False),
@@ -94,21 +115,45 @@ def test_each_draw_spec_equals_scalar_for_same_uniforms():
                for i, u in enumerate(uniforms)]
     bank = pass_.conditioned.banks[1]
     event, _ = call.leaf_event(bank, pass_.evidence, 1, call.padded())
-    actual = _draw_values(call, bank, event, 1, entries)
+    actual = _draw_values(call, pass_.conditioned.banks, [None, event, None, None, None], [[], entries, [], [], []])[1]
     expected = [draw_oracle._draw_value(pass_, bank, event, 1, d, q, state, spec, u)
                 for d, q, state, spec, u in entries]
     assert actual == expected
 
 
-def test_batched_categorical_retains_last_positive_roundoff_and_tiny_weights():
+def test_batched_categorical_retains_last_positive_roundoff_and_tiny_weights(device):
     generator = torch.Generator().manual_seed(19)
     weights = torch.randn(100, 17, generator=generator, dtype=torch.float64) * 900
     weights[:, -2:] = -torch.inf
     uniforms = torch.rand(100, generator=generator, dtype=torch.float64)
     uniforms[::7] = 1.
-    actual, valid = categorical(weights, uniforms)
-    assert valid.all()
+    actual = categorical(weights.to(device), uniforms.to(device))
     assert actual.tolist() == [draw_oracle.categorical(row, u) for row, u in zip(weights.tolist(), uniforms.tolist())]
+
+
+def test_categorical_strict_tie_and_last_supported_index_across_tiles(device):
+    weights = torch.full((5, 1051), -torch.inf, dtype=torch.float64, device=device)
+    weights[:4, 1023] = 0.
+    weights[:4, 1049] = 0.
+    uniforms = torch.tensor([0., .5, 1., .49999999999999994, 0.], dtype=torch.float64, device=device)
+    assert categorical(weights, uniforms).tolist() == [1023, 1049, 1049, 1023, -1]
+
+
+def test_wide_pair_program_with_plain_and_padded_rows_preserves_draw_order(device):
+    states, groups = (1024, 32) if device == "cuda" else (12, 3)
+    toy, call = batch_call(7, torch.float32, tokens=10, bytes_=3, states=states, groups=groups)
+    call = replace(on_device(call, device), gates=call.gates[:, :, :1].to(device))
+    evidence = ChainEvidence.hidden(toy.slots)
+    points = toy.points()[:8]
+    pairs = tuple((start, end) for i, start in enumerate(points) for end in points[i:])
+    evidence.set_slot_endpoint_pairs(0, 0, pairs)
+    evidence.set_slot_endpoint_pairs(1, 1, pairs)
+    evidence.fields[1][0] = Values((1, 2))
+    pass_ = condition_pass(call, [evidence, ChainEvidence.hidden(1), ChainEvidence.hidden(0)])
+    uniforms = torch.rand(12, 3, per_document(toy.slots), dtype=torch.float64,
+                          generator=torch.Generator().manual_seed(17)).tolist()
+    for streams in uniforms:
+        assert [vars(x) for x in sample(pass_, streams)] == [vars(x) for x in draw_oracle.sample(pass_, streams)]
 
 
 @pytest.mark.parametrize("shape", [
@@ -117,9 +162,9 @@ def test_batched_categorical_retains_last_positive_roundoff_and_tiny_weights():
     dict(slots=3, states=6, groups=3, relations=4, tokens=4, bytes_=3),
     dict(slots=2, states=4, groups=1, relations=1, tokens=2, bytes_=1),
 ])
-def test_zero_slots_single_byte_and_all_empty_draws_equal_scalar(shape):
+def test_zero_slots_single_byte_and_all_empty_draws_equal_scalar(shape, device):
     toy = Toy.random(73, no_relation=shape["relations"] - 1, **shape)
-    call = toy.call()
+    call = on_device(toy.call(), device)
     pass_ = condition_pass(call, [ChainEvidence.hidden(toy.slots)])
     uniforms = torch.rand(12, per_document(toy.slots), generator=torch.Generator().manual_seed(7),
                           dtype=torch.float64).tolist()
