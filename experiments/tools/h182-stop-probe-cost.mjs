@@ -37,7 +37,7 @@ function inspectUpdate({ row, line }) {
     }
     complete += batch.fully_labelled.filter(Boolean).length;
     completeOwn += batch.fully_labelled.filter((trusted, index) => trusted && batch.own[index]).length;
-    const probe = batch.stop_probe;
+    const probe = batch.stop_probe ?? null;
     if (batch.stop_labelled !== Number(probe !== null)) throw new Error(`Bad stop counter at ${step}`);
     if (!probe) continue;
     if (!batch.fully_labelled[probe.row] || !batch.own[probe.row]) throw new Error(`Ineligible probe at ${step}`);
