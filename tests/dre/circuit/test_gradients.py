@@ -170,11 +170,11 @@ def test_recomputed_program_likelihood_and_gradients_equal_retained_parts(worksp
     joint = [conjunction(t, c) for t, c in zip(target, condition)]
     conditioned = call.conditioned(condition, fixed_without_gradient=True)
     transfer = call.transfer()
-    norms = call.normalisers(transfer)
+    gated = transfer.gated(call.gates)
 
     def retained(event):
-        inputs = call.inputs(event, conditioned, transfer, norms)
-        return call.forward(inputs, transfer, norms).log_evidence
+        inputs = call.inputs(event, conditioned, transfer, gated)
+        return call.forward(inputs, transfer, gated).log_evidence
 
     expected = retained(condition) - retained(joint)
     actual = call.event_nll(target, condition)

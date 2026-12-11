@@ -101,6 +101,16 @@ class _Rows:
     def entry(self, segment: int, row: int, start, end) -> None:
         self.program.entries[segment].append((row, start, end))
 
+    def add(self, document: int, evidence: ChainEvidence) -> None:
+        if not program_document(evidence, self.slot):
+            self.program.plain_documents.append(document)
+            return
+        self.program.documents.append(document)
+        if evidence.absent_at(self.slot):
+            self.avoiding(document, evidence)
+        else:
+            self.positive(self.row(document), document, evidence)
+
     def positive(self, row: int, document: int, evidence: ChainEvidence) -> None:
         self.entry(0, row, PLAIN, PLAIN)
         self.pairs_outside(1, row, document, evidence, set())
@@ -202,16 +212,37 @@ def slot_programs(call, evidence: list[ChainEvidence]) -> list[SlotProgram | Non
             continue
         rows = _Rows(call, slot)
         for document, document_evidence in enumerate(evidence):
-            if slot >= call.counts[document] or not program_document(document_evidence, slot):
-                rows.program.plain_documents.append(document)
-                continue
-            rows.program.documents.append(document)
-            if not document_evidence.absent_at(slot):
-                rows.positive(rows.row(document), document, document_evidence)
+            if slot < call.counts[document]:
+                rows.add(document, document_evidence)
             else:
-                rows.avoiding(document, document_evidence)
+                rows.program.plain_documents.append(document)
         programs.append(rows.program)
     return programs
+
+
+def picked_program(call, evidence: ChainEvidence) -> SlotProgram | None:
+    """Compile one projected slot before sizing its query batch."""
+    if not program_document(evidence, 0):
+        return None
+    builder = _Rows(call, 0)
+    builder.add(0, evidence)
+    return builder.program
+
+
+def join_picked_programs(parts: list[SlotProgram | None]) -> SlotProgram | None:
+    if not any(parts):
+        return None
+    combined = SlotProgram(0)
+    for d, part in enumerate(parts):
+        if part is None:
+            combined.plain_documents.append(d)
+            continue
+        combined.documents.append(d)
+        offset = len(combined.row_documents)
+        combined.row_documents.extend([d] * len(part.row_documents))
+        for out, entries in zip(combined.entries, part.entries):
+            out.extend((offset + row, a, b) for row, a, b in entries)
+    return combined
 
 
 def _in_order(parts: list[tuple[list[int], torch.Tensor]], count: int) -> torch.Tensor:
@@ -406,6 +437,27 @@ def _document_programs(programs):
                          for entries in program.entries])
 
 
+
+def point_bytes(call) -> int:
+    index = torch.iinfo(torch.long).bits // 8
+    return call.potentials[0].element_size() * (5 * call.states + 4 * call.byte_source.shape[-1]) + 5 * index
+
+
+def program_bytes(call, program: SlotProgram) -> int:
+    """Estimate live tensors for the actual compiled rows, including gathered sparse bytes."""
+    element = call.potentials[0].element_size()
+    entries = sum(map(len, program.entries))
+    sparse = sum(
+        len(spec[1]) if spec[0] in ("set", "except_points") else 1 if spec[0] == "point" else 0
+        for segment in program.entries[1:] for _, a, b in segment for spec in (a, b)
+    )
+    point = point_bytes(call)
+    # Grouped products, gates, states, and full-width token reductions for complement entries.
+    return element * (entries * (12 * call.groups * call.states + 8 * call.states
+                                 + 2 * call.groups**2 + 2 * call.classes(1))
+                      + 6 * len(program.row_documents) * call.states) + sparse * point
+
+
 def likelihood_emissions(call, programs, banks, leaves, transfer, gates, norms, workspace_bytes):
     """Exact program masses, recomputing leaves and arm products during backward.
 
@@ -414,17 +466,10 @@ def likelihood_emissions(call, programs, banks, leaves, transfer, gates, norms, 
     No entry leaves or tails survive a tile's forward pass; posterior queries still request them
     through `emissions`. A single document-slot is the smallest tile.
     """
-    element = torch.empty((), dtype=call.dtype).element_size()
-
-    def size(program):
-        entries = sum(map(len, program.entries))
-        return element * (entries * (12 * call.groups * call.states + 8 * call.states
-                                     + 2 * call.groups**2 + 2 * call.classes(1))
-                          + 6 * len(program.row_documents) * call.states)
 
     tiles, tile, used = [], [], 0
     for program in _document_programs(programs):
-        needed = size(program)
+        needed = program_bytes(call, program)
         if tile and used + needed > workspace_bytes:
             tiles.append(tile)
             tile, used = [], 0

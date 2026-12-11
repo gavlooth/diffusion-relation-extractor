@@ -42,10 +42,6 @@ def categorical(weights, uniforms):
 _PLAIN = ("tokens", ())
 
 
-def _aliases(points, excluded=False):
-    return ("aliases", tuple(sorted(set(points))), excluded)
-
-
 def _spec(leaf):
     kind = leaf[0]
     if kind == "value":
@@ -56,7 +52,7 @@ def _spec(leaf):
         return _PLAIN
     if kind == "except":
         return ("tokens", tuple(leaf[1]))
-    return _aliases(leaf[1], excluded=kind == "except_points")
+    return ("aliases", leaf[1], kind == "except_points")
 
 
 def _draw_plan(pass_):
@@ -84,7 +80,7 @@ def _draw_plan(pass_):
             at = base + q * 7
             for f, value in enumerate(fields[1:], 1):
                 if isinstance(value, Points):
-                    cells[at + 2 + f] = code(_aliases(value.points), f)
+                    cells[at + 2 + f] = code(("aliases", value.points, False), f)
 
     row_ranges = []
     entries = [[], [], []]
@@ -120,7 +116,7 @@ def _cpu_paths(pass_, uniforms, cells, rows, entries):
     """CPU traversal of the same sparse document and leaf ranges."""
     call, inputs = pass_.call, pass_.inputs
     programs = inputs.arms["programs"]
-    gates, weights = call.edge_gates(), pass_.transfer.weights
+    gates, weights = pass_.gated.expanded(), pass_.transfer.weights
     group = torch.arange(call.states) // (call.states // call.groups)
     tails = [tail.reshape(call.documents, call.slots, call.states) for tail in inputs.arms["tails"]]
 
@@ -143,11 +139,11 @@ def _cpu_paths(pass_, uniforms, cells, rows, entries):
             scripted = row_first < row_last
 
             def edge_row(e, origin):
-                norm = pass_.normalisers[d, q, e, origin]
+                norm = pass_.gated.norm[d, q, e, origin]
                 return (weights[e, origin] + gates[d, q, e, group[origin], group]
                         - finite(norm)).masked_fill(torch.isinf(norm), NEG_INF).double()
 
-            branch = torch.stack((inputs.positive[d, q, root], inputs.empty[d, q, root])) + pass_.entry[d, q, root]
+            branch = torch.stack((inputs.positive[d, q, root], inputs.empty[d, q, root]))
             positive = choose(branch, cursor) == 0
             cursor += 1
             if positive:
@@ -187,7 +183,7 @@ def _cpu_paths(pass_, uniforms, cells, rows, entries):
                 cursor += codes[0] % 3
                 path[q] = leaf_paths
             if q:
-                norm = pass_.normalisers[d, q, 0]
+                norm = pass_.gated.norm[d, q, 0]
                 col = (weights[0, :, root] + gates[d, q, 0, group, group[root]]
                        - finite(norm)).masked_fill(torch.isinf(norm), NEG_INF)
                 root = choose(pass_.forward.out[q - 1][d].double() + col.double(), cursor)

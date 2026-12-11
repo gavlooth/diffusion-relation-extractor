@@ -8,13 +8,26 @@ normalised weights of edge `e` and `g_e` one `[G, G]` gate matrix per slot and e
 `log_product`, so a state keeps its mass however small (the Rust kernel's range repair).
 """
 
+from dataclasses import dataclass
+
 import torch
 from torch.utils.checkpoint import checkpoint
 
-from dre.circuit.log_space import NEG_INF, ProductTable, finite, log_product, log_sum
+from dre.circuit.log_space import NEG_INF, ProductTable, finite, log_product, log_sum, split_shift
 
 # Elements of one `[G, rows, S]` partial product (`chain_gated.rs:20`, 256 MiB in 32-bit).
 GATED_ELEMENTS = 1 << 26
+
+
+@dataclass
+class Gates:
+    """Centered transition gates (shared or per edge) and their matching log normalisers."""
+
+    log: torch.Tensor  # [..., 1|5, G, G]
+    norm: torch.Tensor  # [..., 5, S]
+
+    def expanded(self) -> torch.Tensor:
+        return self.log.expand(*self.norm.shape[:-1], *self.log.shape[-2:])
 
 
 class Transfer:
@@ -48,15 +61,18 @@ class Transfer:
         self._tables[key] = table
         return table
 
-    def normalisers(self, gates: torch.Tensor) -> torch.Tensor:
-        """log n_e(z) `[N, 5, S]` for gates `[N, 5, G, G]` (`chain_gated::normalisers`)."""
-        rows = gates.shape[0]
+    def gated(self, gates: torch.Tensor) -> Gates:
+        """Cancel common gate offsets before combining with weights or reconstructing a transition."""
+        log, _ = split_shift(gates)
         g, b = self.groups, self.width
+        flat = log.reshape(-1, log.shape[-3], g, g).expand(-1, self.edges, g, g)
+        rows = flat.shape[0]
         # n[n, e, a, i] = log Σ_h exp(gate[n, e, a, h] + rowgroup[e, a·b + i, h]).
-        left = gates.permute(1, 2, 0, 3).reshape(self.edges * g, rows, g)
+        left = flat.permute(1, 2, 0, 3).reshape(self.edges * g, rows, g)
         right = self.row_groups.reshape(self.edges, g, b, g).transpose(2, 3).reshape(self.edges * g, g, b)
         out = log_product(left, right)  # [5·G, N, b]
-        return out.reshape(self.edges, g, rows, b).permute(2, 0, 1, 3).reshape(rows, self.edges, self.states)
+        norm = out.reshape(self.edges, g, rows, b).permute(2, 0, 1, 3)
+        return Gates(log, norm.reshape(*log.shape[:-3], self.edges, self.states))
 
     def _block(self, edge: int, message: torch.Tensor, gates: torch.Tensor, backward: bool) -> torch.Tensor:
         rows, g, b = message.shape[0], self.groups, self.width
@@ -90,15 +106,15 @@ class Transfer:
         A state without any supported transition (n = 0) has no mass (`Gated::backward_output`).
         """
         moved = self._chunked(edge, y, gates, backward=True)
-        return torch.where(torch.isinf(normaliser), torch.full_like(moved, NEG_INF), moved - finite(normaliser))
+        return (moved - finite(normaliser)).masked_fill(normaliser.isinf() & ~moved.isnan(), NEG_INF)
 
     def forward_message(self, edge: int, x: torch.Tensor, gates: torch.Tensor, normaliser: torch.Tensor) -> torch.Tensor:
         """log Σ_z e^{x(z)} K_e(z, z') per row (`Gated::forward_message`)."""
-        x = torch.where(torch.isinf(normaliser), torch.full_like(x, NEG_INF), x - finite(normaliser))
+        x = (x - finite(normaliser)).masked_fill(normaliser.isinf() & ~x.isnan(), NEG_INF)
         return self._chunked(edge, x, gates, backward=False)
 
 
 def initial_law(log_initial: torch.Tensor, initial_gates: torch.Tensor) -> torch.Tensor:
     """Gated initial law log ρ'(z) = log ρ(z) + gate(z) − log Σ (`Intrinsic::initial`), `[D, S]`."""
-    weights = log_initial.unsqueeze(0) + initial_gates
-    return weights - log_sum(weights, -1, keepdim=True)
+    weights = log_initial.unsqueeze(0) + split_shift(initial_gates)[0]
+    return weights - finite(log_sum(weights, -1, keepdim=True))

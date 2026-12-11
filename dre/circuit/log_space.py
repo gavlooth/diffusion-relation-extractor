@@ -1,7 +1,6 @@
 """Log-space sums that keep every mass however far below the floating range it lies.
 
-A value of −∞ is an exact zero mass. Shifts never carry gradient and never produce NaN, also not
-in a backward pass through a row without mass.
+A value of −∞ is an exact zero mass and has zero adjoint. NaN is invalid, not zero mass.
 """
 
 import os
@@ -13,13 +12,18 @@ NEG_INF = float("-inf")
 
 def finite(shift: torch.Tensor) -> torch.Tensor:
     """A finite stand-in for a shift that may be ±∞; the shift cancels exactly (`finite_shift`)."""
-    return torch.where(torch.isfinite(shift), shift, torch.zeros_like(shift))
+    return shift.masked_fill(shift.isinf(), 0.)
+
+
+def split_shift(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Keep row contrasts separate from a common scale, without differentiating the shift."""
+    shift = finite(x.detach().amax(-1, keepdim=True))
+    return x - shift, shift.squeeze(-1)
 
 
 def safe_log(x: torch.Tensor) -> torch.Tensor:
-    """log x with exact −∞ at zero and a finite adjoint everywhere (`chain_kernels.rs:21`)."""
-    tiny = torch.finfo(x.dtype).tiny
-    return torch.where(x > 0, torch.log(x.clamp_min(tiny)), torch.full_like(x, NEG_INF))
+    """log x with exact −∞ and zero adjoint for nonpositive inputs."""
+    return x.clamp_min(torch.finfo(x.dtype).tiny).log().masked_fill(x <= 0, NEG_INF)
 
 
 def log_sum(x: torch.Tensor, dim: int, keepdim: bool = False) -> torch.Tensor:
@@ -52,28 +56,43 @@ def _product_tile_rows(a: torch.Tensor, count: int) -> int:
     return max(1, min(count, _free_memory() // (value_bytes + index_bytes)))
 
 
-class _ExactProducts(torch.autograd.Function):
-    """Range repairs without saving the gathered [unsafe outputs, values] table for backward."""
+def adjoint_ceiling(a: torch.Tensor, b: torch.Tensor, columns: int) -> float:
+    """Keep the pre-exponentiation GEMM adjoints finite, including shared-table sums."""
+    batches, rows, _ = a.shape
+    return torch.finfo(a.dtype).max / max(2, columns, rows * (batches if b.shape[0] == 1 else 1))
+
+
+class _FinishProduct(torch.autograd.Function):
+    """Finish the CPU matmul, recomputing exact log weights for forward or adjoint repairs."""
 
     @staticmethod
-    def forward(ctx, a, b, batch, row, column):
-        ctx.save_for_backward(a, b, batch, row, column)
-        result = a.new_empty(batch.numel())
+    def forward(ctx, a, b, a_top, b_top, mass, limit):
+        absent = a_top.isneginf() | b_top.isneginf()
+        repair = (mass <= limit) & ~absent
+        out = torch.log(mass) + finite(a_top) + finite(b_top)
+        out.masked_fill_(absent & ~mass.isnan(), NEG_INF)
+        batch, row, column = repair.nonzero(as_tuple=True)
         first = 0
         while first < batch.numel():
             end = first + _product_tile_rows(a, batch.numel() - first)
             d, q, s = batch[first:end], row[first:end], column[first:end]
             table = d if b.shape[0] > 1 else torch.zeros_like(d)
-            result[first:end] = log_sum(a[d, q, :] + b[table, :, s], -1)
+            out[d, q, s] = log_sum(a[d, q, :] + b[table, :, s], -1)
             first = end
-        return result
+        ctx.save_for_backward(a, b, absent, mass)
+        ctx.limit = limit
+        return out
 
     @staticmethod
     def backward(ctx, gradient):
-        a, b, batch, row, column = ctx.saved_tensors
-        left = torch.zeros_like(a) if ctx.needs_input_grad[0] else None
-        right = torch.zeros_like(b) if ctx.needs_input_grad[1] else None
-        values = torch.arange(a.shape[-1], device=a.device)
+        a, b, absent, mass = ctx.saved_tensors
+        unsafe = (mass <= ctx.limit) | (gradient.abs() > mass * adjoint_ceiling(a, b, mass.shape[-1]))
+        skip = absent | unsafe
+        dm = (gradient / mass.masked_fill(skip, 1.)).masked_fill_(skip, 0.)
+        batch, row, column = (unsafe & ~absent).nonzero(as_tuple=True)
+        left = torch.zeros_like(a) if ctx.needs_input_grad[0] and batch.numel() else None
+        right = torch.zeros_like(b) if ctx.needs_input_grad[1] and batch.numel() else None
+        values = torch.arange(a.shape[-1], device=a.device) if right is not None else None
         first = 0
         while first < batch.numel():
             end = first + _product_tile_rows(a, batch.numel() - first)
@@ -82,14 +101,16 @@ class _ExactProducts(torch.autograd.Function):
             scores = a[d, q, :] + b[table, :, s]
             weights = torch.exp(scores - finite(scores.amax(-1, keepdim=True)))
             total = weights.sum(-1, keepdim=True)
-            weights *= torch.where(total > 0, gradient[first:end, None] / total.clamp_min(torch.finfo(a.dtype).tiny), 0)
+            empty = total <= 0
+            seed = gradient[d, q, s].unsqueeze(-1).masked_fill(empty, 0.)
+            weights *= seed / total.masked_fill(empty, 1.)
             if left is not None:
                 left.index_put_((d, q), weights, accumulate=True)
             if right is not None:
                 right.index_put_((table[:, None], values[None, :], s[:, None]), weights, accumulate=True)
             del scores, weights, total
             first = end
-        return left, right, None, None, None
+        return left, right, None, None, dm, None
 
 
 def _shifted_mass(values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -119,7 +140,7 @@ def log_product(a: torch.Tensor, b: torch.Tensor | ProductTable) -> torch.Tensor
 
     One shifted matrix product; outputs at or below the range limit (where an underflowed term
     could matter) are recomputed by exact log-sums. CUDA fuses the shifts and the range repair
-    around the matrix product. Backward recomputes repair weights instead of saving them.
+    around the matrix product. Backward also repairs outputs whose shifted adjoints could overflow.
     `a` is `[B, Q, V]`, `b` is `[B, V, S]` or `[1, V, S]`, optionally a fixed ProductTable.
     """
     a_top, a_mass = _shifted_mass(a)
@@ -135,16 +156,7 @@ def log_product(a: torch.Tensor, b: torch.Tensor | ProductTable) -> torch.Tensor
 
         return FinishProduct.apply(a, b, a_top, b_top, mass, limit)
 
-    absent = a_top.isneginf() | b_top.isneginf()
-    unsafe = mass.detach() <= limit
-    out = torch.log(torch.where(unsafe, 1., mass)) + finite(a_top) + finite(b_top)
-    out = out.masked_fill(absent, NEG_INF)
-    repair = unsafe & ~absent
-    if bool(repair.any()):
-        batch, row, column = repair.nonzero(as_tuple=True)
-        exact = _ExactProducts.apply(a, b, batch, row, column)
-        out = out.index_put((batch, row, column), exact)
-    return out
+    return _FinishProduct.apply(a, b, a_top, b_top, mass, limit)
 
 
 def scatter_log_sum(rows: torch.Tensor, index: torch.Tensor, outputs: int) -> torch.Tensor:

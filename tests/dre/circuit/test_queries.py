@@ -4,6 +4,7 @@ import math
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from dre.circuit.draws import DocumentSample, per_document, sample
 from dre.circuit.evidence import ChainEvidence, Point, Points, Values
@@ -85,6 +86,43 @@ def test_slot_queries_preserve_order_and_distinct_document_tables():
                                atol=TOLERANCE, rtol=0)
 
 
+def test_picked_query_workspace_limits_dense_byte_laws_and_shares_tables():
+    first, second = shared_toys()
+    call = batch([first, second], 2)
+    # Not enough memory to replicate even one set of tables in addition to the byte work.
+    call.program_workspace_bytes = max(table[0].nbytes for table in call.tables)
+    condition = [ChainEvidence.hidden(2), ChainEvidence.hidden(1)]
+    queries = [[SlotQuery(slot, [Values((label,)), *condition[d].fields[slot][1:]],
+                          condition[d].fields[slot])
+                for slot, label in slots] for d, slots in enumerate((((1, 2), (0, 1)), ((0, 2),) * 3))]
+    pass_ = condition_pass(call, condition)
+    tables = {table.data_ptr() for table in call.tables}
+    largest_copy = largest_byte_law = 0
+    own_bytes = call.byte_source[0]
+    sources = {x.untyped_storage().data_ptr() for x in (call.byte_source, call.byte_outside, call.canonical_alias)}
+
+    class ObserveQueryStorage(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            nonlocal largest_copy, largest_byte_law
+            result = func(*args, **(kwargs or {}))
+            if func is torch.ops.aten.index_select.default and args[0].data_ptr() in tables:
+                largest_copy = max(largest_copy, result.nbytes)
+            if isinstance(result, torch.Tensor) and result.ndim == 4 and result.shape[-2:] == own_bytes.shape:
+                storage = result.untyped_storage()
+                if storage.data_ptr() not in sources:
+                    largest_byte_law = max(largest_byte_law, storage.nbytes())
+            return result
+
+    with ObserveQueryStorage():
+        together = slot_queries(pass_, queries, queries)
+    assert largest_copy <= call.program_workspace_bytes
+    assert largest_byte_law <= own_bytes.nbytes
+    separate = [slot_queries(pass_, [*([[]] * d), [query]], [*([[]] * d), [query]])
+                for d, row in enumerate(queries) for query in row]
+    torch.testing.assert_close(together.log_evidence, torch.cat([x.log_evidence for x in separate]))
+    torch.testing.assert_close(together.relation, torch.cat([x.relation for x in separate]))
+
+
 def test_proposals_score_every_boundary_alias_and_empty_inactive_mass():
     toy = Toy.random(101, soft=True)
     toy.canonical_alias = torch.tensor([[0, -1], [0, 1], [2, -1]])
@@ -103,10 +141,13 @@ def test_proposals_score_every_boundary_alias_and_empty_inactive_mass():
     assert events[1:] == [Points((Point(0, 0), Point(1, 0)))] * 4
 
 
-def test_role_slot_queries_equal_enumeration_of_pair_unions():
+@pytest.mark.parametrize("workspace", [1, 1 << 30])
+def test_role_slot_queries_equal_enumeration_of_pair_unions(workspace):
     toy = Toy.random(61)
     condition = ChainEvidence.hidden(2)
-    pass_ = condition_pass(toy.call(), [condition])
+    call = toy.call()
+    call.program_workspace_bytes = workspace
+    pass_ = condition_pass(call, [condition])
     a, b, c = Point(0, 0), Point(1, 0), Point(1, 1)
     targets = [SlotRoleQuery(1, 1, ([(a, b), (b, c)], [(c, c)])), SlotRoleQuery(0, 2, ([(a, a), (a, b)], [(b, b), (c, b)]))]
     answers = role_slot_queries(pass_, 0, targets, [])

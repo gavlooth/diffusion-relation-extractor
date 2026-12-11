@@ -19,8 +19,8 @@ import torch
 
 from dre.circuit import programs as program_rows
 from dre.circuit.evidence import FIELDS, RELATION, ChainEvidence, Hidden, Points, Values, conjunction
-from dre.circuit.log_space import NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum
-from dre.circuit.transfer import Transfer, initial_law
+from dre.circuit.log_space import NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum, split_shift
+from dre.circuit.transfer import Gates, Transfer, initial_law
 
 
 @dataclass
@@ -146,10 +146,11 @@ class Inputs:
 class Forward:
     """Every slot's messages, kept for posterior queries and draws (`Forward`)."""
 
-    log_evidence: torch.Tensor  # [D]
-    entry: list[torch.Tensor]  # message entering slot q's root after edge 0, [D, S]
-    out: list[torch.Tensor]  # message after slot q's emission (padding: unchanged), [D, S]
+    log_evidence: torch.Tensor  # [D], FP64 scale and local total
+    entry: list[torch.Tensor]  # relative message entering slot q after edge 0, [D, S]
+    out: list[torch.Tensor]  # relative message after slot q (padding: unchanged), [D, S]
     emission: torch.Tensor  # [D, Q, S]
+    shifts: list[torch.Tensor]  # [D] offsets: initial, emission 0, entry 1, emission 1, ...
 
 
 @dataclass
@@ -224,11 +225,6 @@ class ChainCall:
             reusable = torch.cuda.memory_reserved(self.device) - allocated
             return max(1, min(free + reusable, limit - allocated) // 2)
         return max(1, os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2)
-
-    def edge_gates(self) -> torch.Tensor:
-        """`[D, Q, 5, G, G]`: a single gate bank is shared by all five edges."""
-        documents, slots, edges, groups, _ = self.gates.shape
-        return self.gates.expand(documents, slots, 5, groups, groups) if edges == 1 else self.gates
 
     # ---- evidence masks ----------------------------------------------------------------------
     def field_masks(self, evidence: list[ChainEvidence], field: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -317,7 +313,8 @@ class ChainCall:
 
     # ---- leaves of one evidence list ---------------------------------------------------------
     def inputs(self, evidence: list[ChainEvidence], conditioned: Conditioned, transfer: Transfer,
-               normalisers: torch.Tensor, retain_program_parts: bool = True) -> Inputs:
+               gated: Gates, retain_program_parts: bool = True,
+               programs: list[program_rows.SlotProgram | None] | None = None) -> Inputs:
         """Leaves, EMPTY leaf, slot programs and positive emissions (`ChainCall::inputs_with`)."""
         documents, slots, states = self.documents, self.slots, self.states
         if len(evidence) != documents:
@@ -338,9 +335,10 @@ class ChainCall:
                 total = log_product(event, bank.table)
             leaf = (total - finite(bank.normaliser)).masked_fill(unit.unsqueeze(-1), 0.0)
             leaves.append(self._with_point_leaves(leaf, bank, evidence, f))
-        programs = program_rows.slot_programs(self, evidence)
+        if programs is None:
+            programs = program_rows.slot_programs(self, evidence)
         empty = self.empty_leaves(evidence, conditioned.banks)
-        positive, arms = self.positive_emissions(leaves, conditioned.banks, programs, transfer, normalisers,
+        positive, arms = self.positive_emissions(leaves, conditioned.banks, programs, transfer, gated,
                                                 retain_program_parts)
         return Inputs(leaves, events, empty, programs, positive, arms)
 
@@ -394,7 +392,7 @@ class ChainCall:
         return leaf.masked_fill(blocked.to(self.device).unsqueeze(-1), NEG_INF)
 
     # ---- emissions ---------------------------------------------------------------------------
-    def positive_emissions(self, leaves, banks, programs, transfer: Transfer, normalisers: torch.Tensor,
+    def positive_emissions(self, leaves, banks, programs, transfer: Transfer, gated: Gates,
                            retain_program_parts: bool = True):
         """The positive emission of every root (`batched_plain`, `program_emissions`).
 
@@ -403,8 +401,8 @@ class ChainCall:
         """
         documents, slots, states = self.documents, self.slots, self.states
         cells = documents * slots
-        gates = self.edge_gates().reshape(cells, 5, self.groups, self.groups)
-        norms = normalisers.reshape(cells, 5, states)
+        gates = gated.expanded().reshape(cells, 5, self.groups, self.groups)
+        norms = gated.norm.reshape(cells, 5, states)
         flat = [leaf.reshape(cells, states) for leaf in leaves]
         tails, roles = [], []
         for start in (1, 3):
@@ -430,13 +428,7 @@ class ChainCall:
     def transfer(self, flow: torch.Tensor | None = None) -> Transfer:
         return Transfer(self.log_transition, self.groups, flow)
 
-    def normalisers(self, transfer: Transfer) -> torch.Tensor:
-        """log n_e of every slot and edge `[D, Q, 5, S]`."""
-        documents, slots = self.documents, self.slots
-        gates = self.edge_gates().reshape(documents * slots, 5, self.groups, self.groups)
-        return transfer.normalisers(gates).reshape(documents, slots, 5, self.states)
-
-    def forward(self, inputs: Inputs, transfer: Transfer, normalisers: torch.Tensor,
+    def forward(self, inputs: Inputs, transfer: Transfer, gated: Gates,
                 initial_flow: torch.Tensor | None = None,
                 boundary: tuple[torch.Tensor, torch.Tensor] | None = None) -> Forward:
         """The partition function of every document (`forward_inner`, `chain_kernels.rs:1032`).
@@ -446,31 +438,35 @@ class ChainCall:
         each document is a stretch of a longer chain: its first root receives `start` and its last
         slot meets `end` (`Boundary`, `chain_kernels.rs:367`).
         """
-        documents, slots, states = self.documents, self.slots, self.states
-        if boundary is None:
-            x = initial_law(self.log_initial, self.initial_gates)
-        else:
-            x = boundary[0]
+        if self.slots == 0:
+            return Forward(inputs.empty.new_zeros(self.documents, dtype=torch.float64), [], [], inputs.empty, [])
+        x = initial_law(self.log_initial, self.initial_gates) if boundary is None else boundary[0]
         if initial_flow is not None:
             x = x + initial_flow
-        end = 0.0 if boundary is None else boundary[1]
-        if slots == 0:
-            return Forward(torch.zeros(documents, dtype=self.dtype, device=self.device), [], [], inputs.empty)
+        x, start_shift = split_shift(x)
         emission = log_add(inputs.positive, inputs.empty)
-        padded = self.padded()
-        gates = self.edge_gates()[:, :, 0].unbind(1)
-        norms = normalisers[:, :, 0].unbind(1)
+        gates = gated.log[:, :, 0].unbind(1)
+        norms = gated.norm[:, :, 0].unbind(1)
         emissions = emission.unbind(1)
-        pads = padded.unbind(1)
-        entry, out = [], []
-        for q in range(slots):
+        pads = self.padded().unsqueeze(-1).unbind(1)
+        entry, out, shifts = [], [], [start_shift]
+        for q in range(self.slots):
             before = x
+            pad = pads[q]
             if q > 0:
-                x = transfer.forward_message(0, x, gates[q], norms[q])
+                x, shift = split_shift(transfer.forward_message(0, x, gates[q], norms[q]))
+                shifts.append(shift.masked_fill(pad.squeeze(-1), 0.))
             entry.append(x)
-            x = torch.where(pads[q].unsqueeze(-1), before, x + emissions[q])
+            x, shift = split_shift(x + emissions[q])
+            shifts.append(shift.masked_fill(pad.squeeze(-1), 0.))
+            x = torch.where(pad, before, x)
             out.append(x)
-        return Forward(log_sum(x + end, -1), entry, out, emission)
+        scale = torch.stack(shifts, 1).sum(1, dtype=torch.float64)
+        if boundary is not None:
+            end, shift = split_shift(boundary[1])
+            x = x + end
+            scale = scale + shift
+        return Forward(scale + log_sum(x, -1), entry, out, emission, shifts)
 
     def log_evidence_under(self, evidence: list[ChainEvidence], condition: list[ChainEvidence],
                            fixed_without_gradient: bool = False, flows=None) -> torch.Tensor:
@@ -481,9 +477,9 @@ class ChainCall:
     def log_evidence_conditioned(self, evidence, conditioned: Conditioned, flows=None) -> torch.Tensor:
         initial_flow, transition_flow = flows if flows is not None else (None, None)
         transfer = self.transfer(transition_flow)
-        normalisers = self.normalisers(transfer)
-        inputs = self.inputs(evidence, conditioned, transfer, normalisers, retain_program_parts=False)
-        return self.forward(inputs, transfer, normalisers, initial_flow).log_evidence
+        gated = transfer.gated(self.gates)
+        inputs = self.inputs(evidence, conditioned, transfer, gated, retain_program_parts=False)
+        return self.forward(inputs, transfer, gated, initial_flow).log_evidence
 
     def log_evidence(self, evidence: list[ChainEvidence]) -> torch.Tensor:
         """ℓ(e) = log P(e) per document, attached to every input (`chain_likelihood.rs:863`)."""
@@ -493,7 +489,9 @@ class ChainCall:
         """−log P(target | condition) = ℓ(condition) − ℓ(target ∧ condition) per document (`event_nll`)."""
         conditioned = self.conditioned(condition, fixed_without_gradient=True)
         joint = [conjunction(t, c) for t, c in zip(target, condition)]
-        return self.log_evidence_conditioned(condition, conditioned) - self.log_evidence_conditioned(joint, conditioned)
+        denominator = self.log_evidence_conditioned(condition, conditioned)
+        numerator = self.log_evidence_conditioned(joint, conditioned)
+        return (denominator - numerator).to(self.dtype)
 
     def training_event_nll(self, target, condition, forward=None):
         """Training's two conditional objectives under one law (`training_event_nll`).
@@ -504,16 +502,16 @@ class ChainCall:
         conditioned = self.conditioned(condition, fixed_without_gradient=True)
         denominator = self.log_evidence_conditioned(condition, conditioned)
         joint = [conjunction(t, c) for t, c in zip(target, condition)]
-        primary = denominator - self.log_evidence_conditioned(joint, conditioned)
+        primary = (denominator - self.log_evidence_conditioned(joint, conditioned)).to(self.dtype)
         if forward is None:
             return primary, None
         forward_target, rows = forward
-        extra = torch.zeros_like(denominator)
+        extra = torch.zeros_like(primary)
         if rows:
             joint = [conjunction(t, c) for t, c in zip(forward_target, condition)]
             score = denominator - self.log_evidence_conditioned(joint, conditioned)
             listed = torch.tensor(rows, device=self.device)
-            extra = extra.index_copy(0, listed, score[listed])
+            extra = extra.index_copy(0, listed, score[listed].to(self.dtype))
         return primary, extra
 
     def flow_leaves(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -559,36 +557,27 @@ class ChainCall:
             program_workspace_bytes=self.program_workspace_bytes,
         )
 
-    def picked_slots(self, documents: torch.Tensor, slots: torch.Tensor, single_document: int | None) -> "ChainCall":
-        """One chain document per requested (document, slot), in query order."""
+    def picked_slots(self, document: int, slots: torch.Tensor) -> "ChainCall":
+        """One chain document per requested slot, sharing one source's tables and bytes."""
         rows = len(slots)
+        own = slice(document, document + 1)
 
         def pick(tensor):
-            return tensor[documents, slots].unsqueeze(1)
+            return tensor[document, slots].unsqueeze(1)
 
         def shared(tensor):
-            if tensor.shape[0] == 1:
-                return tensor.expand(rows, *tensor.shape[1:])
-            if single_document is not None:
-                return tensor[single_document:single_document + 1].expand(rows, *tensor.shape[1:])
-            return tensor.index_select(0, documents)
-
-        def table(tensor):
-            if tensor.shape[0] == 1:
-                return tensor
-            return (tensor[single_document:single_document + 1] if single_document is not None
-                    else tensor.index_select(0, documents))
+            return tensor[own].expand(rows, *tensor.shape[1:])
 
         return ChainCall(
             counts=[1] * rows, potentials=[pick(p) for p in self.potentials],
-            tables=[table(t) for t in self.tables],
+            tables=[t if t.shape[0] == 1 else t[own] for t in self.tables],
             gates=pick(self.gates), initial_gates=shared(self.initial_gates), log_initial=self.log_initial,
             log_transition=self.log_transition, groups=self.groups, no_relation=self.no_relation,
-            byte_query=self.byte_query[:, documents, slots].unsqueeze(2),
+            byte_query=self.byte_query[:, document, slots].unsqueeze(2),
             byte_source=shared(self.byte_source), byte_outside=shared(self.byte_outside),
             program_workspace_bytes=self.program_workspace_bytes,
             soft=None if self.soft is None else [pick(s) for s in self.soft],
-            canonical=None if self.canonical is None else self.canonical[:, documents, slots].unsqueeze(2),
+            canonical=None if self.canonical is None else self.canonical[:, document, slots].unsqueeze(2),
             canonical_alias=None if self.canonical_alias is None else shared(self.canonical_alias),
         )
 
@@ -618,8 +607,10 @@ def _point_rows(bank, d, q, t, b):
 
 
 def point_set_leaves(bank: Bank, entries) -> torch.Tensor:
-    """Leaves `[E, S]` of exact point sets: each set's points summed in log space
-    (`sparse_endpoint_leaves`, `chain_partial.rs:60`). An empty set has no mass."""
+    """Sum leaves `[E, S]` over each set's distinct points (`chain_partial.rs:60`).
+
+    An empty set has no mass. Points are canonicalized when constructing the event.
+    """
     device = bank.potential.device
     indices = [(entry, document, slot, point.token, point.byte)
                for entry, (document, slot, points) in enumerate(entries) for point in points]

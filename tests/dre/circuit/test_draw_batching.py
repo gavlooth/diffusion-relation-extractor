@@ -7,11 +7,10 @@ import torch
 
 import draw_oracle
 import query_oracle
-from dre.circuit.call import point_set_leaves
 from dre.circuit.draws import _draw_values, categorical, per_document, sample
-from dre.circuit.evidence import ChainEvidence, Point, Values
+from dre.circuit.evidence import ChainEvidence, Point, Points, Values
 from dre.circuit.oracle import Toy
-from dre.circuit.queries import condition_pass, posterior
+from dre.circuit.queries import SlotQuery, canonical_marginals, condition_pass, posterior, slot_queries
 from test_log_evidence import conditions
 
 
@@ -52,6 +51,58 @@ def batch_call(seed, dtype, soft=True, **shape):
     return toy, replace(call, counts=[2, 1, 0], **changes)
 
 
+@pytest.mark.parametrize("offset", [-2048., -float(2**27)])
+def test_common_boundary_offsets_preserve_laws_and_replacement_odds(device, offset):
+    _, call = batch_call(19, torch.float32)
+    call = on_device(call.document(0), device)
+    hidden = ChainEvidence.hidden(2)
+    targets = [SlotQuery(q, [Values((1,)), *hidden.fields[q][1:]], hidden.fields[q]) for q in (0, 1)]
+    start = call.initial_gates.new_zeros((1, call.states))
+    expected = condition_pass(call, [hidden], boundary=(start, start))
+    shifted = condition_pass(call, [hidden], boundary=(start + offset, start + offset))
+    expected_law, shifted_law = posterior(expected), posterior(shifted)
+    for actual, baseline in zip((shifted_law.log_relation, *shifted_law.log_aliases),
+                                (expected_law.log_relation, *expected_law.log_aliases), strict=True):
+        torch.testing.assert_close(actual, baseline, atol=3e-6, rtol=0)
+    baseline, actual = [slot_queries(p, [targets], [targets]) for p in (expected, shifted)]
+    torch.testing.assert_close(actual.relation, baseline.relation, atol=3e-6, rtol=0)
+    torch.testing.assert_close(actual.log_evidence - actual.log_condition,
+                               baseline.log_evidence - baseline.log_condition, atol=3e-6, rtol=0)
+    torch.testing.assert_close(actual.log_condition - 2 * offset, baseline.log_condition, atol=3e-6, rtol=0)
+
+
+def test_invalid_root_evidence_is_not_an_impossible_event(device):
+    _, call = batch_call(21, torch.float32)
+    call = on_device(call.document(0), device)
+    condition = [ChainEvidence.hidden(2)]
+    initial = call.initial_gates.new_zeros((1, call.states))
+    initial[0, 0] = torch.nan
+    pass_ = condition_pass(call, condition, boundary=(initial, torch.zeros_like(initial)))
+    assert torch.isnan(pass_.forward.log_evidence).all()
+
+    impossible = condition_pass(replace(call, initial_gates=torch.full_like(call.initial_gates, -torch.inf)), condition)
+    assert torch.isneginf(impossible.forward.log_evidence).all()
+    with pytest.raises(ValueError):
+        canonical_marginals(posterior(pass_), None, 0, call.no_relation)
+
+
+def test_gate_row_offsets_preserve_chain_laws_and_draws(device):
+    _, call = batch_call(157, torch.float32, states=2, groups=2)
+    call = on_device(call.document(0), device)
+    low = torch.zeros_like(call.gates)
+    low[..., 0, 1] = -torch.inf
+    high = low + low.new_tensor([2**27, -2**27]).reshape(1, 1, 1, 2, 1)
+    condition = [ChainEvidence.hidden(2)]
+    reference, shifted = [condition_pass(replace(call, gates=gates), condition) for gates in (low, high)]
+    expected, actual = [posterior(p) for p in (reference, shifted)]
+    torch.testing.assert_close(actual.log_evidence, expected.log_evidence, atol=2e-6, rtol=0)
+    for x, y in zip([actual.log_relation, *actual.log_aliases], [expected.log_relation, *expected.log_aliases]):
+        torch.testing.assert_close(x, y, atol=2e-6, rtol=0)
+    for seed in range(3):
+        u = torch.rand(per_document(2), generator=torch.Generator().manual_seed(seed)).tolist()
+        assert sample(shifted, [u]) == sample(reference, [u])
+
+
 @pytest.mark.parametrize('dtype', [torch.float64, torch.float32])
 @pytest.mark.parametrize('name', ['hidden', 'revealed', 'empty', 'supplied', 'negative', 'negative fixed ends',
                                   'supplied and negative', 'slot pairs'])
@@ -88,17 +139,32 @@ def test_random_draws_and_laws_equal_scalar_implementation(dtype, name, device):
                                        draw_oracle._with_point_leaves(call, leaf, bank, evidence, f), rtol=0, atol=0)
 
 
-def test_batched_point_sets_keep_empty_and_duplicate_aliases_and_gradients():
-    toy, call = batch_call(91, torch.float64)
-    bank = call.conditioned([ChainEvidence.hidden(n) for n in call.counts]).banks[1]
-    bank.potential.requires_grad_()
-    entries = [(0, 0, (Point(0, 0), Point(1, 1), Point(1, 1))), (1, 0, ()),
-               (0, 1, (Point(2, 0),)), (1, 0, (Point(1, 0), Point(1, 1)))]
-    actual, expected = point_set_leaves(bank, entries), draw_oracle.point_set_leaves(bank, entries)
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-    a = torch.autograd.grad(actual[[0, 2, 3]].sum(), bank.potential, retain_graph=True)[0]
-    b = torch.autograd.grad(expected[[0, 2, 3]].sum(), bank.potential)[0]
-    torch.testing.assert_close(a, b, rtol=0, atol=0)
+def test_plain_point_union_counts_each_exact_alias_once():
+    toy = Toy.random(91, soft=True)
+    a, b = Point(0, 0), Point(1, 1)
+    toy.canonical_alias[b.token, b.byte] = toy.canonical_alias[a.token, a.byte]
+    call = toy.call()
+    call.byte_query.requires_grad_()
+    hidden = ChainEvidence.hidden(2)
+
+    def event(points):
+        result = hidden.copy()
+        result.fields[0][1:3] = [Points(points), Points((b,))]
+        return result
+    expected, actual = [event(points) for points in ((a, b), (a, a, b))]
+    nll, repeated_nll = [call.event_nll([own], [hidden]) for own in (expected, actual)]
+    torch.testing.assert_close(repeated_nll, nll, atol=1e-12, rtol=0)
+    for own in (expected, actual):
+        torch.testing.assert_close(call.log_evidence([own]), nll.new_tensor([toy.log_mass(expected, expected)]),
+                                   atol=1e-12, rtol=0)
+    grads = [torch.autograd.grad(score.sum(), call.byte_query)[0] for score in (nll, repeated_nll)]
+    torch.testing.assert_close(grads[1], grads[0], atol=1e-12, rtol=0)
+    reference, repeated = [condition_pass(call, [own]) for own in (expected, actual)]
+    baseline, law = [posterior(p).log_aliases[0] for p in (reference, repeated)]
+    torch.testing.assert_close(law, baseline, atol=1e-12, rtol=0)
+    assert torch.isfinite(law[0, 0, a.token, a.byte]) and torch.isfinite(law[0, 0, b.token, b.byte])
+    u = torch.rand(per_document(2), generator=torch.Generator().manual_seed(7)).tolist()
+    assert sample(repeated, [u]) == sample(reference, [u])
 
 
 def test_each_draw_spec_equals_scalar_for_same_uniforms(device):
