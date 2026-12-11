@@ -43,7 +43,7 @@ class Survivor:
 @dataclass(frozen=True)
 class CorruptionDraw:
     key: int
-    level: float
+    level: float | None
     soft: bool
     own: bool
     lifetimes: tuple[float, ...]
@@ -70,12 +70,12 @@ def forward_survivors(alias_counts, lifetimes, level, seed, key):
 def draw_corruption(document, alias_counts, *, seed, step, occurrence, max_slots,
                     soft_probability, own_probability):
     key = source_key(document, step, occurrence, seed)
-    level = indexed_uniform(seed, key, channel=40) + .5 / 16777216
     soft = indexed_uniform(seed, key, channel=41) < soft_probability
     own = indexed_uniform(seed, key, channel=45) < own_probability
+    level = None if own else indexed_uniform(seed, key, channel=40) + .5 / 16777216
     lifetimes = tuple(sorted((indexed_uniform(seed, key, slot=f, channel=42)
                               for f in range(len(alias_counts))), reverse=True))
-    survivors = [] if own else forward_survivors(alias_counts, lifetimes, level, seed, key)
+    survivors = [] if level is None else forward_survivors(alias_counts, lifetimes, level, seed, key)
     return CorruptionDraw(key, level, soft, own, lifetimes, tuple(survivors[:max_slots]), len(survivors) > max_slots)
 
 

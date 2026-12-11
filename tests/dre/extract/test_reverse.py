@@ -196,7 +196,8 @@ def test_fixed_transition_products_preserve_own_rollout_and_terminal_draws(monke
     model.revision.output.weight.zero_()
     model.revision.output.bias.copy_(torch.tensor([-2., -1., -1., 2.]))
     reference = frozen_process(process)
-    draws = [SimpleNamespace(own=True, level=0.)]
+    draws = [SimpleNamespace(own=True, key=seed)]
+    monkeypatch.setattr("dre.train.objective._own_call_candidates", lambda key, cap: [cap - 1])
     documents = [SimpleNamespace(fully_labelled=False)]
 
     def raw_table(self, edge, backward):
@@ -207,11 +208,9 @@ def test_fixed_transition_products_preserve_own_rollout_and_terminal_draws(monke
 
     with monkeypatch.context() as original:
         original.setattr(Transfer, "_table", raw_table)
-        own_rollout(reference, draws, documents, [[]], process.max_calls)
-        reference.done = [False]
+        own_rollout(reference, draws, documents, [[]])
         expected = reference.step()[0]
-    own_rollout(process, draws, documents, [[]], process.max_calls)
-    process.done = [False]
+    own_rollout(process, draws, documents, [[]])
     actual = process.step()[0]
     assert process.calls == reference.calls == [3]
     assert actual.drawn == expected.drawn

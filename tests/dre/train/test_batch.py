@@ -148,6 +148,43 @@ def test_a_document_contributes_the_same_loss_alone_as_packed_with_another(own):
     assert together.metrics["placed_facts"] == [min(2, together.metrics["slots"][0]), 1]
 
 
+@torch.no_grad()
+def test_own_exposure_is_uniform_over_each_realized_trajectory(monkeypatch):
+    from collections import Counter
+
+    from dre.head.count import DocumentCountKey
+    from dre.train import objective
+
+    found = model().eval()
+    short, long = document("abcd"), document("efghij")
+    documents = [short, long] * 256
+    rows = len(documents)
+    encoded, _, _, offsets, boundaries = encode_microbatch(
+        found, documents, Microbatch(tuple((row,) for row in range(rows)), 8, 3, False),
+        torch.randn(3, 4), 0, lambda _: nullcontext())
+    settings = options(1.)
+    cap = settings["max_calls"]
+    process = objective.ReverseProcess(found, encoded, [DocumentCountKey(None, None, 1.)] * rows,
+                                       list(range(rows)), [{0, 1, 2}] * rows, 3, cap, offsets, boundaries)
+    draws = [SimpleNamespace(own=True, key=row) for row in range(rows)]
+    prepare_original = process.prepare_call.__func__
+
+    def prepare(process):
+        pre = prepare_original(process)
+        births = [replace(birth, last=(call + 1 == (2 if len(offsets) == 4 else cap)), newborn_count=0)
+                  for birth, call, offsets in zip(pre.births, process.calls, process.token_offsets, strict=True)]
+        return replace(pre, births=births)
+
+    monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
+    objective.own_rollout(process, draws, documents, [[] for _ in documents])
+    for selected, length, critical in ((process.calls[::2], 2, 10.83), (process.calls[1::2], cap, 16.27)):
+        counts = Counter(selected)
+        assert set(counts) == set(range(length))
+        mean = len(selected) / length
+        # Pearson's chi-square, p=0.001 for 1 and 3 degrees of freedom respectively.
+        assert sum((count - mean) ** 2 / mean for count in counts.values()) < critical
+
+
 def test_compacted_exposure_uses_the_surviving_rows_relation_domain(monkeypatch):
     from dre.head.count import DocumentCountKey
     from dre.train import objective
@@ -160,7 +197,7 @@ def test_compacted_exposure_uses_the_surviving_rows_relation_domain(monkeypatch)
                                        [{0, 1}, {0, 2}], 3, 2, offsets, boundaries)
     objective._resized(process, [1, 1])
     facts = [gold_facts(own, encoded.support, row) for row, own in enumerate(documents)]
-    draws = [SimpleNamespace(own=True, level=0.)] * 2
+    draws = [SimpleNamespace(own=True, key=key) for key in process.seeds]
     prepare, refine = process.prepare_call.__func__, process.refine.__func__
     observed = []
 
@@ -175,10 +212,11 @@ def test_compacted_exposure_uses_the_surviving_rows_relation_domain(monkeypatch)
         observed.append(torch.isfinite(frame.circuit.potentials[0]).tolist())
         return refine(self, frame, prepared)
 
+    monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: [1])
     monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare_uneven)
     monkeypatch.setattr(objective.ReverseProcess, "refine", observe_draw)
     with torch.no_grad():
-        objective.own_rollout(process, draws, documents, facts, process.max_calls)
+        objective.own_rollout(process, draws, documents, facts)
     assert process.calls == [0, 1] and process.counts == [1, 1]
     assert observed == [[[[True, False, True]]]]
 
@@ -197,8 +235,9 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
 
     def prepare(process):
         pre = original_prepare(process)
-        births = [replace(birth, last=False, newborn_count=int(count < 2))
-                  for birth, count in zip(pre.births, process.counts, strict=True)]
+        births = [replace(birth, last=(key == keys["abcd"] and call == 2),
+                          newborn_count=int(count < 2))
+                  for birth, count, key, call in zip(pre.births, process.counts, process.seeds, process.calls, strict=True)]
         return replace(pre, births=births)
 
     def refine(process, *args):
@@ -210,6 +249,7 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
 
     monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
     monkeypatch.setattr(objective.ReverseProcess, "refine", refine)
+    monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: {11: [3, 1], 12: [1], 13: [3]}[key])
 
     @torch.no_grad()
     def run(documents):
@@ -221,16 +261,14 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
         process = objective.ReverseProcess(found, encoded, [DocumentCountKey(None, None, 1.)] * rows,
             [keys[doc.record["id"]] for doc in documents], [{0, 1, 2}] * rows, 3, 4, offsets, boundaries)
         gold = [gold_facts(doc, encoded.support, row) for row, doc in enumerate(documents)]
-        draws = [SimpleNamespace(own=True, level=0. if doc is long else .99, lifetimes=(.9,))
-                 for doc in documents]
-        objective.own_rollout(process, draws, documents, gold, process.max_calls)
+        draws = [SimpleNamespace(own=True, key=keys[doc.record["id"]], lifetimes=(.9,)) for doc in documents]
+        objective.own_rollout(process, draws, documents, gold)
         row = documents.index(target)
         assert process.calls[row] == 1
         if long in documents:
             assert process.calls[documents.index(long)] == 3
         values = process.state.values[row, :process.counts[row]].tolist()
         stream = process.generators[row].get_state()
-        process.done = [False] * rows  # Start the attached call from the parked states.
         prep = process.prepare_call()
         clocks, stops = objective.clock_stop_targets(process, prep, gold, draws, documents)
         assert clocks[row] is not None and stops[row] is not None
@@ -259,36 +297,35 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
     refine_original = objective.ReverseProcess.refine
 
     def draw(document, alias_counts, *, occurrence, **kwargs):
-        # A forward row, a natural stop, a level stop and a row reaching the call cap.
+        # A first-round row, two selected interior states (one with a speculative suffix),
+        # and a selected last state at the call cap.
         original = draw_original(document, alias_counts, occurrence=occurrence,
                                  **(kwargs | {"own_probability": float(occurrence != 3)}))
-        return replace(original, level={0: .99, 1: 0., 2: 0.}.get(occurrence, original.level))
+        return replace(original, key=occurrence)
 
     def prepare(process):
         result = prepare_original(process)
         births = []
         for birth, offsets, calls, count in zip(result.births, process.token_offsets, process.calls, process.counts,
                                                 strict=True):
-            last = (len(offsets) == 8 and calls == 1) or calls + 1 == process.max_calls
+            last = (len(offsets) == 8 and calls == 2) or calls + 1 == process.max_calls
             births.append(replace(birth, last=last, newborn_count=int(not last and count < 2)))
         return replace(result, births=births)
 
-    def dense(process, draws, documents, facts, max_calls):
+    def dense(process, draws, documents, facts):
         """Reference: dense calls keep the padded batch, not the inactive draws."""
         rows = range(process.rows)
         paths = [[] for _ in rows]
-        process.revision_records = []
-        exposed = [draw.own for draw in draws]
+        revision_paths = [[] for _ in rows]
+        selected = [{0: 1, 1: 3, 2: 1, 3: 0}[draw.key] for draw in draws]
         while True:
-            exposed = [exposed[row] and process.calls[row] + 1 < max_calls and process.levels[row] > draws[row].level
-                       for row in rows]
+            exposed = [process.calls[row] < selected[row] for row in rows]
             process.done = [not use for use in exposed]
             if not any(exposed):
-                return paths
+                process.done = [False] * process.rows
+                return paths, revision_paths, list(process.calls)
             before = process.state
             prepared = process.prepare_call()
-            exposed = [use and not birth.last for use, birth in zip(exposed, prepared.births, strict=True)]
-            process.done = [not use for use in exposed]
             for row, values in enumerate(before.values.tolist()):
                 if exposed[row]:
                     own = [[None if value < 0 else value for value in slot] for slot in values[:process.counts[row]]]
@@ -296,10 +333,8 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
                     inputs = prepared.count_inputs[row]
                     target = count_target(missing, documents[row].fully_labelled, inputs.support())
                     process.count_history[row].append(CountRecord.capture(inputs, target))
-            if not any(exposed):
-                return paths
-            content = process.apply_openings(prepared)
-            objective._record_revision(process.revision_examples, documents, facts, process.revision_records,
+            content = process.apply_openings(prepared, retry_rows=exposed)
+            objective._record_revision(process.revision_examples, documents, facts, revision_paths,
                                        process.model.no_relation, rows)
             parked = [(process.generators[row], process.generators[row].get_state())
                       for row in rows if not exposed[row]]
@@ -333,6 +368,8 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
             snapshot.extend((state.values.clone(), state.supplied.clone()))
             snapshot.extend(getattr(state.soft, item.name).clone() for item in fields(state.soft))
             snapshot.extend(generator.get_state() for generator in process.generators)
+            exposed = dict(zip(process.seeds, process.calls, strict=True))
+            generated[:] = [item for item in generated if item[1] <= exposed[item[0]]]
             return paths
 
         monkeypatch.setattr(objective, "own_rollout", capture)
@@ -344,9 +381,13 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
 
     monkeypatch.setattr(objective, "draw_corruption", draw)
     monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
+    monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: {0: [1], 1: [3], 2: [3, 1]}[key])
     actual, states, draws, gradients = run(objective.own_rollout)
     expected, reference_states, reference_draws, reference_gradients = run(dense)
     assert actual.metrics["exposure_calls"] == expected.metrics["exposure_calls"] == [0, 1, 1, 3]
+    assert actual.metrics["rollout_calls"] == [0, 2, 1, 3]
+    assert all(value > 0 for value in actual.terms.content[1:])
+    torch.testing.assert_close(actual.terms.content, expected.terms.content, rtol=1e-8, atol=1e-10)
     assert draws == reference_draws
     for left, right in zip(states, reference_states, strict=True):
         torch.testing.assert_close(left, right, rtol=1e-8, atol=1e-10)

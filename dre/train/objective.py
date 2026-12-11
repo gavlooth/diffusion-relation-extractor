@@ -2,7 +2,7 @@
 
 Every document is one row of the head and one chain of the circuit. A document's occurrence is
 either a forward row (clean fields corrupted at its drawn noise level, D4) or an own-trajectory row
-(the detached reverse process run from all-hidden down to that level, D4 and D6). Both kinds meet in
+(one uniformly sampled call of the detached reverse process from all-hidden, D4 and D6). Both kinds meet in
 one `FieldState` that the attached prepass, the soft feedback and the attached content call read
 exactly as extraction does (D6); clean identities are supervision only and never an input.
 
@@ -15,13 +15,14 @@ from contextlib import nullcontext
 from copy import copy
 from dataclasses import dataclass, fields, replace
 from functools import cached_property
+from random import Random
 
 import torch
 from torch.nn import functional
 
 from dre.circuit.evidence import Point
 from dre.data.packing import shape_bucket
-from dre.extract.reverse import ReverseProcess
+from dre.extract.reverse import ReverseProcess, random_key
 from dre.head.count import CountContext, CountRecord, DocumentCountKey, count_target
 from dre.head.linker import LinkBatch, LinkMention
 from dre.head.keep import slots_that_can_close
@@ -266,17 +267,19 @@ class _OpeningCall:
     document_memory: torch.Tensor
 
 
-def _return_rollout_rows(full, process, owners, stopped):
-    """Scatter finished rows into the attached call's original row and padding axes."""
-    rows = [owners[row] for row in stopped]
+def _save_rollout_rows(full, process, owners, selected):
+    """Save candidate states on the attached call's original row and padding axes."""
+    rows = [owners[row] for row in selected]
     device = process.state.values.device
-    source = None if len(stopped) == process.rows else torch.tensor(stopped, device=device)
+    source = None if len(selected) == process.rows else torch.tensor(selected, device=device)
     target = torch.tensor(rows, device=device)
     counts = full.counts
-    for row, owner in zip(stopped, rows, strict=True):
+    for row, owner in zip(selected, rows, strict=True):
         counts[owner] = process.counts[row]
         for name in ("levels", "calls", "previous_actions", "capacity_reached"):
             getattr(full, name)[owner] = getattr(process, name)[row]
+        full.contexts[owner] = copy(process.contexts[row])
+        full.generators[owner] = process.generators[row].clone_state()
     slots = max(counts)
     if slots != full.state.values.shape[1]:
         full.state = _resize_state(full.state, slots)
@@ -313,67 +316,100 @@ def _return_rollout_rows(full, process, owners, stopped):
     full.document_memory.index_copy_(0, target, take(process.document_memory))
 
 
-def own_rollout(process, draws, documents, facts, max_calls):
-    """Detached reverse calls of the own rows until each reaches its drawn level (lines 1689-1888).
+def _own_call_candidates(key, cap):
+    """Nested uniform choices, from the cap down to the initial state (call index zero)."""
+    rng = Random(random_key(key, "own exposure"))
+    candidates = []
+    while (cap := rng.randrange(cap)):
+        candidates.append(cap)
+    return candidates
 
-    A row whose next call would be its last stops before it and keeps that state, its soft input and
-    its count context; the attached pass then makes that call. Returns each row's labelled keep
-    records, call by call (fully labelled documents only).
+
+def own_rollout(full, draws, documents, facts):
+    """Save the prepass state at a call sampled uniformly through the natural stop or cap.
+
+    Draw an index below the cap. If the trajectory stops before that index, the next
+    uniform choice uses only smaller indices. The largest choice the trajectory actually
+    reaches is therefore uniform over its calls. Walk the candidates in ascending order,
+    saving only the latest; after the largest choice there is no need to run farther.
     """
-    full = process
-    owners = range(full.rows)
-    trajectories = [[] for _ in owners]
-    full.revision_records = []
+    rows = range(full.rows)
+    candidates = [_own_call_candidates(draw.key, full.max_calls) if draw.own else [] for draw in draws]
+    trajectories = [[] for _ in rows]
+    revision_records = [[] for _ in rows]
+    keep_lengths, revision_lengths, rollout_calls = ([0] * full.rows for _ in range(3))
+    owners = [row for row in rows if candidates[row]]
+    if not owners:
+        return trajectories, revision_records, rollout_calls
+
+    def compact(process, active):
+        index = torch.tensor(active, device=process.state.values.device)
+        return _rollout_rows(process, active, index), index
+
+    process, _ = compact(full, owners)
+    # The attached initial state must keep its own context and untouched draw stream.
+    process.contexts = [copy(context) for context in process.contexts]
+    process.generators = [generator.clone_state() for generator in process.generators]
     while True:
-        active, stopped = [], []
+        selected, active = [], []
         for row, owner in enumerate(owners):
-            draw = draws[owner]
-            use = draw.own and process.calls[row] + 1 < max_calls and process.levels[row] > draw.level
-            (active if use else stopped).append(row)
-        if stopped:
-            if process is not full:
-                _return_rollout_rows(full, process, owners, stopped)
-            if not active:
-                break
-            index = torch.tensor(active, device=process.state.values.device)
-            process = _rollout_rows(process, active, index)
+            choices = candidates[owner]
+            if process.calls[row] == choices[-1]:
+                choices.pop()
+                selected.append(row)
+                keep_lengths[owner] = len(trajectories[owner])
+                revision_lengths[owner] = len(revision_records[owner])
+            if choices:
+                active.append(row)
+        if selected:
+            _save_rollout_rows(full, process, owners, selected)
+        if not active:
+            break
+        if len(active) != process.rows:
+            process, _ = compact(process, active)
             owners = [owners[row] for row in active]
+
         prepared = process.prepare_call()
-        continuing, terminal = [], []
-        for row, birth in enumerate(prepared.births):
-            (terminal if birth.last else continuing).append(row)
-        if continuing:
-            held = process.state.values.tolist()
-            for row in continuing:
-                owner = owners[row]
+        continuing = [row for row, birth in enumerate(prepared.births) if not birth.last]
+        if len(continuing) != process.rows:
+            # The search may have continued past this row's selected prefix.
+            for row, birth in enumerate(prepared.births):
+                if birth.last:
+                    owner = owners[row]
+                    del full.count_history[owner][full.calls[owner]:]
+                    del trajectories[owner][keep_lengths[owner]:]
+                    del revision_records[owner][revision_lengths[owner]:]
+        if not continuing:
+            break
+        held = process.state.values.tolist() if any(documents[owners[row]].fully_labelled for row in continuing) else None
+        for row in continuing:
+            owner = owners[row]
+            inputs = prepared.count_inputs[row]
+            target = None
+            if documents[owner].fully_labelled:
                 own = [[None if value < 0 else value for value in slot]
                        for slot in held[row][:process.counts[row]]]
                 missing = len(facts[owner]) - covered_facts(own, facts[owner], process.model.no_relation)
-                target = count_target(missing, documents[owner].fully_labelled, prepared.count_inputs[row].support())
-                process.count_history[row].append(CountRecord.capture(prepared.count_inputs[row], target))
-        if terminal:
-            if process is not full:
-                _return_rollout_rows(full, process, owners, terminal)
-            if not continuing:
-                break
-            index = torch.tensor(continuing, device=process.state.values.device)
-            process = _rollout_rows(process, continuing, index)
+                target = count_target(missing, True, inputs.support())
+            process.count_history[row].append(CountRecord.capture(inputs, target))
+            rollout_calls[owner] += 1
+        if len(continuing) != process.rows:
+            process, index = compact(process, continuing)
             owners = [owners[row] for row in continuing]
             prepared = _OpeningCall(_OpeningFrame(prepared.frame, process, continuing, index), prepared.laws,
                                     [prepared.births[row] for row in continuing],
                                     [prepared.decisions[row] for row in continuing],
                                     prepared.document_memory.index_select(0, index))
         content = process.apply_openings(prepared)
-        _record_revision(process.revision_examples, documents, facts, full.revision_records, process.model.no_relation,
+        _record_revision(process.revision_examples, documents, facts, revision_records, process.model.no_relation,
                          owners)
         results = process.refine(content, prepared)
         _record_keep(results, documents, facts, trajectories, owners)
         del prepared, content, results
-    full.done = [True] * full.rows
-    if process is not full:
-        full.slots = SlotLayout.from_counts(full.counts, full.encoded.layout)
-        full.legal = full._legal()
-    return trajectories
+
+    full.slots = SlotLayout.from_counts(full.counts, full.encoded.layout)
+    full.legal = full._legal()
+    return trajectories, revision_records, rollout_calls
 
 
 def _record_keep(results, documents, facts, trajectories, owners):
@@ -427,10 +463,16 @@ def _record_revision(examples, documents, facts, records, no_relation, owners):
             targets.append(target[1:])
     if indices:
         index = torch.tensor(indices, device=examples.inputs.device)
-        records.append(RevisionRecord(examples.inputs[index], examples.masks[index],
-                                      torch.tensor(targets, dtype=torch.bool, device=index.device),
-                                      torch.tensor(rows, device=index.device), tuple(counts),
-                                      torch.tensor(leave, dtype=torch.bool, device=index.device)))
+        inputs, masks = examples.inputs[index], examples.masks[index]
+        right = torch.tensor(targets, dtype=torch.bool, device=index.device)
+        row_ids = torch.tensor(rows, device=index.device)
+        can_leave = torch.tensor(leave, dtype=torch.bool, device=index.device)
+        start = 0
+        for group, (owner, count) in enumerate(zip(rows, counts, strict=True)):
+            end = start + count
+            records[owner].append(RevisionRecord(inputs[start:end], masks[start:end], right[start:end],
+                                                 row_ids[group:group + 1], (count,), can_leave[group:group + 1]))
+            start = end
 
 
 def covered_facts(held, facts, no_relation):
@@ -559,11 +601,10 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     process = ReverseProcess(model, detached_source(encoded), keys, [draw.key & ((1 << 63) - 1) for draw in draws],
                              allowed, max_slots, max_calls, offsets, boundaries)
     with profile("own_trajectory"), torch.no_grad():
-        trajectories = own_rollout(process, draws, selected, facts, max_calls)
+        trajectories, revision_records, rollout_calls = own_rollout(process, draws, selected, facts)
 
     # One state for both kinds of row: an own row's saved state, a forward row's corrupted clean fields.
     process.encoded = encoded
-    process.done = [False] * len(selected)
     before = [process.counts[row] if draw.own else len(draw.survivors) for row, draw in enumerate(draws)]
     _resized(process, before)
     forward_rows = [row for row, draw in enumerate(draws) if not draw.own]
@@ -609,7 +650,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     decision_losses = clock_stop_loss(pre, levels, clock_labels, stop_labels)
     with profile("soft_feedback"), torch.no_grad():
         process.apply_openings(pre, soft_feedback=[draw.soft for draw in draws], retry_rows=[draw.own for draw in draws])
-        _record_revision(process.revision_examples, selected, facts, process.revision_records, model.no_relation, rows)
+        _record_revision(process.revision_examples, selected, facts, revision_records, model.no_relation, rows)
     openings = [after - start for after, start in zip(process.counts, before, strict=True)]
     # H173: a partly labelled row gets a slot for each labelled fact, as far as the slot limit reaches.
     scoring = [slots if document.fully_labelled else max(slots, min(len(gold), max_slots))
@@ -656,7 +697,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         linker = linker_loss(model, encoded, selected, offsets)
     with profile("keep_replay"):
         keep = replay_keep_loss(model.keep, trajectories)
-        revision, retry_sum, retry_count = revision_loss(model.revision, process.revision_records, len(selected))
+        revision, retry_sum, retry_count = revision_loss(
+            model.revision, [record for path in revision_records for record in path], len(selected))
         keep["revision"] = revision.sum()
         keep["revision_sum"], keep["revision_labelled"] = retry_sum, retry_count
     terms = LossTerms(content, hidden, hidden * hidden.new_tensor(weights), count, linker, role)
@@ -672,7 +714,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         "documents": len(selected), "logical_documents": logical_documents, "order": order,
         "tokens": [document.token_count for document in selected],
         "own": [draw.own for draw in draws], "soft": [draw.soft for draw in draws], "levels": levels,
-        "exposure_calls": list(process.calls), "pre_opening_slots": before, "openings": openings, "slots": scoring,
+        "exposure_calls": list(process.calls), "rollout_calls": rollout_calls,
+        "pre_opening_slots": before, "openings": openings, "slots": scoring,
         "fully_labelled": [document.fully_labelled for document in selected],
         "labelled_facts": [len(gold) for gold in facts],
         "placed_facts": [sum(fact is not None for fact in placed) for placed in placements],
