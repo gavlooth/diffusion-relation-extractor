@@ -27,6 +27,7 @@ from dre.extract.ontology import Ontology
 from dre.extract.reverse import ReverseProcess, random_key
 from dre.extract.run import _limits, source_projector
 from dre.head.count import CountContext, CountRecord, DocumentCountKey, count_target
+from dre.head.coverage import compatibility, maximum_matching
 from dre.head.linker import LinkBatch, LinkMention
 from dre.head.revision import RevisionRecord, revision_loss, revision_targets
 from dre.head.relation import schema_label_indices
@@ -508,7 +509,9 @@ def own_rollout(full, draws, documents, facts, probe=None):
             process, index = _compact(process, continuing)
             owners = [owners[row] for row in continuing]
             prepared = _opening_call(process, prepared, continuing, index)
-        content = process.apply_openings(prepared)
+        process.apply_openings(prepared)
+        with torch.no_grad():
+            content = process.content_frame()
         _record_revision(process.revision_examples, documents, facts, revision_records, process.model.no_relation,
                          owners)
         results = process.refine(content, prepared)
@@ -579,37 +582,9 @@ def _record_revision(examples, documents, facts, records, no_relation, owners):
 
 
 def covered_facts(held, facts, no_relation):
-    """Distinct facts an own row's slots cover before the opening decision (`own_coverage`).
-
-    Every slot not closed EMPTY, a fully hidden one included, may cover any fact its held values
-    agree with; the count is the size of a maximum one-to-one assignment, slots in order.
-    """
-    agreeing = {}
-    wanted = []
-    for values in held:
-        if values[0] == no_relation:
-            continue
-        key = tuple(values)
-        if key not in agreeing:
-            agreeing[key] = [index for index, fact in enumerate(facts) if fact.canonical.agrees(values)]
-        wanted.append(agreeing[key])
-    holders = {}
-
-    def take(slot, seen):
-        for fact in wanted[slot]:
-            if fact in seen:
-                continue
-            seen.add(fact)
-            if fact not in holders or take(holders[fact], seen):
-                holders[fact] = slot
-                return True
-        return False
-
-    for slot in range(len(wanted)):
-        if len(holders) == len(facts):
-            break
-        take(slot, set())
-    return len(holders)
+    """Count distinct labelled facts assignable to the held slots before opening."""
+    edges = compatibility(held, [fact.canonical for fact in facts], no_relation)
+    return maximum_matching(edges, len(facts))[1]
 
 
 def linker_identities(record):
@@ -760,6 +735,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     clock_error = clock_loss(pre.next_levels, levels, clock_labels).sum()
     with profile("soft_feedback"), torch.no_grad():
         process.apply_openings(pre, soft_feedback=[draw.soft for draw in draws], retry_rows=[draw.own for draw in draws])
+        del pre
         _record_revision(process.revision_examples, selected, facts, revision_records, model.no_relation, rows)
     opened = process.counts
     openings = [after - start for after, start in zip(opened, before, strict=True)]
@@ -769,7 +745,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     _resized(process, scoring)
 
     with profile("denoiser_content"):
-        frame = model.denoise(encoded, process.state, process.slots, process.legal)
+        frame = process.content_frame()
     with profile("targets"):
         state = process.state
         conditions = frame.evidence()

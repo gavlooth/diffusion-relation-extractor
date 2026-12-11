@@ -8,10 +8,11 @@ from random import Random
 import pytest
 import torch
 
+from dre.circuit import queries
 from dre.circuit.draws import per_document, sample
 from dre.circuit.evidence import ChainEvidence, Hidden, Point, Points, TupleSet, Values, conjunction
 from dre.circuit.oracle import INACTIVE, Toy
-from dre.circuit.queries import condition_pass, posterior
+from dre.circuit.queries import condition_pass, keyed_posterior, posterior, relation_posterior
 
 from test_gradients import batch
 
@@ -395,3 +396,57 @@ def test_feedback_and_prior_are_selected_by_document_and_role():
         assert_posterior(m, condition, law, doc)
         expected.append(-(mass(m, target, condition) / mass(m, condition, condition)).log())
     torch.testing.assert_close(call.event_nll(targets, conditions), torch.stack(expected), atol=1e-10, rtol=0)
+
+
+def test_count_relation_is_reused_by_keyed_feedback_on_its_own_pass(monkeypatch):
+    first, second = toy(), toy()
+    second.potentials[0][0, 1] = 1.
+    conditions = [ChainEvidence.hidden(1), ChainEvidence.hidden(1)]
+    conditions[1].set_slot_endpoint_pairs(0, 0, (*product(second.aliases(0), second.aliases(1)),
+                                                *product(second.aliases(1), second.aliases(2))))
+    call = keyed_call(first, second)
+    parameters = call.potentials[0].requires_grad_()
+    targets = [at(relation=1), at(relation=1)]
+    loss_before = call.event_nll(targets, conditions)
+    gradient_before, = torch.autograd.grad(loss_before.sum(), parameters)
+    assert gradient_before.abs().any()
+
+    control_generator = torch.Generator().manual_seed(7)
+    reference = keyed_posterior(condition_pass(call, conditions), generator=control_generator)
+    prepared = condition_pass(call, conditions)
+    relation_bank = prepared.conditioned.banks[0]
+    original_rows = queries._token_rows
+    original_entries = queries._add_entries
+    relation_calls = []
+
+    def token_rows(bank, *args):
+        if bank is relation_bank:
+            relation_calls.append('tokens')
+        return original_rows(bank, *args)
+
+    def add_entries(call, laws, bank, *args):
+        if bank is relation_bank:
+            relation_calls.append('program')
+        return original_entries(call, laws, bank, *args)
+
+    monkeypatch.setattr(queries, '_token_rows', token_rows)
+    monkeypatch.setattr(queries, '_add_entries', add_entries)
+    count_relation = relation_posterior(prepared)
+    assert set(relation_calls) == {'tokens', 'program'}
+    count_queries = list(relation_calls)
+    assert not count_relation.requires_grad and count_relation.grad_fn is None
+    generator = torch.Generator().manual_seed(7)
+    feedback = keyed_posterior(prepared, generator=generator)
+    assert feedback.log_relation is count_relation
+    assert prepared._count_relation is None
+    assert relation_calls == count_queries
+    for actual, expected in zip((feedback.log_evidence, feedback.log_relation, *feedback.log_aliases,
+                                 feedback.end_key, feedback.end_estimated),
+                                (reference.log_evidence, reference.log_relation, *reference.log_aliases,
+                                 reference.end_key, reference.end_estimated), strict=True):
+        assert torch.equal(actual, expected)
+    assert torch.equal(generator.get_state(), control_generator.get_state())
+    loss_after = call.event_nll(targets, conditions)
+    gradient_after, = torch.autograd.grad(loss_after.sum(), parameters)
+    assert torch.equal(loss_after, loss_before)
+    assert torch.equal(gradient_after, gradient_before)
