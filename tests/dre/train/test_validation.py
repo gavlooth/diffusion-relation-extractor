@@ -1,6 +1,13 @@
+import json
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
-from dre.train.validation import WAIT_PER_COST, ValidationSchedule, validation_cohorts
+from dre.extract.readout import new_step, step_report
+from dre.train import validation
+from dre.train.validation import WAIT_PER_COST, ValidationSchedule, paired_quality, validation_cohorts
 
 
 def test_first_validation_is_due_for_both_cohorts_unless_stopping():
@@ -43,3 +50,56 @@ def test_full_extends_the_original_quick_cohort_in_frozen_hash_order():
     assert full[-1]["id"] == "Ages of consent in Oceania"
     assert cohorts["quick"]["seed"] == cohorts["full"]["seed"] == "H107-decision-set-v1"
     assert validation_cohorts() == cohorts
+
+
+def test_paired_validation_preserves_judged_coverage_and_gold_denominators():
+    def endpoint(counts, fixed, rematched, unjudged):
+        step = new_step()
+        step.update(counts=counts, reference_targets=12, labelled_facts=fixed, rematched_assigned=rematched,
+                    right_slots=counts[0], wrong_slots=counts[1], unjudged_slots=unjudged,
+                    gold_likelihood_unavailable_documents=1)
+        row = step_report(step)
+        return dict(row, f1_ci95=None, fixed_target_gold_log_p_ci95=None, rematched_gold_log_p_ci95=None)
+
+    pair = dict(first=endpoint([2, 1, 10], 4, 3, 5), terminal=endpoint([4, 2, 8], 4, 2, 6),
+                documents_left_out=0, differences=dict.fromkeys(("f1", "fixed_target_gold_log_p", "rematched_gold_log_p")))
+    summary = paired_quality(pair, "first")
+    first, terminal = summary["first"], summary["terminal"]
+    assert (first["judged_emitted_facts"], first["unjudged_emitted_facts"]) == (3, 5)
+    assert (terminal["judged_emitted_facts"], terminal["unjudged_emitted_facts"]) == (6, 6)
+    assert (first["reference_targets"], first["labelled_facts"], first["rematched_assigned"]) == (12, 4, 3)
+    assert (terminal["reference_targets"], terminal["labelled_facts"], terminal["rematched_assigned"]) == (12, 4, 2)
+    assert terminal["gold_likelihood_unavailable_documents"] == 1
+
+
+@pytest.mark.parametrize("matched", [True, False])
+def test_validation_rows_attest_actual_trusted_scoring_coverage(tmp_path, monkeypatch, matched):
+    coverage = dict(recall=dict(documents=["one", "two"], true_positives=0, missed=3),
+                    exhaustive_precision=dict(documents=["one"], true_positives=0, false_positives=0))
+    identity = dict(roster_sha256="roster", trusted_inventory_sha256="inventory", cohorts={
+        "quick": dict(cohort_sha256="cohort", documents=2, trusted_records=[["one-hash", 3]])
+    })
+    seen = "one-hash" if matched else "two-hash"
+    diffusion = dict(trusted_intersection={"redocred": {"record_hashes_and_counts": [[seen, 3]]}},
+                     paired_first_last=None, paired_settled_terminal=None)
+    report = dict(cohort=dict(sha256="cohort"), trusted_inventory_sha256="inventory", evaluator_sha256="evaluator",
+                  modes={"proposed_entities": dict(overall=dict(diffusion=diffusion), documents_evaluated=2,
+                                                   recall_and_exhaustive_precision=coverage)}, memory={})
+
+    @contextmanager
+    def completed(command, **kwargs):
+        Path(command[command.index("--output") + 1]).write_text(json.dumps(report))
+        yield SimpleNamespace(returncode=0, communicate=lambda **kwargs: (None, None))
+
+    monkeypatch.setattr(validation.subprocess, "Popen", completed)
+    args = SimpleNamespace(output=tmp_path, tokenizer="unused", device="cpu", memory_fraction=0)
+    row = validation.validate(args, dict(max_slots=1, max_calls=1), tmp_path / "latest.pt", 17, "quick", {},
+                              identity, lambda: False)
+    assert (row["step"], row["cohort"], row["cohort_sha256"], row["roster_sha256"]) == (17, "quick", "cohort", "roster")
+    if matched:
+        assert row["trusted_scoring_documents"] == 1
+        assert row["scoring_coverage"] == coverage and "error" not in row
+    else:
+        assert row["trusted_scoring_documents"] is None
+        assert "different cohort or trusted coverage" in row["error"]
+        assert row["scoring_coverage"] is None and "paired_first_last" not in row

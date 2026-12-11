@@ -5,10 +5,11 @@ that trusted Python checkpoint, not from the Rust files. OUTPUT/STOP or SIGTERM 
 checkpoint after the current update. Remove STOP before restarting. Training metrics use the
 step passed to the objective and schedule; validation labels the checkpoint by its next step.
 
-`--migrate-from CHECKPOINT` starts a new output directory from a Python checkpoint of an older
-architecture: the Rust warm start provides every parameter, `--overlay` files seed the new parts,
-then each parameter with the same name and shape in the checkpoint's model is copied over them
-(initialized parameters stay as seeded). The step and loader come from the checkpoint; moments are fresh.
+`--migrate-from PLAN.json` starts a new output directory from a Python checkpoint of an older
+architecture. The plan names the `checkpoint` (relative to the plan file or absolute), maps
+`retained` parameter names from old to new, and lists `retired` old and `fresh` new names.
+Fresh parameters keep their Rust warm-start or overlay values. The absolute step, loader and
+seed carry over; both optimisers and PyTorch random streams reset with the plan's `reset_reason`.
 """
 
 import argparse
@@ -25,11 +26,12 @@ import torch
 from dre.data.documents import DocumentPreparer, TrustedFacts, native_label_indices
 from dre.data.loader import Loader
 from dre.data.packing import PackingLimits
-from dre.data.tokenizer import Tokenizer
+from dre.data.tokenizer import Tokenizer, check_tokenizer
 from dre.model import RelationExtractor
 from dre.train.negatives import CheckedNegatives
 from dre.train.update import Trainer
-from dre.train.validation import ValidationSchedule, validate, validation_cohorts
+from dre.train.validation import (ValidationSchedule, check_validation_resume, validate, validation_cohorts,
+                                  validation_identity)
 
 
 def append_row(path, row):
@@ -37,11 +39,15 @@ def append_row(path, row):
         stream.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
 
 
-def save_checkpoint(path, trainer, loader):
+def save_checkpoint(path, trainer, loader, identity, migration):
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", delete=False) as stream:
         temporary = Path(stream.name)
         try:
-            torch.save(trainer.snapshot(loader.snapshot()), stream)
+            snapshot = trainer.snapshot(loader.snapshot())
+            snapshot["validation_identity"] = identity
+            if migration is not None:
+                snapshot["migration"] = migration
+            torch.save(snapshot, stream)
             stream.flush()
             os.fsync(stream.fileno())
             temporary.replace(path)
@@ -71,26 +77,35 @@ def remove_old_validation_options(options):
         options.pop(key, None)
 
 
-def migrate(model, old, overlays, initialized, resume_state):
-    """Seed the new parts from overlays, copy every other parameter the checkpoint has at the same shape; return the continuation state."""
+def migrate(model, old, overlays, initialized, resume_state, plan):
+    """Copy only explicitly retained tensors; no parameter is classified by its shape."""
     from dre.extract.run import load_overlays
-    loaded = load_overlays(model, overlays, initialized)
-    seeded = {name for item in loaded for name in item["parameters"]}
+
     old_parameters = old["model"]
-    copied, reshaped = 0, []
+    parameters = dict(model.named_parameters())
+    kept = plan["retained"]
+    retired, fresh = set(plan["retired"]), set(plan["fresh"])
+    targets = set(kept.values())
+    if (retired & kept.keys() or fresh & targets or kept.keys() | retired != old_parameters.keys()
+            or targets | fresh != parameters.keys() or len(targets) != len(kept)
+            or len(retired) != len(plan["retired"]) or len(fresh) != len(plan["fresh"])):
+        raise ValueError("migration inventory must classify every old and new parameter exactly once")
+    reason = plan["reset_reason"].strip()
+    if not reason:
+        raise ValueError("migration must record why both optimisers and the random streams reset")
+    for source, target in kept.items():
+        if old_parameters[source].shape != parameters[target].shape:
+            raise ValueError(f"migration inventory maps tensors of different shapes: {source} -> {target}")
+    loaded = load_overlays(model, overlays, fresh.intersection(initialized))
     with torch.no_grad():
-        for name, parameter in model.named_parameters():
-            if name in seeded or name not in old_parameters:
-                continue
-            if old_parameters[name].shape != parameter.shape:
-                reshaped.append(name)
-                continue
-            parameter.copy_(old_parameters[name])
-            copied += 1
-    print(json.dumps(dict(kind="migration", copied=copied, seeded=len(seeded), reshaped=reshaped,
-                          overlays=[{key: item[key] for key in ("path", "sha256")} for item in loaded],
-                          next_step=old["next_step"]), separators=(",", ":")), flush=True)
-    return {**resume_state, "next_step": old["next_step"], "rng_seed": old["seed"], "loader": old["loader"]}
+        for source, target in kept.items():
+            parameters[target].copy_(old_parameters[source])
+    migration = dict(retained=kept, retired=sorted(retired), fresh=sorted(fresh), overlays=loaded,
+                     reset=["adamw", "circuit", "torch_rng", "cuda_rng"], reset_reason=reason,
+                     source_step=old["next_step"])
+    print(json.dumps(dict(kind="migration", **migration), separators=(",", ":")), flush=True)
+    return dict(resume_state, next_step=old["next_step"], rng_seed=old["seed"], loader=old["loader"],
+                migration=migration)
 
 
 def train(args, stopped):
@@ -98,41 +113,62 @@ def train(args, stopped):
     options = json.loads(args.options.read_text())
     remove_old_validation_options(options)
     config = json.loads(args.config.read_text())
-    device = torch.device(args.device)
-    if device.type == "cuda":
-        torch.cuda.set_per_process_memory_fraction(args.memory_fraction, device.index)
+    tokenizer = Tokenizer(args.tokenizer)
+    check_tokenizer(tokenizer, config)
     resuming = latest.is_file()
     state = torch.load(latest, weights_only=False, mmap=True, map_location="cpu") if resuming else json.loads(
         args.resume_state.read_text())
+    old = plan = None
     if resuming:
-        remove_old_validation_options(state["options"])
-    seed = state["seed" if resuming else "rng_seed"]
-    torch.manual_seed(seed)
-    tokenizer = Tokenizer(args.tokenizer)
-    model = RelationExtractor(config).to(device)
-    if not resuming:
-        report = model.load_rust(args.weights)
         if args.migrate_from is not None:
-            old = torch.load(args.migrate_from, weights_only=False, mmap=True, map_location="cpu")
-            state = migrate(model, old, args.overlay, report.initialized, state)
-            seed = state["rng_seed"]
+            raise ValueError("migration requires a new output directory without latest.pt")
+        remove_old_validation_options(state["options"])
+        check_tokenizer(tokenizer, state["config"])
+        seed = state["seed"]
+    elif args.migrate_from is not None:
+        plan = json.loads(args.migrate_from.read_text())
+        old = torch.load(args.migrate_from.parent / plan["checkpoint"], weights_only=False, mmap=True, map_location="cpu")
+        check_tokenizer(tokenizer, old["config"])
+        seed = old["seed"]
+    else:
+        seed = state["rng_seed"]
     labels = native_label_indices(config)
     trusted = TrustedFacts(options["trusted_inventory"], labels) if options.get("trusted_inventory") else None
     if trusted is not None and trusted.sha256 != options["trusted_inventory_sha256"]:
         raise ValueError("the trusted inventory differs from the one the options record")
+    cohorts = validation_cohorts()
+    identity = validation_identity(cohorts, config, trusted)
+    validation_log = args.output / "validation.jsonl"
+    if resuming:
+        check_validation_resume(state, identity)
+        if "validation_identity" not in state and validation_log.is_file():
+            print(json.dumps(dict(kind="validation_series_started",
+                                  reason="the previous checkpoint did not record validation coverage")), flush=True)
+    device = torch.device(args.device)
+    if device.type == "cuda":
+        torch.cuda.set_per_process_memory_fraction(args.memory_fraction, device.index)
+    torch.manual_seed(seed)
+    model = RelationExtractor(config).to(device)
+    if not resuming:
+        report = model.load_rust(args.weights)
+        if old is not None:
+            state = migrate(model, old, args.overlay, report.initialized, state, plan)
+            del old
+    migration = state.get("migration")
     preparer = DocumentPreparer(tokenizer, labels, config["train"]["max_document_tokens"], trusted)
     checked = options.get("checked_training_negatives")
     negatives = None if checked is None else CheckedNegatives(checked["path"], checked["sha256"], config)
     trainer = Trainer(model, tokenizer, options, PackingLimits(**state["packing"]), state["total_steps"],
                       state["next_step"], seed, negatives, profile=options["profile_phase_sync"])
     loader_state = trainer.restore(state) if resuming else state["loader"]
+    if loader_state["labels"] != config["ontology"]["labels"]:
+        raise ValueError("loader label order differs from the model config")
     del state
 
     def stopping():
         return stopped() or (args.stop_at_step is not None and trainer.step >= args.stop_at_step)
 
     schedule = ValidationSchedule()
-    cohorts = None
     with closing(Loader(loader_state, preparer)) as loader:
         del loader_state
         saved_step = trainer.step if resuming else None
@@ -152,28 +188,26 @@ def train(args, stopped):
             due = schedule.due(stopped=stopping())
             if (due or (interval and trainer.step % interval == 0)
                     or time.monotonic() - saved_at >= options["checkpoint_minutes"] * 60):
-                save_checkpoint(latest, trainer, loader)
+                save_checkpoint(latest, trainer, loader, identity, migration)
                 saved_step, saved_at = trainer.step, time.monotonic()
             for name in due:
                 if stopping():
                     break
-                if cohorts is None:
-                    cohorts = validation_cohorts()
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
-                row = validate(args, options, latest, trainer.step, name, cohorts[name], stopping)
+                row = validate(args, options, latest, trainer.step, name, cohorts[name], identity, stopping)
                 if row is not None:
                     schedule.record(name, row["seconds"])
-                    append_row(args.output / "validation.jsonl", row)
+                    append_row(validation_log, row)
         if saved_step != trainer.step:
-            save_checkpoint(latest, trainer, loader)
+            save_checkpoint(latest, trainer, loader, identity, migration)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("config", "weights", "resume-state", "options", "tokenizer", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--migrate-from", type=Path, help="Python checkpoint of an older architecture to continue from")
+    parser.add_argument("--migrate-from", type=Path, help="migration plan JSON with an explicit parameter inventory")
     parser.add_argument("--overlay", nargs="+", type=Path, default=[], help="fitted tensors for the new parts (with --migrate-from)")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--memory-fraction", type=float, default=0.4, help="share of the GPU this process may hold")

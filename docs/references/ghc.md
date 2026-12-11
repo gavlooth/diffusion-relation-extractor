@@ -68,7 +68,9 @@ The implementation also preserves floating-point reduction order. It does **not*
 
 This is the grouped update for all parameter values, not a special initialization branch. At tied initialization every added term is exactly zero; the common projections, sigmoid gates and residual addition have the original reduction order. Tests require `torch.equal` in float64, including every block and both banks on recorded 12400 documents. Inserted blocks still start at identity as described in [encoder_depth.md](encoder_depth.md).
 
-Native checkpoint import can copy all previous parameters by unchanged name and shape. Rust import also retains its exact original tensor map. `StreamMixer.new_parameter_names()` reports only its new grouped predictors; `Encoder.new_parameter_names()` includes them alongside inserted blocks and replacement operators. The extraction initialized-set and optimizer-group tests include those names without treating retained tensors as new.
+For a Python checkpoint, `--migrate-from PLAN.json` lists the retained parameter names (old to new), retired names, and fresh names. A GHC-only change retains the previous tensors under their unchanged names; a depth change can map existing blocks to their new indices. The plan records why the optimizer and random generator states start fresh. Rust import retains its exact original tensor map.
+
+`StreamMixer.new_parameter_names()` reports only its new grouped predictors; `Encoder.new_parameter_names()` includes them alongside inserted blocks and replacement operators. The extraction initialized-set and optimizer-group tests include those names without treating retained tensors as new.
 
 ## Departures from the paper
 

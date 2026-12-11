@@ -1,8 +1,11 @@
 """The loader's draw on a small prepared corpus written here, with the fixture tokenizer."""
 
 import json
+import os
 import random
+import shutil
 from pathlib import Path
+from contextlib import closing
 
 import pytest
 
@@ -76,6 +79,33 @@ def test_a_loader_restored_from_its_snapshot_draws_the_same_batches(corpus, prep
     restored = Loader(json.loads(json.dumps(snapshot)), preparer)
     assert [_ids(restored.next_batch()) for _ in range(12)] == continued
     assert restored.snapshot() == loader.snapshot()
+
+
+@pytest.mark.parametrize("change", ["same_size", "added", "removed"])
+def test_restore_rejects_a_changed_training_inventory(corpus, preparer, tmp_path, change):
+    root = tmp_path / "prepared"
+    shutil.copytree(corpus, root)
+    with closing(Loader(_state(root), preparer)) as loader:
+        loader.next_batch()
+        snapshot = loader.snapshot()
+    assert snapshot["pending"]
+    shard = Path(snapshot["shards"][snapshot["pending"][0]["shard_index"]]["path"])
+    if change == "same_size":
+        stamp = shard.stat()
+        data = shard.read_bytes()
+        changed = data.replace(b'"converter_version": "v"', b'"converter_version": "w"', 1)
+        assert changed != data and len(changed) == len(data)
+        shard.write_bytes(changed)
+        os.utime(shard, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    elif change == "added":
+        added = root / "redfm/es/train.jsonl"
+        added.parent.mkdir()
+        shutil.copyfile(shard, added)
+    else:
+        shard.unlink()
+    with pytest.raises(ValueError, match="training shard inventory differs"):
+        with closing(Loader(snapshot, preparer)):
+            pytest.fail("loaded a saved byte cursor against different training data")
 
 
 def test_unusable_records_are_counted_by_reason_and_never_drawn(corpus, preparer):
