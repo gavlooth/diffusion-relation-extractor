@@ -262,7 +262,8 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
             [keys[doc.record["id"]] for doc in documents], [{0, 1, 2}] * rows, 3, 4, offsets, boundaries)
         gold = [gold_facts(doc, encoded.support, row) for row, doc in enumerate(documents)]
         draws = [SimpleNamespace(own=True, key=keys[doc.record["id"]], lifetimes=(.9,)) for doc in documents]
-        objective.own_rollout(process, draws, documents, gold)
+        probe = objective.StopProbe(documents.index(target), 1)
+        objective.own_rollout(process, draws, documents, gold, probe)
         row = documents.index(target)
         assert process.calls[row] == 1
         if long in documents:
@@ -270,9 +271,10 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
         values = process.state.values[row, :process.counts[row]].tolist()
         stream = process.generators[row].get_state()
         prep = process.prepare_call()
-        clocks, stops = objective.clock_stop_targets(process, prep, gold, draws, documents)
-        assert clocks[row] is not None and stops[row] is not None
-        return stream, (values, clocks[row], stops[row], list(history))
+        clocks = objective._clock_targets(process, prep, gold, draws, documents)
+        assert clocks[row] is not None
+        assert probe.reused_calls == 1 and probe.exit == "natural_stop"
+        return stream, (values, clocks[row], probe.finish.drawn, probe.continued.drawn, list(history))
 
     alone, reference = run([target])
     for docs in ([target, short], [long, target]):
@@ -312,7 +314,7 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
             births.append(replace(birth, last=last, newborn_count=int(not last and count < 2)))
         return replace(result, births=births)
 
-    def dense(process, draws, documents, facts):
+    def dense(process, draws, documents, facts, probe):
         """Reference: dense calls keep the padded batch, not the inactive draws."""
         rows = range(process.rows)
         paths = [[] for _ in rows]
@@ -375,12 +377,12 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
         monkeypatch.setattr(objective, "own_rollout", capture)
         result = batch_objective(found, documents, physical, relations, options(1.), step=3, seed=19, pad_id=0)
         parameters = (relations, found.denoiser.head_norm.weight, found.count.count_readout_output.weight,
-                      found.keep.decision_output.weight, found.revision.output.weight,
-                      found.trajectory_stop.readout.output.weight)
+                      found.keep.decision_output.weight, found.revision.output.weight)
         return result, snapshot, generated, torch.autograd.grad(result.loss, parameters)
 
     monkeypatch.setattr(objective, "draw_corruption", draw)
     monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
+    monkeypatch.setattr(objective, "_select_stop_probe", lambda *args: None)
     monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: {0: [1], 1: [3], 2: [3, 1]}[key])
     actual, states, draws, gradients = run(objective.own_rollout)
     expected, reference_states, reference_draws, reference_gradients = run(dense)
@@ -533,9 +535,19 @@ def test_unlabelled_content_does_not_move_parameters_or_adam_moments(monkeypatch
         assert not torch.equal(found.same_entity_linker.mlp.first.weight, before["same_entity_linker.mlp.first.weight"])
 
 
-def test_no_count_clock_or_stop_labels_leave_their_adam_state_unchanged():
+def test_no_count_clock_or_stop_labels_leave_their_adam_state_unchanged(monkeypatch):
+    from dre.train import objective
+
     found = model()
-    training = trainer(found, own=0.)
+    found.config["guidance"].update(max_component_slots=4, max_assignments=16, constraint_specs=[])
+    ontology = found.config["ontology"]
+    ontology.update(labels=["NO_RELATION", *ontology["labels"][1:]], no_relation="NO_RELATION")
+    schema, = found.config["output_schemas"]
+    schema.update(labels=ontology["labels"], label_mapping={label: label for label in ontology["labels"]})
+    training = trainer(found, own=1.)
+    monkeypatch.setattr(objective, "_select_stop_probe",
+                        lambda docs, order, draws, options, step, seed:
+                        objective.StopProbe(0, 0) if options["max_calls"] >= 2 else None)
     documents = [document("abcdef", facts=((0, 1, 1), (1, 2, 2)))]
     training.update(documents)
     parameters = [found.level_clock.readout.output.weight, found.trajectory_stop.readout.output.weight,

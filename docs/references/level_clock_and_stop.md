@@ -21,38 +21,142 @@ level. Only floating-point projection makes the result representably positive
 and strictly smaller than the current level. Levels use FP64, including the
 count posterior. Projection reserves a positive representable successor for
 every remaining machine call, even when the sigmoid saturates.
-The stop logit chooses whether the upcoming call is the existing last call.
-The operational call ceiling remains independent and retains its separate exit.
+The stop head predicts by how much another ordinary call is expected to change
+the finished answer's F1. It finishes when the prediction is zero or negative:
+at equal expected quality the shorter route wins (D10). The operational call
+ceiling remains independent and retains its separate exit and opening rule.
 
-## Fixed labels
+## Forward-equivalent clock
 
-Partial inventories supply neither label. The clock uses the recorded ordinary
-successor's unresolved unsupplied gold fields under training's deterministic
+Partial inventories supply neither label. The clock uses an ordinary successor's
+unresolved unsupplied gold fields under training's deterministic
 one-to-one placement. Missing facts contribute all five fields. Correct endpoint
 fields must share a legal paired mention alias; two incompatible aliases cannot
 jointly resolve a role. Supplied fields are excluded, not predicted fields.
 
-For the forward draw's keyed fact lifetime $\tau_i$, an eligible field is
-unresolved with probability $\min(1,t/\tau_i)$, including fact deletion. The
-weighted mean over eligible gold fields is piecewise linear. The label inverts
-that exact curve, then projects into $(0,t)$. It is not the unresolved share
-itself. Mean squared error trains the next/current ratio, preserving D4/D5.
+For a surviving fact at level \(t\), let \(u=t/\tau\), where \(\tau\) is the
+fact's keyed lifetime. The relation is hidden with probability \(u\). Sorting
+the two role reveals hides the start with probability \(u^2\) and the end
+with probability \(2u-u^2\). Both sides together still contribute \(2u\);
+one eligible side uses its own curve. A deleted fact contributes every eligible
+field. This measures a paired reveal, not two independent aliases (D11).
 
-A stop label forks one frozen state and cloned random generators. Branch A
-finishes now. Branch B makes one ordinary call and then finishes. The branches
-share their first call's keys; only B advances to the extra call. Circuit
-completion is unchanged. Stop is right exactly when B contains no distinct
-labelled fact absent from A. Alias matching deduplicates identities. Lost right
-facts and false additions/removals are recorded separately. Binary cross-entropy
-trains the logit. Rows without two calls of machine room are unknown. The forks
-run sequentially and share immutable encoded source tensors.
+The label inverts the resulting piecewise quadratic unresolved share, projects
+the level into \((0,t)\), and trains the next/current ratio by mean squared
+error. It does not use F1 to assign a diffusion level (D4/D5).
 
-The attached training read consumes the count memory's full recurrent replay.
-Targets and continuations have no gradient. Extraction and own-state rollouts
-use the same `ReverseProcess` read and completion path (D6). The circuit still
-supplies facts, EMPTY and scores (D8); supplied values and source bytes stay fixed.
+## Terminal advantage
 
-## CPU measurements on three documents
+Only a trusted complete inventory, including an explicitly empty one, can
+supply a stop label. First pick an own-trajectory call without inspecting its
+future. Each selected document draws one index from the nested retention
+candidates plus the initial call, excluding the last machine call. If the
+policy wants to stop sooner, probe that decision before drawing its answer.
+The retention sampler still attaches its own uniformly chosen realized call
+for the denoiser; that later choice has probability \(1/L\) on a trajectory
+of length \(L\) and does not decide which stop returns are used.
+
+Compare two outcomes from the same pre-opening state and random stream:
+
+- **Finish now.** Run the natural terminal call, which opens no slot, revises
+  held values and makes the circuit's final draw.
+- **Continue.** Take one ordinary call even if the policy wants to stop.
+  Then follow the current policy to its own terminal call. A call-cap
+  completion can still open the count head's ordinary number of slots.
+
+Reuse ordinary calls and the parked generator from the already executed own
+trajectory. If retention stops searching before the policy's terminal call,
+run only the missing suffix. Score only the two completions; independently
+complete each sibling trajectory once and hold its draw and scores the same
+for both answers.
+
+The production proposed-entity linker, pooled legal projection and evaluator use
+the drawn facts and their circuit scores, not the held state. The stop target is the
+continued answer's document F1 minus the finish-now answer's document F1.
+Mean squared error learns its conditional expectation, not the fraction of
+trials that win or the best observed future. There is no per-call price and
+no reward for births, retries or commits by themselves.
+
+The stop readout replays the probe's detached count inputs to train shared
+document memory. The clock still trains through the attached count prepass.
+Neither reward nor suffix has a gradient. The denoising likelihood, count
+NLL, circuit law and accepted role-pair decisions are unchanged (D4, D6, D8,
+D11). Negating the old readout's raw output preserves an existing checkpoint's
+action preference at startup except that exact ties now finish.
+
+Each sample records the finish and continue counts (so document and summed
+counts F1 can be reported separately), the terminal exit, elapsed suffix
+and pooled-readout time, ordinary calls reused, births and accepted retries.
+For suffixes with no births it also counts revisits to held states; accepted
+retries on a repeated state alone do not improve the target.
+
+## Probe cost and sampling
+
+On dgx CPU from a scratch copy of live step 12735, a trusted 100-token document
+had 151 canonical source boundaries, seven gold facts, and a 256-slot limit.
+With two threads and cached relation definitions, the forced finish-now took
+0.43 s. The continuation took 121.99 s through call nine (including its 19.37 s
+terminal completion), growing to 251 slots. Three sibling outcomes took
+another 181.83 s, and the two
+legal projections took 13.05 s: 317.30 s total excluding source encoding,
+with 4.01 GiB process peak RSS. The same own suffix took 62.21 s in a separate
+run; these wall numbers include machine contention. The probe's paired
+counts were \((0,0,7)\) and \((2,31,5)\); its advantage was \(+0.10\).
+This is a cost sample, not a held-out quality comparison or a worst-case bound.
+
+The implemented path, re-encoding definitions from the same live weights,
+took 0.10 s to finish now and 43.82 s for both own arms through call eight.
+Including the three siblings and legal projection, the probe took 214.57 s
+wall and 361.39 CPU seconds, with 8.47 GiB peak process RSS including encoding.
+Counts were \((0,0,7)\) versus \((2,32,5)\); its advantage was \(+0.0976\).
+The rate below uses the slower measured wall time.
+
+The cost comes from the two denoiser passes per call, over the document's
+tokens and growing slot chain. Every ordinary reverse call computes the
+standard circuit fact scores; only terminal answers enter the stop label.
+The linker and solver then see the union of valid spans and draws from all
+trajectories (`dre/extract/run.py`, `source_projector`, `readout_projector`).
+The new clock label pays for one ordinary call, not the former pair of
+terminal calls. No extra source encoding is needed.
+
+In the 20 live updates at 12720–12739, the former joint label phase averaged
+6.37 s/update, with 5.05 trusted and 2.60 trusted own documents per update.
+As a conservative wall-time allowance, spend at most that *mean* old-phase
+time on projected CPU probe work: an eligible own occurrence has probability
+\(r=6.37/(2.60\cdot317.30)\), about 0.77%. With \(n\) trusted occurrences,
+the logical update enters a lottery with probability \(\min(1,nr)\), chooses
+one uniformly, and probes it only if it is an own occurrence. Packing and
+OOM subdivision do not change the choice. This projects about 0.020 probes
+and 6.37 CPU-wall seconds per typical update before taking credit for reuse
+(4.31 wall seconds with the faster live-weight measurement).
+It is not a GPU training timing or a limit on the cost of a single update.
+An individual probe can still execute up to \(1+T C\) calls before reuse,
+where \(T\) is the extraction trajectory count and \(C\) the call cap.
+
+## History — one-call labels
+
+The original stop target forked one frozen state and cloned random generators.
+Branch A finished immediately; branch B made one ordinary call and then
+finished. They shared first-call keys. It labelled stop when B had no distinct
+new gold identity and trained a binary logit. Alias matching deduplicated
+identities; lost right facts and false changes were recorded, not optimized.
+It needed room for two calls and shared the immutable encoded source tensors.
+The pending alternative `c2e1dcfcf3` instead compared one-step raw tuple F1 but
+still could not credit delayed gains or filter invalid answers as extraction does.
+The clock formerly used a piecewise linear mean of \(\min(1,t/\tau_i)\) even
+when a supplied role side left a single endpoint eligible.
+
+In the saved `real-small-1` third-call fork, the continued arm had the same
+two right identities and three fewer distinct wrong tuples before validity
+checking. The archive held tuple differences, not circuit scores or full
+pooled answers. Replaying those differences alongside the two common right
+facts with unit scores and separate mentions removes 8 invalid spans from
+finish now and 3 from continue. The production projector and evaluator then
+give \((2,17,27)\) versus \((2,19,27)\), an advantage of \(-0.00333\).
+That isolates the sign reversal from span legality; it is not a reconstruction
+of the historical pooled scored answer.
+
+### Earlier CPU measurements on three documents
 
 On dgx, with two CPU threads and a 20 GiB process limit, the two 512-wide heads
 with twelve scalar lifts took 0.00263/0.00317 s forward and 0.00719/0.00668 s

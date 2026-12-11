@@ -7,16 +7,19 @@ import pytest
 import torch
 from torch.func import functional_call
 
+from dre.extract.ontology import Ontology
+from dre.extract.reverse import PreparedCall
 from dre.head.clock import LevelClock
 from dre.head.keep import GoldFact
+from dre.head.rules import OpeningDecision, slot_birth_plan
 from dre.head.stop import TrajectoryStop
 from dre.head.trajectory import DECISION_SCALARS
 from dre.testing.gradients import assert_gradients
-from dre.train.labels_clock import (clock_label, frozen_process, inverse_unresolved_curve,
-                                     ClockLabel, clock_stop_loss, labelled_fact_ids, paired_stop_labels,
-                                     stop_label, unresolved_curve)
+from dre.train.labels_clock import (ClockLabel, StopLabel, StopProbe, StopSuffix, clock_label, clock_loss,
+                                    finish_suffix, inverse_unresolved_curve, stop_label, unresolved_curve)
 
 from test_reverse import small_process
+from test_run import _project, _record
 
 
 def fact(label=1, subjects=((0, 1),), objects=((2, 3),)):
@@ -24,7 +27,7 @@ def fact(label=1, subjects=((0, 1),), objects=((2, 3),)):
 
 
 def test_inverse_is_the_keyed_forward_curve_including_missing_facts():
-    lifetimes, weights = (.9, .6, .2), (5, 3, 5)
+    lifetimes, weights = (.9, .6, .2), ((True,) * 5, (True, True, True, False, False), (True,) * 5)
     for level in (0., .03, .2, .5, .6, .8):
         share = unresolved_curve(level, lifetimes, weights)
         assert inverse_unresolved_curve(share, lifetimes, weights) == pytest.approx(level)
@@ -62,22 +65,115 @@ def test_clock_keeps_paired_aliases_and_excludes_only_supplied_fields():
     assert 0 < hidden.level < .3
 
 
-def test_terminal_identity_matching_uses_aliases_and_deduplicates_facts():
-    facts = [fact(subjects=((0, 1), (4, 5))), fact(2)]
-    assert labelled_fact_ids([[1, 0, 1, 2, 3], [1, 4, 5, 2, 3], [0, -1, -1, -1, -1],
-                              [2, 0, 1, 2, -1]], facts, 0) == frozenset({0})
+@pytest.mark.parametrize(("field", "share"), [(1, .25), (2, .75), (3, .25), (4, .75)])
+def test_clock_inverts_actual_sorted_reveal_for_a_single_eligible_side(field, share):
+    eligible = tuple(i == field for i in range(5))
+    assert unresolved_curve(.4, (.8,), (eligible,)) == pytest.approx(share)
+    assert inverse_unresolved_curve(share, (.8,), (eligible,)) == pytest.approx(.4)
 
 
-def test_stop_label_credits_only_new_distinct_labelled_facts_not_false_additions():
-    facts = [fact(subjects=((0, 1), (4, 5))), fact(2)]
-    first, alias, second, wrong = [1, 0, 1, 2, 3], [1, 4, 5, 2, 3], [2, 0, 1, 2, 3], [9, 0, 1, 2, 3]
-    label = stop_label(finish=[first], continued=[alias, wrong], facts=facts, no_relation=0, fully_labelled=True)
-    assert label.stop and label.added == frozenset() and label.false_added == frozenset({tuple(wrong)})
-    label = stop_label(finish=[first], continued=[second], facts=facts, no_relation=0, fully_labelled=True)
-    assert not label.stop and label.added == frozenset({1}) and label.lost == frozenset({0})
-    label = stop_label(finish=[first], continued=[], facts=facts, no_relation=0, fully_labelled=True)
-    assert label.stop and label.lost == frozenset({0})
-    assert stop_label(finish=[], continued=[first], facts=facts, no_relation=0, fully_labelled=False) is None
+@pytest.mark.parametrize(("field", "level"), [(1, .8 * math.sqrt(.5)), (2, .8 * (1 - math.sqrt(.5)))])
+def test_clock_label_uses_the_one_eligible_side_after_placement(field, level):
+    a, b = [1, 0, 1, 2, 3], [2, 4, 5, 6, 7]
+    b[field] = -1
+    fixed = [[i != field for i in range(5)]] * 2
+    label = clock_label(held=[a, b], supplied=fixed, facts=[fact(), fact(2, ((4, 5),), ((6, 7),))],
+                        lifetimes=(.8, .8), level=.9, fully_labelled=True)
+    assert (label.unresolved, label.eligible) == (1, 2)
+    assert label.level == pytest.approx(level)
+
+
+def _readout_case():
+    ontology, record = Ontology(), _record()
+    extraction = SimpleNamespace(record=record, boundaries=list(range(len(record["text"]) + 1)))
+    right, wrong = [ontology.relation_index("redocred", f"redocred:{key}") for key in ("P27", "P17")]
+    document = SimpleNamespace(record=record, trusted_facts=[(0, 2, right), (1, 2, right)])
+    return ontology, document, _project(extraction, ontology), right, wrong
+
+
+def _draw(*tuples, call=1):
+    return SimpleNamespace(drawn=list(tuples), scores=[1.] * len(tuples), call=call)
+
+
+def test_legal_terminal_projection_reverses_the_raw_wrong_tuple_comparison():
+    ontology, doc, project, right, wrong = _readout_case()
+    correct = ((right, 0, 3, 15, 19), (right, 8, 11, 15, 19))
+    # Same sign reversal as real-small-1: the raw tuple comparison prefers
+    # the arm removing more wrong tuples, but its removals include invalid spans.
+    before = _draw(*correct, (wrong, 3, 3, 15, 19), (wrong, 8, 4, 15, 19), (wrong, 9, 3, 15, 19))
+    after = _draw(*correct, (wrong, 0, 3, 15, 19), (wrong, 8, 11, 15, 19))
+    out = stop_label(doc, ontology, project, before, after, [])
+    assert out.finish == (2, 0, 0)
+    assert out.continued == (2, 2, 0)
+    assert out.advantage < 0
+
+
+def test_losing_right_facts_cannot_be_hidden_by_adding_a_wrong_fact():
+    ontology, doc, project, right, wrong = _readout_case()
+    a, b = (right, 0, 3, 15, 19), (right, 8, 11, 15, 19)
+    out = stop_label(doc, ontology, project, _draw(a, b), _draw(a, (wrong, *b[1:])), [])
+    assert out.finish == (2, 0, 0) and out.continued == (1, 1, 1)
+    assert out.advantage == -.5
+
+
+def test_empty_trusted_gold_rewards_removing_the_last_wrong_fact_but_partial_does_not():
+    ontology, doc, project, _, wrong = _readout_case()
+    a = _draw((wrong, 0, 3, 15, 19))
+    doc.trusted_facts = []
+    assert stop_label(doc, ontology, project, a, _draw(), []).advantage == 1.
+    doc.trusted_facts = None
+    assert stop_label(doc, ontology, project, a, _draw(), []) is None
+
+
+@pytest.mark.parametrize("improves", [True, False])
+def test_suffix_forces_one_ordinary_call_and_scores_the_policy_terminal_only(improves):
+    ontology, doc, project, right, _ = _readout_case()
+    a, b = (right, 0, 3, 15, 19), (right, 8, 11, 15, 19)
+
+    class Process:
+        calls, done, exits, max_calls, counts = [0], [False], [None], 3, [1]
+        state = SimpleNamespace(values=torch.tensor([[a]]))
+        previous_actions = [[0, 0, 0]]
+
+        def prepare_call(self):
+            decision = OpeningDecision(0., 0, .5)
+            birth = slot_birth_plan(existing_slots=1, decision=decision, last=self.calls[0] == 0,
+                                    at_call_cap=self.calls[0] + 1 == self.max_calls)
+            return PreparedCall(None, [], [], None, None, [birth], [decision], None, None, None, None)
+
+        def apply_openings(self, prepared):
+            self.birth = prepared.births[0]
+
+        def refine(self, frame, prepared):
+            self.calls[0] += 1
+            self.done[0] = self.birth.last
+            assert self.done[0] == (self.calls[0] == 3)
+            self.previous_actions[0] = [0, 0, 1]  # Accepted retry, no birth.
+            if not self.done[0]:
+                return [_draw(a, call=self.calls[0])]
+            self.exits[0] = "call_cap" if self.birth.cap_terminal else "natural_stop"
+            out = _draw(a, b, call=3) if improves else _draw(a, call=3)
+            return [out]
+
+    process = Process()
+    suffix = StopSuffix(process.state.values[0].tolist())
+    continued = finish_suffix(process, process.prepare_call(), suffix, force_first=True)
+    out = stop_label(doc, ontology, project, _draw(a), continued, [])
+    assert out.advantage == pytest.approx(1/3 if improves else 0.)
+    assert suffix.newborns == 0 and suffix.retries == 3 and suffix.repeated == 2
+    assert process.exits == ["call_cap"]
+
+
+def test_stop_advantage_holds_the_sibling_answer_constant():
+    ontology, doc, project, right, wrong = _readout_case()
+    a, b = (right, 0, 3, 15, 19), (right, 8, 11, 15, 19)
+    sibling = _draw(b, (wrong, 15, 19, 0, 3))
+    sibling.scores[1] = .8
+    # On a single trajectory this swap is a tie. With a fixed sibling, the
+    # first answer retains both right facts and the second only one.
+    assert stop_label(doc, ontology, project, _draw(a), _draw(b), []).advantage == 0
+    label = stop_label(doc, ontology, project, _draw(a), _draw(b), [sibling])
+    assert label.finish == (2, 0, 0) and label.continued == (1, 0, 1)
 
 
 @pytest.mark.parametrize('kind', [LevelClock, TrajectoryStop])
@@ -124,42 +220,48 @@ def test_readouts_do_not_mix_documents_or_trajectories():
     torch.testing.assert_close(stop(memory, scalars)[2:], stop(memory[2:], scalars[2:]))
 
 
-def test_paired_continuations_leave_the_frozen_trajectory_and_keys_unchanged():
-    model, process = small_process(13)
+def test_finish_now_does_not_advance_the_original_trajectory():
+    from dre.train.labels_clock import finish_now
+    from dre.train.objective import _resized
+
+    _, process = small_process(13)
     process.max_calls = 3
-    facts = [[fact()]]
+    _resized(process, [1])
     with torch.no_grad():
         prepared = process.prepare_call()
-        before = frozen_process(process)
-        a = paired_stop_labels(process, prepared, facts, [True])
-        b = paired_stop_labels(process, prepared, facts, [True])
-    assert a == b
-    assert a[0].stop == (not bool(a[0].continue_finish - a[0].finish))
-    assert process.calls == before.calls and process.levels == before.levels and process.done == before.done
-    torch.testing.assert_close(process.state.values, before.state.values)
-    torch.testing.assert_close(process.keep_memory, before.keep_memory)
-    assert torch.equal(process.generators[0].get_state(), before.generators[0].get_state())
-    assert paired_stop_labels(process, prepared, facts, [False]) == [None]
-    process.max_calls = 1
-    assert paired_stop_labels(process, prepared, facts, [True]) == [None]
+        values = process.state.values.clone()
+        key = process.generators[0].get_state()
+        a = finish_now(process, prepared)
+        b = finish_now(process, prepared)
+    assert a.drawn == b.drawn and a.scores == b.scores
+    assert process.calls == [0] and process.levels == [1.] and process.done == [False]
+    torch.testing.assert_close(process.state.values, values)
+    assert torch.equal(process.generators[0].get_state(), key)
 
 
-def test_unknown_documents_have_no_decision_loss_and_memory_keeps_its_gradient():
+def test_stop_loss_fits_the_signed_size_of_the_terminal_change():
+    model, process = small_process(13)
+    process.max_calls = 3
+    probe = StopProbe(0, 0)
+    with torch.no_grad():
+        model.trajectory_stop.readout.output.weight.zero_()
+        model.trajectory_stop.readout.output.bias.fill_(-.25)
+        probe.begin(process, process.prepare_call())
+    lost_right = StopLabel((2, 0, 0), (1, 1, 1))
+    assert probe.loss(model, lost_right).item() == pytest.approx((.25 - (-.5)) ** 2)
+
+
+def test_unknown_documents_have_no_clock_loss_and_memory_keeps_its_gradient():
     torch.manual_seed(17)
     memory = torch.randn(2, 4, requires_grad=True)
     scalars = torch.randn(2, len(DECISION_SCALARS))
-    clock, stop = LevelClock(4), TrajectoryStop(4)
-    prepared = SimpleNamespace(next_levels=clock(memory, [.8, .6], scalars, [3, 3]),
-                               stop_logits=stop(memory, scalars))
-    labels = [ClockLabel(.3, 2, 5, (5,)), None]
-    stops = [stop_label(finish=[], continued=[], facts=[fact()], no_relation=0, fully_labelled=True), None]
-    loss = clock_stop_loss(prepared, [.8, .6], labels, stops)
-    (loss['level_clock'].sum() + loss['trajectory_stop'].sum()).backward()
+    clock = LevelClock(4)
+    levels = [.8, .6]
+    loss = clock_loss(clock(memory, levels, scalars, [3, 3]), levels, [ClockLabel(.3, 2, 5), None])
+    loss.sum().backward()
     assert memory.grad[0].abs().sum() > 0
     assert torch.equal(memory.grad[1], torch.zeros(4))
     assert clock.readout.output.weight.grad.abs().sum() > 0
-    assert stop.readout.output.weight.grad.abs().sum() > 0
-    assert loss['clock_labelled'] == loss['stop_labelled'] == 1
 
 
 def test_shared_reverse_call_reads_the_learned_clock_and_last_call_choice():
@@ -173,6 +275,8 @@ def test_shared_reverse_call_reads_the_learned_clock_and_last_call_choice():
         finish = process.prepare_call()
         assert finish.births[0].last and finish.births[0].newborn_count == 0
         assert finish.decisions[0].next_level == pytest.approx(.25)
+        model.trajectory_stop.readout.output.bias.zero_()
+        assert process.prepare_call().births[0].last
         model.trajectory_stop.readout.output.bias.fill_(-1)
         ordinary = process.prepare_call()
         assert not ordinary.births[0].last

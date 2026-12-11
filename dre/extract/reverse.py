@@ -47,7 +47,7 @@ class PreparedCall:
     document_memory: torch.Tensor
     decision_scalars: torch.Tensor
     next_levels: torch.Tensor
-    stop_logits: torch.Tensor
+    stop_advantage: torch.Tensor
 
 
 @dataclass
@@ -163,10 +163,10 @@ class ReverseProcess:
         scalars = scalars.to(memory.dtype)
         next_levels = self.model.level_clock(memory, self.levels, scalars,
                                              [self.max_calls - call for call in self.calls])
-        stop_logits = self.model.trajectory_stop(memory, scalars)
-        readouts = torch.stack((next_levels, stop_logits, expected, openings), -1).detach().tolist()
+        stop_advantage = self.model.trajectory_stop(memory, scalars)
+        readouts = torch.stack((next_levels, stop_advantage, expected, openings), -1).detach().tolist()
         births, decisions = [], []
-        for row, (next_level, last_logit, mean, count) in enumerate(readouts):
+        for row, (next_level, advantage, mean, count) in enumerate(readouts):
             existing = self.counts[row]
             self.capacity_reached[row] |= existing == self.max_slots
             if not 0 < next_level < self.levels[row] <= 1:
@@ -175,10 +175,10 @@ class ReverseProcess:
                 raise ValueError("count law is not normalized")
             decision = OpeningDecision(mean, int(count), next_level)
             decisions.append(decision)
-            births.append(slot_birth_plan(existing_slots=existing, decision=decision, last=last_logit > 0,
+            births.append(slot_birth_plan(existing_slots=existing, decision=decision, last=advantage <= 0,
                                           at_call_cap=self.calls[row] + 1 >= self.max_calls))
         return PreparedCall(frame, inputs, measures, logs, laws, births, decisions, memory,
-                            scalars, next_levels, stop_logits)
+                            scalars, next_levels, stop_advantage)
 
     def _grow_decision_memory(self, width):
         memory_width = self.keep_memory.shape[1]

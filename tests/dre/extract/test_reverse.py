@@ -179,11 +179,11 @@ def test_hidden_fields_read_full_previous_circuit_laws_and_source_banks_stay_unc
 @pytest.mark.parametrize("seed", [3, 7, 9])
 @torch.no_grad()
 def test_fixed_transition_products_preserve_own_rollout_and_terminal_draws(monkeypatch, seed):
+    from copy import deepcopy
     from dataclasses import fields
     from types import SimpleNamespace
 
     from dre.circuit.transfer import Transfer
-    from dre.train.labels_clock import frozen_process
     from dre.train.objective import _resized, own_rollout
 
     model, process = small_process(seed)
@@ -196,7 +196,7 @@ def test_fixed_transition_products_preserve_own_rollout_and_terminal_draws(monke
     model.trajectory_stop.readout.output.bias.fill_(-1)
     model.revision.output.weight.zero_()
     model.revision.output.bias.copy_(torch.tensor([-2., -1., -1., 2.]))
-    reference = frozen_process(process)
+    reference = deepcopy(process)
     draws = [SimpleNamespace(own=True, key=seed)]
     monkeypatch.setattr("dre.train.objective._own_call_candidates", lambda key, cap: [cap - 1])
     documents = [SimpleNamespace(fully_labelled=False)]

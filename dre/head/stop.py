@@ -1,7 +1,7 @@
 """Choose when the next call is the existing last call, never what it accepts.
 
-Extra decoder adaptation to S1/S2. One logit per document/trajectory reads the
-shared document memory outside the denoiser and the circuit (D3/D6/D8).
+Extra decoder adaptation to S1/S2. The expected signed F1 advantage of
+continuing reads shared memory outside the denoiser and circuit (D3/D6/D8).
 """
 
 from torch import nn
@@ -14,4 +14,6 @@ class TrajectoryStop(nn.Module):
         self.readout = MemoryReadout(width)
 
     def forward(self, memory, scalars):
-        return self.readout(memory, scalars)
+        # Orient the existing readout toward continuing, preserving its learned
+        # action preference when training starts from the previous stop weights.
+        return -self.readout(memory, scalars)

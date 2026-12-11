@@ -1,61 +1,74 @@
-"""Fixed labels for the level clock and the choice to run the last call.
-
-Extra decoder adaptations to S1/S2. Labels never read either learned decision.
-Partial inventories are unknown. Every continuation uses the real reverse call;
-the last call still accepts exactly what its circuit completion accepts (D8).
-"""
+"""Extra S1/S2 decoder adaptations: forward-equivalent progress and legal-answer return."""
 
 from copy import copy
-from dataclasses import dataclass, fields, is_dataclass, replace
+from dataclasses import dataclass, replace
 import math
+from time import perf_counter
 
 import torch
 
+from dre.extract.readout import f1, step_summary
+from dre.head.count import CountRecord
+from dre.head.rules import slot_birth_plan
 from dre.train.targets import placed_facts
 
 
-def unresolved_curve(level, lifetimes, eligible=None):
-    """Forward unresolved share, including deleted facts: mean(min(1, t / tau)).
+_ALL_FIELDS = (True,) * 5
 
-    This is `forward_survivors`' own curve conditional on its keyed lifetimes:
-    a deleted fact has every field hidden, and a survivor hides a field with t/tau.
-    `eligible` counts unsupplied fields per fact, in the same source order.
-    """
-    weights = [5] * len(lifetimes) if eligible is None else eligible
-    total = sum(weights)
-    if not total:
+
+def _eligible_curve(lifetimes, eligible):
+    if eligible is None:
+        eligible = [_ALL_FIELDS] * len(lifetimes)
+    terms = []
+    for lifetime, (rel, ss, se, os, oe) in zip(lifetimes, eligible, strict=True):
+        # For a surviving fact the sorted reveal pair hides start with u² and end
+        # with 2u-u². Their sum is 2u; never decouple which alias a role resolves.
+        linear = rel + 2 * (se + oe)
+        quadratic = ss + os - se - oe
+        if linear + quadratic:
+            terms.append((lifetime, linear, quadratic))
+    return terms
+
+
+def unresolved_curve(level, lifetimes, eligible=None):
+    """Mean forward-unresolved share over unsupplied sides, including deleted facts."""
+    terms = _eligible_curve(lifetimes, eligible)
+    if not terms:
         return None
-    return sum(weight * (1. if lifetime <= level else level / lifetime)
-               for lifetime, weight in zip(lifetimes, weights, strict=True)) / total
+    total, hidden = 0, 0.
+    for lifetime, linear, quadratic in terms:
+        total += linear + quadratic
+        u = 1. if lifetime <= level else level / lifetime
+        hidden += u * (linear + u * quadratic)
+    return hidden / total
 
 
 def inverse_unresolved_curve(share, lifetimes, eligible=None):
-    """Exact piecewise-linear inverse; no fitted surrogate or new level meaning."""
-    weights = [5] * len(lifetimes) if eligible is None else eligible
-    pairs = sorted((lifetime, weight) for lifetime, weight in zip(lifetimes, weights, strict=True) if weight)
-    total = sum(weight for _, weight in pairs)
-    if not total:
+    """Invert the keyed forward curve on the segment between consecutive lifetimes."""
+    terms = sorted(_eligible_curve(lifetimes, eligible))
+    if not terms:
         return None
     if not 0 <= share <= 1:
         raise ValueError('unresolved share must be in [0,1]')
+    target = share * sum(a + b for _, a, b in terms)
     if share == 1:
-        return pairs[-1][0]
-    # Zero lifetimes are possible in the 24-bit keyed draw. Their fields are
-    # unresolved even at zero and provide no positive-slope segment to invert.
-    saturated = sum(weight for lifetime, weight in pairs if lifetime == 0)
-    target = share * total
+        return terms[-1][0]
+    saturated = sum(a + b for t, a, b in terms if not t)
     if target <= saturated:
         return 0.
-    slope = sum(weight / lifetime for lifetime, weight in pairs if lifetime > 0)
-    for lifetime, weight in pairs:
-        if lifetime == 0:
+    linear = math.fsum(a / t for t, a, _ in terms if t)
+    quadratic = math.fsum(b / t**2 for t, _, b in terms if t)
+    for t, a, b in terms:
+        if not t:
             continue
-        candidate = (target - saturated) / slope
-        if candidate <= lifetime:
-            return max(0., candidate)
-        saturated += weight
-        slope -= weight / lifetime
-    return pairs[-1][0]
+        residual = target - saturated
+        if residual <= t * (linear + t * quadratic):
+            # The positive root, written without subtracting nearly equal numbers.
+            return 2 * residual / (linear + math.sqrt(max(0., linear**2 + 4 * quadratic * residual)))
+        saturated += a + b
+        linear -= a / t
+        quadratic -= b / t**2
+    return terms[-1][0]
 
 
 def interior_level(level, target):
@@ -68,16 +81,10 @@ class ClockLabel:
     level: float
     unresolved: int
     eligible: int
-    weights: tuple[int, ...]
 
 
 def clock_label(*, held, supplied, facts, lifetimes, level, fully_labelled):
-    """Unresolved labelled fields in a recorded successor, with missing facts included.
-
-    The likelihood's deterministic one-to-one placement is reused. Within a role,
-    correct fields must belong to one legal paired alias, not two incompatible
-    mentions. Supplied fields are not prediction targets (D2/D4).
-    """
+    """Unresolved labelled fields in an ordinary successor, placing each fact at most once."""
     if not fully_labelled:
         return None
     values = [[None if value is None or value < 0 else value for value in slot] for slot in held]
@@ -85,188 +92,174 @@ def clock_label(*, held, supplied, facts, lifetimes, level, fully_labelled):
              for slot, flags in zip(values, supplied, strict=True)]
     placement = placed_facts(values, facts, supplied=fixed)
     owners = {fact: slot for slot, fact in enumerate(placement) if fact is not None}
-    unresolved, eligible, weights = 0, 0, []
+    unresolved, eligible, masks = 0, 0, []
     for index, fact in enumerate(facts):
         if index not in owners:
-            weights.append(5)
+            masks.append(_ALL_FIELDS)
             unresolved += 5
             eligible += 5
             continue
         slot = owners[index]
         shown, flags = values[slot], supplied[slot]
-        weight = 5 - sum(flags)
-        weights.append(weight)
+        mask = tuple(not flag for flag in flags)
+        weight = sum(mask)
+        masks.append(mask)
         eligible += weight
         canonical = fact.canonical
-        right = int(not flags[0] and shown[0] == canonical.label)
+        right = int(mask[0] and shown[0] == canonical.label)
         for members, aliases in (((1, 2), canonical.subjects), ((3, 4), canonical.objects)):
-            right += max(sum(not flags[field] and shown[field] == value for field, value in zip(members, alias))
+            right += max(sum(mask[f] and shown[f] == value for f, value in zip(members, alias))
                          for alias in aliases
-                         if all(not flags[field] or shown[field] == value for field, value in zip(members, alias)))
+                         if all(mask[f] or shown[f] == value for f, value in zip(members, alias)))
         unresolved += weight - right
     if not eligible:
         return None
-    target = inverse_unresolved_curve(unresolved / eligible, lifetimes, weights)
-    return ClockLabel(interior_level(level, target), unresolved, eligible, tuple(weights))
+    target = inverse_unresolved_curve(unresolved / eligible, lifetimes, masks)
+    return ClockLabel(interior_level(level, target), unresolved, eligible)
 
 
-def labelled_fact_ids(values, facts, no_relation):
-    """Distinct labelled identities in complete tuples, through legal role aliases."""
-    wanted = [[index for index, fact in enumerate(facts) if fact.canonical.agrees(slot)]
-              for slot in values if slot[0] != no_relation and all(value is not None and value >= 0 for value in slot)]
-    holders = {}
-
-    def take(slot, seen):
-        for fact in wanted[slot]:
-            if fact in seen:
-                continue
-            seen.add(fact)
-            if fact not in holders or take(holders[fact], seen):
-                holders[fact] = slot
-                return True
-        return False
-
-    for slot in range(len(wanted)):
-        take(slot, set())
-    return frozenset(holders)
+def clock_loss(next_levels, levels, labels):
+    rows = [row for row, label in enumerate(labels) if label is not None]
+    loss = torch.zeros_like(next_levels)
+    if rows:
+        current = next_levels.new_tensor([levels[row] for row in rows])
+        target = next_levels.new_tensor([labels[row].level / levels[row] for row in rows])
+        index = next_levels.new_tensor(rows, dtype=torch.long)
+        loss = loss.index_copy(0, index, (next_levels[index] / current - target).square())
+    return loss
 
 
-def _frozen(value):
-    if isinstance(value, torch.Tensor):
-        return value.detach().clone()
-    if is_dataclass(value):
-        return replace(value, **{field.name: _frozen(getattr(value, field.name)) for field in fields(value)})
-    if isinstance(value, list):
-        return [_frozen(item) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_frozen(item) for item in value)
-    if isinstance(value, dict):
-        return {key: _frozen(item) for key, item in value.items()}
-    if isinstance(value, torch.Generator):
-        return value.clone_state()
-    return value
+def ordinary_call(process, prepared):
+    """Choose ordinary openings independently of the stop estimate (not a cap call)."""
+    return replace(prepared, births=[slot_birth_plan(existing_slots=count, decision=decision, last=False,
+                                                      at_call_cap=False)
+                                      for count, decision in zip(process.counts, prepared.decisions, strict=True)])
 
 
-def frozen_process(process):
-    """Independent mutable trajectory; immutable source/model tensors are shared."""
-    result = copy(process)
-    shared = {'model', 'encoded', 'keys', 'seeds', 'allowed_relations', 'token_offsets',
-              'boundaries', 'supplied_mentions'}
-    for name, value in vars(process).items():
-        if name not in shared:
-            setattr(result, name, _frozen(value))
-    return result
+def run_call(process, prepared):
+    return process.refine(process.apply_openings(prepared), prepared)
 
 
-def forced_call(process, prepared, *, last):
-    """Run the production call, choosing only *when* to invoke its existing finish."""
-    births = [replace(birth, newborn_count=0 if last else decision.openings, last=last, cap_terminal=False)
-              for birth, decision in zip(prepared.births, prepared.decisions, strict=True)]
-    forced = replace(prepared, births=births)
-    return process.refine(process.apply_openings(forced), forced)
+def _terminal_step(step):
+    # Legal projection uses only the draw and circuit score.
+    step.frame, step.condition, step.keep = None, [], None
+    return step
+
+
+def finish_now(process, prepared):
+    """Terminal counterfactual on one row, leaving its RNG and ordinary state untouched."""
+    finished = copy(process)
+    # apply_openings can revise in place in retry memory; the held/soft state itself
+    # is replaced. Terminal refine has no keep decisions and never mutates keep memory.
+    for name in ('retry_values', 'retry_fields', 'retry_accepted'):
+        setattr(finished, name, getattr(process, name).clone())
+    for name in ('calls', 'levels', 'done', 'exits', 'previous_actions'):
+        setattr(finished, name, list(getattr(process, name)))
+    finished.generators = [process.generators[0].clone_state()]
+    if not prepared.births[0].last:
+        finished_birth = slot_birth_plan(existing_slots=process.counts[0], decision=prepared.decisions[0],
+                                         last=True, at_call_cap=False)
+        prepared = replace(prepared, births=[finished_birth])
+    return _terminal_step(run_call(finished, prepared)[0])
+
+
+def _held(process, row):
+    return process.state.values[row, :process.counts[row]].tolist()
+
+
+class StopSuffix:
+    """Activity has no reward; track it to make no-birth churn visible."""
+
+    def __init__(self, first):
+        self.newborns = self.retries = self.repeated = 0
+        self.seen = {tuple(map(tuple, first))}
+
+    def observe(self, process, row=0):
+        newborns, _, retries = process.previous_actions[row]
+        self.newborns += newborns
+        self.retries += retries
+        if not self.newborns and not process.done[row]:
+            held = tuple(map(tuple, _held(process, row)))
+            self.repeated += held in self.seen
+            self.seen.add(held)
+        elif newborns:
+            self.seen.clear()
+
+
+def finish_suffix(process, prepared, suffix=None, *, force_first=False):
+    """Finish on-policy from here after forcing the first ordinary call if needed."""
+    if force_first:
+        prepared = ordinary_call(process, prepared)
+    while True:
+        last = prepared.births[0].last
+        steps = run_call(process, prepared)
+        if suffix is not None:
+            suffix.observe(process)
+        if last:
+            return _terminal_step(steps[0])
+        del steps
+        prepared = process.prepare_call()
 
 
 @dataclass(frozen=True)
 class StopLabel:
-    stop: bool
-    finish: frozenset[int]
-    continue_finish: frozenset[int]
-    lost: frozenset[int]
-    added: frozenset[int]
-    successor_values: tuple = ()
-    successor_supplied: tuple = ()
-    false_added: frozenset = frozenset()
-    false_removed: frozenset = frozenset()
+    finish: tuple[int, int, int]
+    continued: tuple[int, int, int]
+
+    @property
+    def advantage(self):
+        return f1(*self.continued) - f1(*self.finish)
 
 
-def stop_label(*, finish, continued, facts, no_relation, fully_labelled):
-    """Stopping is right exactly when one extra call adds no labelled identity."""
-    if not fully_labelled:
+def stop_label(document, ontology, project, finish, continued, siblings):
+    """Score the two emitted answers with the production pooled legal projector and evaluator."""
+    if document.trusted_facts is None:
         return None
-    a = labelled_fact_ids(finish, facts, no_relation)
-    b = labelled_fact_ids(continued, facts, no_relation)
+    record = document.record
+    gold = [(s, o, ontology.native_label(record['source'], r)) for s, o, r in document.trusted_facts]
 
-    def wrong(values):
-        return frozenset(tuple(slot) for slot in values
-                         if slot[0] != no_relation and all(value >= 0 for value in slot)
-                         and not any(fact.canonical.agrees(slot) for fact in facts))
+    def scored(own):
+        answer = project([own, *siblings]).result
+        return tuple(step_summary(record, answer, ontology, gold)[0]['counts'])
 
-    wrong_a, wrong_b = wrong(finish), wrong(continued)
-    return StopLabel(not bool(b - a), a, b, a - b, b - a,
-                     false_added=wrong_b - wrong_a, false_removed=wrong_a - wrong_b)
+    return StopLabel(scored(finish), scored(continued))
 
 
-@torch.no_grad()
-def paired_stop_labels(process, prepared, facts, fully_labelled):
-    """Finish now versus one ordinary call then finish, from one frozen state.
+@dataclass
+class StopProbe:
+    """One preselected own call, its paired returns and detached pre-call memory inputs."""
+    owner: int
+    call: int
+    finish: object = None
+    continued: object = None
+    reused_calls: int = 0
 
-    The forks clone the parked generators at the ends of their own rollouts.
-    Both forks start from the same uniform stream and revision key for each
-    eligible row. Ineligible peers never draw or advance a stream.
-    Incomplete inventories and rows lacking two calls of machine room are unknown.
-    The prepared call has already read document memory once; neither fork repeats
-    that read before its first continuation.
-    """
-    eligible = [complete and not done and call + 2 <= process.max_calls
-                for complete, done, call in zip(fully_labelled, process.done, process.calls, strict=True)]
-    if not any(eligible):
-        return [None] * process.rows
-    finish = frozen_process(process)
-    finish.done = [not flag for flag in eligible]
-    forced_call(finish, prepared, last=True)
-    left = [row[:count] for row, count in zip(finish.state.values.tolist(), finish.counts, strict=True)]
-    del finish
-    continued = frozen_process(process)
-    continued.done = [not flag for flag in eligible]
-    forced_call(continued, prepared, last=False)
-    successor = [tuple(tuple(slot) for slot in row[:count])
-                 for row, count in zip(continued.state.values.tolist(), continued.counts, strict=True)]
-    supplied = [tuple(tuple(slot) for slot in row[:count])
-                for row, count in zip(continued.state.supplied.tolist(), continued.counts, strict=True)]
-    forced_call(continued, continued.prepare_call(), last=True)
-    right = continued.state.values.tolist()
-    labels = []
-    for row, use in enumerate(eligible):
-        if not use:
-            labels.append(None)
-            continue
-        label = stop_label(finish=left[row], continued=right[row][:continued.counts[row]], facts=facts[row],
-                           no_relation=process.model.no_relation, fully_labelled=True)
-        labels.append(replace(label, successor_values=successor[row], successor_supplied=supplied[row]))
-    return labels
+    def begin(self, process, prepared):
+        self.started = perf_counter()
+        self.forced = prepared.births[0].last
+        self.history = [replace(record, target=None) for record in process.count_history[0]]
+        self.history.append(CountRecord.capture(prepared.count_inputs[0], None))
+        self.scalars = prepared.decision_scalars
+        self.suffix = StopSuffix(_held(process, 0))
+        self.finish = finish_now(process, prepared)
 
+    def complete(self, process, prepared):
+        self.continued = finish_suffix(process, prepared, self.suffix,
+                                       force_first=process.calls[0] == self.call and self.forced)
+        self.exit = process.exits[0]
+        self.seconds = perf_counter() - self.started
 
-@torch.no_grad()
-def clock_stop_targets(process, prepared, facts, draws, documents):
-    pairs = paired_stop_labels(process, prepared, facts, [document.fully_labelled for document in documents])
-    clocks = [None if pair is None else clock_label(
-        held=pair.successor_values, supplied=pair.successor_supplied, facts=gold, lifetimes=draw.lifetimes,
-        level=level, fully_labelled=document.fully_labelled)
-        for pair, gold, draw, level, document in zip(pairs, facts, draws, process.levels, documents, strict=True)]
-    return clocks, pairs
+    def loss(self, model, label):
+        # Replay only the recurrent memory, not the count readout or denoiser.
+        memory, _, _ = model.count.replay([self.history])
+        prediction = model.trajectory_stop(memory, self.scalars)[0]
+        return (prediction - label.advantage).square()
 
-
-def clock_stop_loss(prepared, levels, clocks, stops):
-    """Per-document fixed-target MSE of the level ratio and BCE of the last-call choice.
-
-    The attached memory is shared with the count likelihood's recurrent replay;
-    no second recurrent path or gradient through either continuation is created.
-    """
-    next_levels = prepared.next_levels
-    logits = prepared.stop_logits
-    clock_rows = [row for row, label in enumerate(clocks) if label is not None]
-    stop_rows = [row for row, label in enumerate(stops) if label is not None]
-    clock_loss = torch.zeros_like(next_levels)
-    stop_loss = torch.zeros_like(logits)
-    if clock_rows:
-        current = next_levels.new_tensor([levels[row] for row in clock_rows])
-        target = next_levels.new_tensor([clocks[row].level / levels[row] for row in clock_rows])
-        index = next_levels.new_tensor(clock_rows, dtype=torch.long)
-        clock_loss = clock_loss.index_copy(0, index, (next_levels[index] / current - target).square())
-    if stop_rows:
-        target = logits.new_tensor([stops[row].stop for row in stop_rows])
-        index = logits.new_tensor(stop_rows, dtype=torch.long)
-        losses = torch.nn.functional.binary_cross_entropy_with_logits(logits[index], target, reduction="none")
-        stop_loss = stop_loss.index_copy(0, index, losses)
-    return {'level_clock': clock_loss, 'trajectory_stop': stop_loss,
-            'clock_labelled': len(clock_rows), 'stop_labelled': len(stop_rows)}
+    def report(self, label):
+        return dict(call=self.call + 1, forced=self.forced, finish_counts=label.finish,
+                    continued_counts=label.continued, advantage=label.advantage,
+                    exit=self.exit, cap_terminal=self.continued.births.cap_terminal,
+                    suffix_calls=self.continued.call - self.call,
+                    seconds=self.seconds, reused_ordinary_calls=self.reused_calls,
+                    newborns=self.suffix.newborns, accepted_retries=self.suffix.retries,
+                    repeated_held_states=self.suffix.repeated if not self.suffix.newborns else None)
