@@ -77,11 +77,11 @@ class Denoiser(nn.Module):
 
     def forward(self, state: FieldState, slots: SlotLayout, banks: TextBanks, support: SourceSupport,
                 relations: torch.Tensor, source_values: torch.Tensor, offset_features: torch.Tensor,
-                pointer_masks: torch.Tensor, no_relation: int = 0) -> DenoiserCall:
+                pointer_masks: torch.Tensor, no_relation: int = 0, *, endpoint_cache=None) -> DenoiserCall:
         state.bind_layout(slots)
         self.field_query.bind_pointer_embeddings(pointer_masks)
         relation_values, token_values, byte_values, inactive_values, revealed_interactions = state.revealed_inputs(
-            support, relations.shape[0], no_relation, source_values, offset_features)
+            support, relations.shape[0], no_relation, source_values, offset_features, cache=endpoint_cache)
         revealed = state.revealed
         closed = (revealed[..., 0] & state.values[..., 0].eq(no_relation)) | inactive_values.bool().any(-1)
         query, field_input, field, contrast, strength, start_embeddings = self.field_query(

@@ -4,6 +4,7 @@ import math
 import torch
 
 from dre.head.denoiser import Denoiser
+from dre.head.revealed_endpoints import RevealedEndpointCache
 from dre.head.slot_mixer import SlotMixer
 from dre.head.state import FieldState, SlotLayout, SoftMask, SourceSupport, soft_evidence_factors
 from dre.head.text_read import TextRead
@@ -151,6 +152,50 @@ def test_revealed_endpoints_follow_document_ownership_in_interleaved_slots():
     assert inactive[0, :, 2].tolist() == [1, 1, 0, 0]
     assert torch.equal(moments[0, 0, 0],
                        (values[0, 2, :2] * offsets[2, :2] + values[0, 3, :2] * offsets[0, :2]) / 2)
+
+
+def test_repeated_reveals_differentiate_source_and_offsets_with_duplicate_aliases():
+    layout = BatchLayout.one_document_per_row([2], 2)
+    slots = SlotLayout.from_counts([2], layout)
+    support = SourceSupport(torch.tensor([[[0, 0], [1, 0]]]), torch.tensor([2]), torch.tensor([0]),
+                            torch.tensor([0]), torch.tensor([1]), 2, 2)
+    fields = torch.tensor([[[1, 0, -1, -1, -1], [1, -1, 0, -1, -1]]])
+    state = FieldState(fields, torch.zeros_like(fields, dtype=torch.bool)).bind_layout(slots)
+    source = torch.arange(12, dtype=torch.double).reshape(1, 3, 4)
+    offsets = torch.arange(8, dtype=torch.double).reshape(2, 4)
+    _, token, byte, _, moments = state.revealed_inputs(support, 3, 0, source, offsets)
+    torch.testing.assert_close(token[0, 0, 0], torch.tensor([2 / 3, 1 / 3, 0], dtype=source.dtype))
+    torch.testing.assert_close(byte[0, 0, 0], torch.tensor([1 / 3, 2 / 3], dtype=source.dtype))
+    expected = (source[0, 0, :2] * offsets[0, :2] + source[0, :2, :2].sum(0) * offsets[1, :2]) / 3
+    torch.testing.assert_close(moments[0, 0, 0], expected)
+    torch.testing.assert_close(moments[0, 1, 1], expected)
+    assert_gradients(lambda values, positions: state.revealed_inputs(
+        support, 3, 0, values, positions)[-1].square().sum(), source, offsets)
+
+
+def test_revealed_cache_checks_source_tensors_and_survives_inference_reads():
+    layout = BatchLayout.one_document_per_row([2], 2)
+    slots = SlotLayout.from_counts([1], layout)
+    support = SourceSupport.from_layout(layout, [[(0, 1), (1, 2)]], 2)
+    fields = torch.tensor([[[1, 1, -1, -1, -1]]])
+    state = FieldState(fields, torch.zeros_like(fields, dtype=torch.bool)).bind_layout(slots)
+    source = torch.arange(12, dtype=torch.double).reshape(1, 3, 4)
+    offsets = torch.arange(8, dtype=torch.double).reshape(2, 4)
+    cache = RevealedEndpointCache(source, offsets, support.endpoint_aliases)
+    with torch.inference_mode():
+        original = state.revealed_inputs(support, 3, 0, source, offsets, cache=cache)[-1]
+
+    for values, positions in ((source + 4, offsets), (source, offsets + 3)):
+        from_cache = state.revealed_inputs(support, 3, 0, values, positions, cache=cache)[-1]
+        assert torch.equal(from_cache, state.revealed_inputs(support, 3, 0, values, positions)[-1])
+        assert not torch.equal(from_cache, original)
+
+    fields[..., 1] = 2
+    source.requires_grad_()
+    attached = state.revealed_inputs(support, 3, 0, source, offsets, cache=cache)[-1]
+    fresh = state.revealed_inputs(support, 3, 0, source, offsets)[-1]
+    assert torch.equal(attached, fresh)
+    assert torch.equal(torch.autograd.grad(attached.sum(), source)[0], torch.autograd.grad(fresh.sum(), source)[0])
 
 
 def test_soft_evidence_preserves_positive_endpoint_mass_and_counts_presence_once():

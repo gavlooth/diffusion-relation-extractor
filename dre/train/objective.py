@@ -54,7 +54,11 @@ def detached_source(encoded):
     """The same source banks without their graph, for the detached own-trajectory calls."""
     def plain(part):
         return replace(part, **{item.name: _plain(getattr(part, item.name)) for item in fields(part)})
-    return replace(plain(encoded), banks=plain(encoded.banks), span_prior=plain(encoded.span_prior))
+    detached = plain(encoded)
+    return replace(detached, banks=plain(encoded.banks), span_prior=plain(encoded.span_prior),
+                   revealed_endpoints=encoded.revealed_endpoints.select_rows(
+                       encoded.source_values, encoded.offset_features,
+                       detached.source_values, detached.offset_features, detached.support.endpoint_aliases))
 
 
 def document_support(documents, width, device):
@@ -153,9 +157,7 @@ def _rollout_source(source, rows, index, boundaries):
 
     def take(value):
         return value.narrow(0, start, size) if rows[-1] == start + size - 1 else value.index_select(0, index)
-    support = replace(source.support, alias=take(source.support.alias),
-                      boundary_counts=take(source.support.boundary_counts), document_rows=layout.document_rows,
-                      document_starts=layout.document_start, document_ends=layout.document_end)
+    support = source.support.select_documents(take, layout)
     banks = replace(source.banks, early=tuple(map(take, source.banks.early)), final=tuple(map(take, source.banks.final)))
     prior = replace(source.span_prior, band=take(source.span_prior.band),
                     token_priors=list(map(take, source.span_prior.token_priors)))
@@ -170,11 +172,15 @@ def _rollout_source(source, rows, index, boundaries):
         # The unpacked source has zeros there, so held NONE still pools to zero.
         points = [own | {len(bounds): (Point(width - 1, 0),)}
                   for own, bounds in zip(points, boundaries, strict=True)]
+    values = take(source.source_values)
     return replace(source, h_early=take(source.h_early), h_final=take(source.h_final), layout=layout, support=support,
-                   banks=banks, source_values=take(source.source_values), span_prior=prior,
+                   banks=banks, source_values=values, span_prior=prior,
                    byte_outside=take(source.byte_outside), start_byte_outside=take(source.start_byte_outside),
                    count_pool=take(source.count_pool),
-                   boundary_alias=alias, boundary_alias_host=alias_host, boundary_points=points)
+                   boundary_alias=alias, boundary_alias_host=alias_host, boundary_points=points,
+                   revealed_endpoints=source.revealed_endpoints.select_rows(
+                       source.source_values, source.offset_features,
+                       values, source.offset_features, support.endpoint_aliases))
 
 
 def _rollout_rows(process, rows, index):
