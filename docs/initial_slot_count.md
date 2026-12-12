@@ -3,8 +3,8 @@
 Implemented in `743ff217` · [H188 results and costs](../experiments/results/H188-initial-slot-count.md) · [Current behavior](references/level_clock_and_stop.md)
 
 **When a document has no slots, open the most probable number of missing
-facts. Once it has slots, let the trained action network choose whether to
-add more, refine the existing ones, or finish.** A slot gives the circuit
+facts. On later calls the stop GRU decides whether to finish. If it continues,
+the count mode sets how many slots to add.** A slot gives the circuit
 one place to predict a relation and its two arguments. It can also predict
 EMPTY. Opening 19 slots does not require returning 19 facts.
 

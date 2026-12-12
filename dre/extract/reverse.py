@@ -49,6 +49,7 @@ class PreparedCall:
     decision_scalars: torch.Tensor
     next_levels: torch.Tensor
     count_law: torch.Tensor
+    stop_memory: torch.Tensor
 
 
 @dataclass
@@ -118,6 +119,8 @@ class ReverseProcess:
         # Host trajectory memory never enters FieldState, the denoiser, or the circuit.
         self.document_memory = model.document_memory.initial(self.rows, model.device).detach().clone()
         self.count_history = [[] for _ in seeds]
+        self.stop_memory = torch.zeros_like(self.document_memory)
+        self.stop_history = None
 
     def _legal(self):
         labels = self.encoded.relations.shape[0]
@@ -165,10 +168,11 @@ class ReverseProcess:
         scalars = scalars.to(memory.dtype)
         remaining_calls = torch.tensor([self.max_calls - call for call in self.calls], device=memory.device)
         existing_counts = torch.tensor(self.counts, device=memory.device)
+        next_levels = self.model.level_clock(memory, self.levels, scalars, remaining_calls)
         with torch.no_grad():
-            openings, finish = choose_opening_actions(self.model.actions(memory, scalars, law), law, existing_counts,
-                                                      self.max_slots, remaining_calls <= 1)
-        next_levels = self.model.level_clock(memory, self.levels, scalars, remaining_calls, openings)
+            advantage, stop_memory = self.model.actions(memory, scalars, next_levels, self.stop_memory)
+            openings, finish = choose_opening_actions(advantage, law, existing_counts,
+                                                      self.max_slots)
         readouts = torch.stack((next_levels, finish, expected, openings), -1).detach().tolist()
         births, decisions = [], []
         for row, (next_level, last, mean, count) in enumerate(readouts):
@@ -183,7 +187,7 @@ class ReverseProcess:
             births.append(slot_birth_plan(existing_slots=existing, decision=decision, last=bool(last),
                                           at_call_cap=self.calls[row] + 1 >= self.max_calls))
         return PreparedCall(frame, inputs, measures, logs, prepass, births, decisions, memory,
-                            scalars, next_levels, law)
+                            scalars, next_levels, law, stop_memory)
 
     def _grow_decision_memory(self, width):
         memory_width = self.keep_memory.shape[1]
@@ -206,6 +210,12 @@ class ReverseProcess:
         advancing = torch.tensor([not done and not birth.last for done, birth in zip(self.done, prepared.births, strict=True)],
                                  device=self.model.device).unsqueeze(-1)
         self.document_memory = torch.where(advancing, prepared.document_memory.detach(), self.document_memory)
+        self.stop_memory = torch.where(advancing, prepared.stop_memory, self.stop_memory)
+        if self.stop_history is not None:
+            for row, birth in enumerate(prepared.births):
+                if self.stop_history[row] is not None and not self.done[row] and not birth.last:
+                    self.stop_history[row].append(tuple(value[row:row + 1].detach().clone() for value in
+                        (prepared.document_memory, prepared.decision_scalars, prepared.next_levels)))
         next_values = self.state.values
         revisions = [0] * self.rows
         source, spans = self._source()

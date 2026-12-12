@@ -13,10 +13,7 @@ observations has its own memory-width GELU embedding, summed with that memory:
 level, log call, room and slot shares, eligible hidden and held field shares,
 missing-count zero mass, mean and variance, and log previous births, keeps and
 accepted revisions. The previous observations are raw counters, not a quiet-call
-flag. Two memory-width GELU layers precede the scalar output. Width follows the
-actual document-memory width; there is no narrower hidden layer or second memory.
-
-The clock also reads a learned projection of log(1 + openings). It predicts a
+flag. The clock uses two memory-width GELU layers and predicts a
 decrement fraction. Its complement multiplies the current
 level. Only floating-point projection makes the result representably positive
 and strictly smaller than the current level. Levels use FP64, including the
@@ -31,6 +28,41 @@ legal count distribution. A positive count opens that many slots. A zero
 count finishes naturally. The test uses physical slots because a corrupted
 training row at call zero can already contain survivors. A slot predicting
 EMPTY also counts as occupied. The circuit still decides every fact.
+
+Once slots exist, the legal count mode supplies the proposed opening count.
+The [private stop GRU](../stop_gru_plan.md) reads the detached features above
+and proposed next level. Positive predicted benefit continues, including
+refinement with zero openings. Other scores finish. Only continuing rows
+advance private memory. A machine limit still forces completion.
+
+## Forward-equivalent clock
+
+Partial inventories supply neither label. The clock uses an ordinary successor's
+unresolved unsupplied gold fields under training's deterministic
+one-to-one placement. Missing facts contribute all five fields. Correct endpoint
+fields must share a legal paired mention alias; two incompatible aliases cannot
+jointly resolve a role. Supplied fields are excluded, not predicted fields.
+
+For a surviving fact at level \(t\), let \(u=t/\tau\), where \(\tau\) is the
+fact's keyed lifetime. The relation is hidden with probability \(u\). Sorting
+the two role reveals hides the start with probability \(u^2\) and the end
+with probability \(2u-u^2\). Both sides together still contribute \(2u\);
+one eligible side uses its own curve. A deleted fact contributes every eligible
+field. This measures a paired reveal, not two independent aliases (D11).
+
+The label inverts the resulting piecewise quadratic unresolved share, projects
+the level into \((0,t)\), and trains the next/current ratio by mean squared
+error. It does not use F1 to assign a diffusion level (D4/D5).
+
+## Paired stop supervision
+
+Sample uniformly among reached populated calls with room for another call
+on the selected trajectory. Compare immediate finish and continuation at
+the mode from copies of that state with identical sibling draws. Replaying
+the selected prefix trains the private GRU by squared error on final pooled
+F1 after continuation minus final pooled F1 after immediate finish.
+
+## History — joint opening scores and paired action supervision
 
 Once slots exist, [H185](../../experiments/results/H185-joint-opening-actions.md) replaces the
 independent stop decision and automatic mode opening with one choice. FINISH
@@ -57,27 +89,6 @@ and extraction use the same choice (D6).
 The clock uses the selected continuation count. For a natural finish its
 ordinary training comparison uses the inventory mode. Each alternative
 continuation gets its own clock evaluation before any new slot is drawn.
-
-## Forward-equivalent clock
-
-Partial inventories supply neither label. The clock uses an ordinary successor's
-unresolved unsupplied gold fields under training's deterministic
-one-to-one placement. Missing facts contribute all five fields. Correct endpoint
-fields must share a legal paired mention alias; two incompatible aliases cannot
-jointly resolve a role. Supplied fields are excluded, not predicted fields.
-
-For a surviving fact at level \(t\), let \(u=t/\tau\), where \(\tau\) is the
-fact's keyed lifetime. The relation is hidden with probability \(u\). Sorting
-the two role reveals hides the start with probability \(u^2\) and the end
-with probability \(2u-u^2\). Both sides together still contribute \(2u\);
-one eligible side uses its own curve. A deleted fact contributes every eligible
-field. This measures a paired reveal, not two independent aliases (D11).
-
-The label inverts the resulting piecewise quadratic unresolved share, projects
-the level into \((0,t)\), and trains the next/current ratio by mean squared
-error. It does not use F1 to assign a diffusion level (D4/D5).
-
-## Paired action supervision
 
 Select a fully labelled own trajectory and draw among its positive exposure
 indices before the machine limit, independently of its realized length.

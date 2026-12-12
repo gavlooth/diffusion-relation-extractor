@@ -128,7 +128,7 @@ def terms(objective):
 def test_measured_action_probe_rate_selects_the_same_occurrence_after_a_split():
     from dre.extract.reverse import random_key
     from dre.train.corruption import draw_corruption
-    from dre.train.objective import _own_call_candidates, _select_action_probe
+    from dre.train.objective import _select_action_probe
 
     documents = [document(), document(), document(facts=()), document(complete=False)]
     seed, cap = 19, 4
@@ -140,7 +140,7 @@ def test_measured_action_probe_rate_selects_the_same_occurrence_after_a_split():
     def select(order, draws, step, max_calls=cap):
         probe = _select_action_probe(documents, order, [draws[index] for index in order],
                                    {"max_calls": max_calls}, step, seed)
-        return (order[probe.owner], probe.call) if probe is not None else None
+        return order[probe.owner] if probe is not None else None
 
     for step in range(128):
         draws = [draw_corruption(doc, [1] * len(doc.gold), seed=seed, step=step, occurrence=index,
@@ -153,10 +153,8 @@ def test_measured_action_probe_rate_selects_the_same_occurrence_after_a_split():
             occurrence = random.choice(complete)
             draw = draws[occurrence]
             if draw.own:
-                candidates = [call for call in _own_call_candidates(draw.key, cap) if 0 < call < cap - 1]
-                if candidates:
-                    expected = occurrence, Random(random_key(draw.key, "action call")).choice(candidates)
-                    sampled.add(occurrence)
+                expected = occurrence
+                sampled.add(occurrence)
             else:
                 forward_selections += 1
         assert select([0, 1, 2, 3], draws, step) == expected
@@ -311,7 +309,7 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
             [keys[doc.record["id"]] for doc in documents], [{0, 1, 2}] * rows, 3, 4, offsets, boundaries)
         gold = [gold_facts(doc, encoded.support, row) for row, doc in enumerate(documents)]
         draws = [SimpleNamespace(own=True, key=keys[doc.record["id"]], lifetimes=(.9,)) for doc in documents]
-        probe = objective.ActionProbe(documents.index(target), 1) if with_probe else None
+        probe = objective.ActionProbe(documents.index(target), Random(11)) if with_probe else None
         torch_rng = torch.get_rng_state()
         objective.own_rollout(process, draws, documents, gold, probe)
         assert torch.equal(torch.get_rng_state(), torch_rng)
@@ -326,8 +324,8 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
         assert clocks[row] is not None
         answers = None
         if probe is not None:
-            assert probe.reused_calls == 1 and probe.chosen_exit == "natural_stop"
-            answers = (probe.chosen.drawn, probe.alternative.drawn, list(history))
+            assert probe.eligible_calls == 2
+            answers = (probe.call, probe.finish_now.drawn, probe.continue_at_mode.drawn, list(history))
         return stream, (values, clocks[row]), answers
 
     alone, reference, answers = run([target])
@@ -342,7 +340,7 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
 
 @pytest.mark.parametrize("choices", [[], [1]])
 @torch.no_grad()
-def test_own_rollout_skips_action_probe_when_only_one_opening_is_legal(monkeypatch, choices):
+def test_own_rollout_samples_populated_stop_even_without_room_for_openings(monkeypatch, choices):
     from dre.head.count import DocumentCountKey
     from dre.head.rules import slot_birth_plan
     from dre.train import objective
@@ -361,18 +359,19 @@ def test_own_rollout_skips_action_probe_when_only_one_opening_is_legal(monkeypat
         decision = replace(pre.decisions[0], openings=int(count == 0))
         birth = slot_birth_plan(existing_slots=count, decision=decision, last=True,
                                 at_call_cap=process.calls[0] + 1 == process.max_calls)
-        return replace(pre, decisions=[decision], births=[birth],
-                       count_law=pre.count_law.new_tensor([[0., 1.]] if not count else [[1.]]))
+        return replace(pre, decisions=[decision], births=[birth])
 
     monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
     monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: list(choices))
-    probe = objective.ActionProbe(0, 0)
+    probe = objective.ActionProbe(0, Random(11))
     draws = [SimpleNamespace(own=True, key=11)]
     facts = [gold_facts(documents[0], encoded.support, 0)]
     objective.own_rollout(process, draws, documents, facts, probe)
     assert process.calls == [len(choices)]
     assert process.counts == [len(choices)]
-    assert probe.call == 0 and probe.chosen is None and probe.alternative is None
+    assert probe.eligible_calls == 1 and probe.call == 1
+    assert probe.continuation_openings == 0
+    assert probe.finish_now.births.last and probe.continue_at_mode.births.last
 
 
 def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monkeypatch):
@@ -716,7 +715,7 @@ def test_no_count_clock_or_action_labels_leave_their_adam_state_unchanged(monkey
     monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: [1] if cap > 1 else [])
     monkeypatch.setattr(objective, "_select_action_probe",
                         lambda docs, order, draws, options, step, seed:
-                        objective.ActionProbe(0, 1) if options["max_calls"] > 2 else None)
+                        objective.ActionProbe(0, Random(11)) if options["max_calls"] > 2 else None)
     documents = [document("abcdef", facts=((0, 1, 1), (1, 2, 2)))]
     first, = training.update(documents)["microbatches"]
     assert first["action_labelled"] == 1

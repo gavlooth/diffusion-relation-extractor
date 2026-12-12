@@ -8,8 +8,6 @@ from time import perf_counter
 import torch
 
 from dre.extract.readout import f1, step_summary
-from dre.extract.reverse import random_key
-from dre.head.count import CountRecord
 from dre.head.rules import slot_birth_plan
 from dre.train.targets import placed_facts
 
@@ -131,7 +129,7 @@ def clock_loss(next_levels, levels, labels):
 
 
 def ordinary_call(process, prepared):
-    """Use the chosen continuation or the inventory mode for a finish row."""
+    """Advance with the legal count mode, even if the stop readout chose to finish."""
     return replace(prepared, births=[slot_birth_plan(existing_slots=count, decision=decision, last=False,
                                                       at_call_cap=False)
                                       for count, decision in zip(process.counts, prepared.decisions, strict=True)])
@@ -162,18 +160,16 @@ def finish_suffix(process, prepared):
 
 @dataclass(frozen=True)
 class ActionLabel:
-    chosen: tuple[int, int, int]
-    alternative: tuple[int, int, int]
+    finish_now: tuple[int, int, int]
+    continue_at_mode: tuple[int, int, int]
 
     @property
     def advantage(self):
-        return f1(*self.alternative) - f1(*self.chosen)
+        return f1(*self.continue_at_mode) - f1(*self.finish_now)
 
 
-def action_label(document, ontology, project, chosen, alternative, siblings):
+def action_label(document, ontology, project, finish_now, continue_at_mode, siblings):
     """Score paired emitted answers using the same sibling draws and legal projector."""
-    if document.trusted_facts is None:
-        return None
     record = document.record
     gold = [(s, o, ontology.native_label(record['source'], r)) for s, o, r in document.trusted_facts]
 
@@ -181,93 +177,52 @@ def action_label(document, ontology, project, chosen, alternative, siblings):
         answer = project([own, *siblings]).result
         return tuple(step_summary(record, answer, ontology, gold)[0]['counts'])
 
-    return ActionLabel(scored(chosen), scored(alternative))
+    return ActionLabel(scored(finish_now), scored(continue_at_mode))
 
 
 @dataclass
 class ActionProbe:
-    """Compare the policy's action with a keyed alternative at one preselected call."""
+    """Keep a uniform sample of reached calls where both stop and continue are legal."""
     owner: int
-    call: int
-    chosen: object = None
-    alternative: object = None
-    reused_calls: int = 0
+    lottery: Random
+    eligible_calls: int = 0
+    selected: object = None
 
-    def alternative_action(self, process, prepared, row):
-        call = process.calls[row]
-        birth = prepared.births[row]
-        if (self.alternative is not None or not process.counts[row] or call + 1 >= process.max_calls
-                or not (call == self.call or call < self.call and birth.last)):
-            return None
-        chosen = -1 if birth.last else birth.newborn_count
-        room = process.max_slots - process.counts[row]
-        logs = prepared.count_log_probabilities[row, :room + 1].detach().double()
-        families = []
-        if chosen != -1:
-            families.append(-1)
-        if chosen != 0 and bool(logs[0].isfinite()):
-            families.append(0)
-        if room:
-            counts = torch.arange(1, room + 1, device=logs.device)
-            # P(prefix=n) = sum_{k>=n} P(count=k)/k. Remove the chosen action
-            # before normalization so tiny but supported alternatives survive.
-            prefix = (logs[1:] - counts.double().log()).flip(0).logcumsumexp(0).flip(0)
-            prefix = prefix.masked_fill(counts == chosen, -torch.inf)
-            if bool(prefix.isfinite().any()):
-                families.append(1)
-        if not families:
-            return None
-        rng = Random(random_key(process.seeds[row], 'alternative action', call))
-        family = rng.choice(families)
-        if family != 1:
-            return family
-        return rng.choices(range(1, room + 1), weights=prefix.softmax(0).tolist())[0]
+    def select(self, process, row):
+        if not process.counts[row] or process.calls[row] + 1 >= process.max_calls:
+            return False
+        self.eligible_calls += 1
+        return self.lottery.randrange(self.eligible_calls) == 0
 
     @torch.no_grad()
-    def begin(self, process, prepared, alternative):
-        """Run the alternate suffix on an isolated copy of the pre-call row."""
-        self.call = process.calls[0]
-        self.chosen_action = -1 if prepared.births[0].last else prepared.births[0].newborn_count
-        self.alternative_openings = alternative
-        self.history = [replace(record, target=None) for record in process.count_history[0]]
-        self.history.append(CountRecord.capture(prepared.count_inputs[0], None))
-        self.scalars = prepared.decision_scalars.detach()
-        self.law = prepared.count_law.detach()
+    def complete(self, stop, continuation):
+        prepared = stop.prepare_call()
+        self.call = stop.calls[0]
+        self.slots = stop.counts[0]
+        self.history = [
+            *stop.stop_history[0],
+            (prepared.document_memory.detach(), prepared.decision_scalars.detach(), prepared.next_levels.detach()),
+        ]
         began = perf_counter()
-        openings = max(0, alternative)
-        next_level = process.model.level_clock(prepared.document_memory, process.levels,
-                                               prepared.decision_scalars, [process.max_calls - self.call], [openings])
-        decision = replace(prepared.decisions[0], openings=openings, next_level=float(next_level[0]))
-        birth = slot_birth_plan(existing_slots=process.counts[0], decision=decision, last=alternative == -1,
-                               at_call_cap=False)
-        self.alternative = finish_suffix(process, replace(prepared, decisions=[decision], births=[birth],
-                                                          next_levels=next_level))
-        self.alternative_exit = process.exits[0]
-        self.alternative_seconds = perf_counter() - began
-
-    def complete(self, process, prepared):
-        began = perf_counter()
-        self.chosen = finish_suffix(process, prepared)
-        self.chosen_exit = process.exits[0]
-        self.chosen_seconds = perf_counter() - began
+        birth = slot_birth_plan(existing_slots=self.slots, decision=prepared.decisions[0],
+                               last=True, at_call_cap=False)
+        self.finish_now = finish_suffix(stop, replace(prepared, births=[birth]))
+        continuation_prepared = ordinary_call(continuation, continuation.prepare_call())
+        self.continue_at_mode = finish_suffix(continuation, continuation_prepared)
+        self.continuation_openings = continuation_prepared.births[0].newborn_count
+        self.continuation_exit = continuation.exits[0]
+        self.seconds = perf_counter() - began
 
     def loss(self, model, label):
-        # Replay the recurrent memory. The legal count law and reward are fixed observations.
-        memory, _, _ = model.count.replay([self.history])
-        scores = model.actions(memory, self.scalars, self.law)[0]
-        finish = scores.new_zeros(())
-        chosen = finish if self.chosen_action == -1 else scores[self.chosen_action]
-        alternate = finish if self.alternative_openings == -1 else scores[self.alternative_openings]
-        return (alternate - chosen - label.advantage).square()
+        state = None
+        for memory, scalars, next_level in self.history:
+            advantage, state = model.actions(memory, scalars, next_level, state)
+        return (advantage[0] - label.advantage).square()
 
     def report(self, label):
-        return dict(call=self.call + 1, existing_slots=self.history[-1].inputs.slots, chosen_action=self.chosen_action,
-                    alternative_action=self.alternative_openings, chosen_counts=label.chosen,
-                    alternative_counts=label.alternative, advantage=label.advantage,
-                    chosen_exit=self.chosen_exit, alternative_exit=self.alternative_exit,
-                    chosen_cap_terminal=self.chosen.births.cap_terminal,
-                    alternative_cap_terminal=self.alternative.births.cap_terminal,
-                    chosen_suffix_calls=self.chosen.call - self.call,
-                    alternative_suffix_calls=self.alternative.call - self.call,
-                    seconds=self.chosen_seconds + self.alternative_seconds,
-                    reused_ordinary_calls=self.reused_calls)
+        return dict(call=self.call + 1, eligible_calls=self.eligible_calls, existing_slots=self.slots,
+                    continuation_openings=self.continuation_openings, finish_now_counts=label.finish_now,
+                    continuation_counts=label.continue_at_mode, advantage=label.advantage,
+                    continuation_exit=self.continuation_exit,
+                    continuation_cap_terminal=self.continue_at_mode.births.cap_terminal,
+                    continuation_suffix_calls=self.continue_at_mode.call - self.call, seconds=self.seconds)

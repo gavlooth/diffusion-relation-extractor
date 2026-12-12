@@ -34,27 +34,29 @@ def decision_scalars(state, valid, counts, levels, calls, log_probabilities, pre
     return torch.cat((progress, details, history), -1), mean, law
 
 
-class MemoryReadout(nn.Module):
-    """All hidden layers read one memory-width vector, never a narrower digest.
-
-    Each scalar gets its own width-wide embedding, summed with separately
+class MemoryInputs(nn.Module):
+    """Each scalar gets its own width-wide embedding, summed with separately
     normalized memory. There is no normalization across unlike scalar kinds.
     """
     def __init__(self, width):
         super().__init__()
         self.norm = nn.LayerNorm(width)
         self.scalar_lifts = nn.ModuleList(nn.Linear(1, width) for _ in DECISION_SCALARS)
+
+    def project(self, memory, scalars):
+        current = self.norm(memory)
+        for index, lift in enumerate(self.scalar_lifts):
+            current = current + F.gelu(lift(scalars[:, index:index+1]))
+        return current
+
+
+class MemoryReadout(MemoryInputs):
+    def __init__(self, width):
+        super().__init__(width)
         self.first = nn.Linear(width, width)
         self.second = nn.Linear(width, width)
         self.output = nn.Linear(width, 1)
 
-    def hidden(self, memory, scalars, correction=None):
-        current = self.norm(memory)
-        for index, lift in enumerate(self.scalar_lifts):
-            current = current + F.gelu(lift(scalars[:, index:index+1]))
-        if correction is not None:
-            current = current + correction
-        return F.gelu(self.second(F.gelu(self.first(current))))
-
-    def forward(self, memory, scalars, correction=None):
-        return self.output(self.hidden(memory, scalars, correction)).squeeze(-1)
+    def forward(self, memory, scalars):
+        current = self.project(memory, scalars)
+        return self.output(F.gelu(self.second(F.gelu(self.first(current))))).squeeze(-1)

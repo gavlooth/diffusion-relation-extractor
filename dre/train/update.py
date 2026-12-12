@@ -289,15 +289,15 @@ class Trainer:
         if fresh:
             circuit_report = dict(completed="retained", pending="retained")
             reasons = []
-            if removed:
+            if "span_band.tail" in fresh:
                 reasons.append("end leaves now condition on a canonical start")
-            if warm_started:
+            if any(name.startswith("keep.") for name in warm_started):
                 reasons.append("subject and object pointer pairs now each share one keep decision")
             if reasons:
                 circuit_report.update(pending="reset", reason=" and ".join(reasons))
                 circuit = dict(circuit, pending=None)
-            if renamed:
-                reasons.append("the stop readout now scores opening actions with new count and clock projections")
+            if any(name.startswith("actions.") for name in fresh):
+                reasons.append("a private recurrent stop readout replaces the previous action scores")
             self.checkpoint_upgrade = dict(
                 source_step=snapshot["next_step"], retained=retained, retired=sorted(retired), fresh=sorted(fresh),
                 warm_started=sorted(warm_started), adamw=adamw, reset_reason=" and ".join(reasons),

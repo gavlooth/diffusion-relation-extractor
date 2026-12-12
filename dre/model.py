@@ -215,26 +215,46 @@ class RelationExtractor(nn.Module):
         if obsolete == AVERAGED_SPAN_PARAMETERS and "span_band.tail" not in tensors:
             fresh["span_band.tail"] = torch.zeros_like(self.span_band.tail)
         renamed = {}
-        if any(name.startswith("trajectory_stop.") for name in tensors):
-            readout = {name for name in expected if name.startswith("actions.readout.")}
-            renamed = {"trajectory_stop." + name.removeprefix("actions."): name for name in readout}
-            new_actions = {name for name in expected if name.startswith("actions.")} - readout
-            new_clock = {name for name in expected if name.startswith("level_clock.opening_lift.")}
-            legacy = {name for name in tensors if name.startswith("trajectory_stop.")}
-            if legacy != renamed.keys() or (readout | new_actions | new_clock) & tensors.keys():
-                raise ValueError("the checkpoint mixes action layouts or lacks the complete stop readout")
-            # Use the same fresh weights for extraction and resume, even after other draws or loads.
-            with torch.random.fork_rng(devices=[]):
-                torch.random.default_generator.manual_seed(self.config["train"]["sampling_seed"])
-                initialized = ActionValues(self.actions.readout.norm.normalized_shape[0]).state_dict()
-            fresh.update({name: initialized[name.removeprefix("actions.")] for name in new_actions})
-            fresh.update({name: torch.zeros_like(expected[name]) for name in new_clock})
         prepared = copy(tensors)
         if "span_band.tail" in fresh:
             for name in obsolete:
                 del prepared[name]
-        for old, new in renamed.items():
-            prepared[new] = prepared.pop(old)
+        recurrent_names = {name for name in expected if name.startswith((
+            "actions.readout.recurrent.", "actions.readout.next_level_lift.",
+        ))}
+        if not recurrent_names & tensors.keys():
+            prior_stop = any(name.startswith("trajectory_stop.") for name in tensors)
+            prefix = "trajectory_stop." if prior_stop else "actions."
+            prior_readout = prefix + "readout."
+            fresh_actions = recurrent_names | {"actions.readout.output.weight"}
+            retained = {name for name in expected if name.startswith("actions.")} - fresh_actions
+            old_readout = {prefix + name.removeprefix("actions.") for name in retained}
+            retired = {prior_readout + name for name in (
+                "first.weight", "first.bias", "second.weight", "second.bias", "output.weight",
+            )}
+            if not prior_stop:
+                retired.update("actions." + name for name in (
+                    "count_basis.0.weight", "count_basis.0.bias", "count_basis.2.weight", "count_basis.2.bias",
+                    "posterior_lift.weight", "posterior_lift.bias", "count_coefficients.weight",
+                    "count_coefficients.bias", "local_coefficients.weight", "local_coefficients.bias",
+                ))
+                retired.update({"level_clock.opening_lift.weight", "level_clock.opening_lift.bias"})
+            prior_actions = {name for name in tensors if name.startswith((
+                "trajectory_stop.", "actions.", "level_clock.opening_lift.",
+            ))}
+            if prior_actions != old_readout | retired:
+                raise ValueError("the checkpoint mixes action layouts or lacks the complete prior action readout")
+            for name in retired:
+                del prepared[name]
+            if prior_stop:
+                renamed = {prefix + name.removeprefix("actions."): name for name in retained}
+                for old, new in renamed.items():
+                    prepared[new] = prepared.pop(old)
+            # Use identical fresh weights for extraction and resume, independent of other draws.
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(self.config["train"]["sampling_seed"])
+                initialized = ActionValues(self.document_memory.width).state_dict()
+            fresh.update({name: initialized[name.removeprefix("actions.")] for name in fresh_actions})
         prepared.update(fresh)
         if prepared.keys() != expected.keys():
             missing = sorted(expected.keys() - prepared.keys())

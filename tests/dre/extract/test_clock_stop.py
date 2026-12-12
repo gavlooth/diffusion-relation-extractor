@@ -1,6 +1,7 @@
 """Corruption-level meaning, paired action labels, gradients and document isolation."""
 
 import math
+from random import Random
 from types import SimpleNamespace
 
 import pytest
@@ -103,8 +104,8 @@ def test_legal_terminal_projection_reverses_the_raw_wrong_tuple_comparison():
     before = _draw(*correct, (wrong, 3, 3, 15, 19), (wrong, 8, 4, 15, 19), (wrong, 9, 3, 15, 19))
     after = _draw(*correct, (wrong, 0, 3, 15, 19), (wrong, 8, 11, 15, 19))
     out = action_label(doc, ontology, project, before, after, [])
-    assert out.chosen == (2, 0, 0)
-    assert out.alternative == (2, 2, 0)
+    assert out.finish_now == (2, 0, 0)
+    assert out.continue_at_mode == (2, 2, 0)
     assert out.advantage < 0
 
 
@@ -112,7 +113,7 @@ def test_losing_right_facts_cannot_be_hidden_by_adding_a_wrong_fact():
     ontology, doc, project, right, wrong = _readout_case()
     a, b = (right, 0, 3, 15, 19), (right, 8, 11, 15, 19)
     out = action_label(doc, ontology, project, _draw(a, b), _draw(a, (wrong, *b[1:])), [])
-    assert out.chosen == (2, 0, 0) and out.alternative == (1, 1, 1)
+    assert out.finish_now == (2, 0, 0) and out.continue_at_mode == (1, 1, 1)
     assert out.advantage == -.5
 
 
@@ -139,7 +140,7 @@ def test_suffix_scores_the_policy_terminal_only(improves):
             decision = OpeningDecision(0., 0, .5)
             birth = slot_birth_plan(existing_slots=1, decision=decision, last=False,
                                     at_call_cap=self.calls[0] + 1 == self.max_calls)
-            return PreparedCall(None, [], [], None, None, [birth], [decision], None, None, None, None)
+            return PreparedCall(None, [], [], None, None, [birth], [decision], None, None, None, None, None)
 
         def apply_openings(self, prepared):
             self.birth = prepared.births[0]
@@ -175,7 +176,7 @@ def test_action_advantage_holds_the_sibling_answer_constant():
     # first answer retains both right facts and the second only one.
     assert action_label(doc, ontology, project, _draw(a), _draw(b), []).advantage == 0
     label = action_label(doc, ontology, project, _draw(a), _draw(b), [sibling])
-    assert label.chosen == (2, 0, 0) and label.alternative == (1, 0, 1)
+    assert label.finish_now == (2, 0, 0) and label.continue_at_mode == (1, 0, 1)
 
 
 @pytest.mark.parametrize('kind', [LevelClock, ActionValues])
@@ -191,9 +192,10 @@ def test_readout_parameters_and_memory_have_correct_gradients(kind):
         for name, value in parameters.items():
             own[name] = values[first:first + value.numel()].reshape(value.shape)
             first += value.numel()
-        args = ((memory, [.7, .4], scalars, [3, 3], [0, 1]) if kind is LevelClock else
-                (memory, scalars, memory.new_tensor([[.1, .9], [.3, .7]])))
-        return functional_call(head, own, args)
+        if kind is LevelClock:
+            return functional_call(head, own, (memory, [.7, .4], scalars, [3, 3]))
+        args = (torch.ones_like(memory), scalars, memory.new_tensor([.3, .7]), memory)
+        return functional_call(head, own, args)[0]
 
     assert_gradients(run, flat, torch.randn(2, 3, dtype=torch.double))
 
@@ -206,7 +208,7 @@ def test_learned_levels_are_strict_even_at_saturated_outputs_and_after_many_call
             clock.readout.output.weight.zero_()
             clock.readout.output.bias.fill_(bias)
         levels = torch.tensor([1., math.ldexp(1., -320)], dtype=torch.double)
-        next_levels = clock(memory, levels, torch.zeros(2, len(DECISION_SCALARS)), [320, 320], [1, 0])
+        next_levels = clock(memory, levels, torch.zeros(2, len(DECISION_SCALARS)), [320, 320])
         assert ((next_levels > 0) & (next_levels < levels)).all()
 
 
@@ -217,44 +219,30 @@ def test_readouts_do_not_mix_documents_or_trajectories():
     changed = memory.clone()
     changed[0] += torch.arange(7)
     scalars = torch.randn(3, len(DECISION_SCALARS))
-    torch.testing.assert_close(clock(memory, [.8, .6, .4], scalars, [3]*3, [0, 1, 2])[1:],
-                               clock(changed, [.8, .6, .4], scalars, [3]*3, [0, 1, 2])[1:])
-    law = torch.rand(3, 4).softmax(-1)
-    torch.testing.assert_close(actions(memory, scalars, law)[1:], actions(changed, scalars, law)[1:])
-    torch.testing.assert_close(actions(memory, scalars, law)[2:], actions(memory[2:], scalars[2:], law[2:]))
+    torch.testing.assert_close(clock(memory, [.8, .6, .4], scalars, [3]*3)[1:],
+                               clock(changed, [.8, .6, .4], scalars, [3]*3)[1:])
+    levels = torch.rand(3)
+    scores, state = actions(memory, scalars, levels, None)
+    other, carry = actions(changed, scalars, levels, None)
+    torch.testing.assert_close(scores[1:], other[1:])
+    torch.testing.assert_close(state[1:], carry[1:])
+    torch.testing.assert_close(scores[2:], actions(memory[2:], scalars[2:], levels[2:], None)[0])
 
 
-@pytest.mark.parametrize("call, selected, existing, mode, finish, expected", [
-    (0, 0, 0, 1, False, {None}),
-    (0, 0, 0, 0, True, {None}),
-    (0, 2, 0, 0, True, {None}),
-    (1, 1, 1, 1, False, {-1, 0}),
-    (1, 2, 1, 1, True, {0, 1}),
-    (1, 2, 1, 1, False, {None}),
-    (1, 0, 1, 1, True, {None}),
-    (3, 3, 1, 1, False, {None}),
-    (3, 3, 1, 1, True, {None}),
-    (1, 1, 2, 0, True, {0}),
-])
-def test_probe_compares_distinct_legal_actions_at_the_selected_call_or_earlier_finish(
-    call, selected, existing, mode, finish, expected,
-):
-    process = SimpleNamespace(calls=[call], counts=[existing], max_calls=4, max_slots=2, seeds=[13])
-    decision = OpeningDecision(float(mode), mode, .5)
-    birth = slot_birth_plan(existing_slots=existing, decision=decision, last=finish, at_call_cap=call == 3)
-    logs = torch.full((1, 3 - existing), -1000., dtype=torch.double)
-    logs[0, mode] = 0.
-    prepared = SimpleNamespace(decisions=[decision], births=[birth], count_law=logs.exp(),
-                               count_log_probabilities=logs)
-    probe = ActionProbe(0, selected)
-    action = probe.alternative_action(process, prepared, 0)
-    assert action in expected
-    assert action == probe.alternative_action(process, prepared, 0)
+def test_probe_only_samples_reached_populated_calls_with_a_real_choice():
+    process = SimpleNamespace(calls=[0], counts=[0], max_calls=3)
+    probe = ActionProbe(0, Random(13))
+    assert not probe.select(process, 0)
+    process.counts, process.calls = [1], [1]
+    assert probe.select(process, 0)
+    process.calls = [2]
+    assert not probe.select(process, 0)
+    assert probe.eligible_calls == 1
 
 
-@pytest.mark.parametrize("existing, expected_openings, finish", [(0, 0, True), (1, 1, False)])
+@pytest.mark.parametrize("existing, expected_openings, finish", [(0, 0, True), (1, 0, False)])
 @torch.no_grad()
-def test_zero_count_mode_finishes_only_the_empty_row_when_actions_favor_growth(
+def test_zero_count_mode_finishes_only_the_empty_row_when_stopping_favors_continuation(
     monkeypatch, existing, expected_openings, finish,
 ):
     from dre.train.objective import _resized
@@ -272,82 +260,42 @@ def test_zero_count_mode_finishes_only_the_empty_row_when_actions_favor_growth(
         logs[:, 0] = 0.
         return logs.log_softmax(-1), updated
 
-    def favor_one(memory, scalars, law):
-        scores = torch.zeros_like(law)
-        scores[:, 1] = 1.
-        return scores
+    def favor_continuation(memory, scalars, next_level, previous):
+        return memory.new_ones(memory.shape[0]), previous
 
     monkeypatch.setattr(model.count, "read", zero_mode)
-    monkeypatch.setattr(model.actions, "forward", favor_one)
+    monkeypatch.setattr(model.actions, "forward", favor_continuation)
     prepared = process.prepare_call()
     assert prepared.births[0].newborn_count == expected_openings
     assert prepared.births[0].last == finish
     if finish:
-        assert ActionProbe(0, 1).alternative_action(process, prepared, 0) is None
         process.step()
         assert process.exits == ["natural_stop"]
 
 
 def test_paired_finish_preserves_the_original_trajectory_and_fits_the_signed_difference():
-    from dre.train.objective import _probe_call, _resized
+    from dre.train.objective import _copy_probe_row, _resized
 
     model, process = small_process(13)
     process.max_calls = 3
     _resized(process, [1])
-    probe = ActionProbe(0, 0)
+    probe = ActionProbe(0, Random(13))
+    process.stop_history = [[]]
     with torch.no_grad():
         model.actions.readout.output.weight.zero_()
         model.actions.readout.output.bias.fill_(-.25)
         prepared = process.prepare_call()
         values = process.state.values.clone()
         key = process.generators[0].get_state()
-        probe.begin(*_probe_call(process, 0, prepared), -1)
-        probe.complete(*_probe_call(process, 0, prepared))
-    assert probe.alternative.call == 1 and probe.chosen.call == 3
+        probe.complete(_copy_probe_row(process, 0), _copy_probe_row(process, 0))
+    assert probe.finish_now.call == 1 and probe.continue_at_mode.call == 3
     assert process.calls == [0] and torch.equal(process.state.values, values)
     assert torch.equal(process.generators[0].get_state(), key)
     lost_right = ActionLabel((2, 0, 0), (1, 1, 1))
     loss = probe.loss(model, lost_right)
-    assert loss.item() == pytest.approx((-.25 - (-.5)) ** 2)
+    assert loss.item() == pytest.approx((.25 - (-.5)) ** 2)
     loss.backward()
-    assert model.actions.readout.output.bias.grad.item() == pytest.approx(.5)
-
-
-def test_positive_alternative_recomputes_its_clock_and_learns_from_a_count_contrast(monkeypatch):
-    from dre.train import labels_clock
-    from dre.train.objective import _probe_call, _resized
-
-    model, process = small_process(23)
-    process.max_calls = 3
-    process.max_slots = 3
-    _resized(process, [1])
-    probe = ActionProbe(0, 0)
-    with torch.no_grad():
-        model.actions.readout.output.weight.zero_()
-        model.actions.readout.output.bias.fill_(-.25)
-        model.level_clock.opening_lift.weight.fill_(1.)
-        prepared = process.prepare_call()
-        chosen = prepared.births[0].newborn_count
-        alternative = 2 if chosen == 1 else 1
-        expected = model.level_clock(prepared.document_memory, process.levels,
-                                     prepared.decision_scalars, [3], [alternative])
-        assert not torch.equal(prepared.next_levels, expected)
-        calls = []
-        run = labels_clock.run_call
-
-        def capture(own, pre):
-            calls.append((pre.births[0].newborn_count, pre.births[0].next_level))
-            return run(own, pre)
-
-        monkeypatch.setattr(labels_clock, "run_call", capture)
-        probe.begin(*_probe_call(process, 0, prepared), alternative)
-        assert calls[0] == (alternative, expected.item())
-        assert process.counts == [1] and process.calls == [0]
-    loss = probe.loss(model, ActionLabel((0, 1, 1), (1, 0, 0)))
-    loss.backward()
-    assert model.actions.local_coefficients.weight.grad.abs().sum() > 0
-    assert model.actions.readout.output.bias.grad.item() == 0
-    assert model.count.count_readout_output.weight.grad is None
+    assert model.actions.readout.output.bias.grad.item() == pytest.approx(-1.5)
 
 
 def test_unknown_documents_have_no_clock_loss_and_memory_keeps_its_gradient():
@@ -356,7 +304,7 @@ def test_unknown_documents_have_no_clock_loss_and_memory_keeps_its_gradient():
     scalars = torch.randn(2, len(DECISION_SCALARS))
     clock = LevelClock(4)
     levels = [.8, .6]
-    loss = clock_loss(clock(memory, levels, scalars, [3, 3], [1, 0]), levels, [ClockLabel(.3, 2, 5), None])
+    loss = clock_loss(clock(memory, levels, scalars, [3, 3]), levels, [ClockLabel(.3, 2, 5), None])
     loss.sum().backward()
     assert memory.grad[0].abs().sum() > 0
     assert torch.equal(memory.grad[1], torch.zeros(4))
@@ -395,6 +343,6 @@ def test_saturated_clock_keeps_a_strict_grid_through_the_machine_call_allowance(
         memory, scalars = torch.zeros(1, 3), torch.zeros(1, len(DECISION_SCALARS))
         current = torch.ones(1, dtype=torch.double)
         for remaining in range(320, 0, -1):
-            successor = clock(memory, current, scalars, [remaining], [0])
+            successor = clock(memory, current, scalars, [remaining])
             assert 0 < float(successor) < float(current)
             current = successor

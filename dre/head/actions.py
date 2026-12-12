@@ -1,59 +1,45 @@
-"""Choose an opening count or finish relative to the value of an immediate readout.
+"""Choose the count mode and read the value of continuing with it.
 
-Extra decoder adaptation to S1/S2. The action changes the next canvas and
-level. The denoiser and circuit still decide the contents and their scores.
+The count and stop decisions set the next canvas and whether to run another
+call. The circuit still determines fact contents and scores.
 """
-
-import math
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
-from dre.head.trajectory import MemoryReadout
+from dre.head.trajectory import MemoryInputs
+
+
+class FinishReadout(MemoryInputs):
+    def __init__(self, width):
+        super().__init__(width)
+        self.next_level_lift = nn.Linear(1, width)
+        self.recurrent = nn.GRUCell(width, width)
+        self.output = nn.Linear(width, 1)
+
+    def forward(self, memory, scalars, next_level, previous):
+        current = self.project(memory.detach(), scalars.detach())
+        current = current + F.gelu(self.next_level_lift(next_level.detach().to(current).unsqueeze(-1)))
+        state = self.recurrent(current, previous)
+        return -self.output(state).squeeze(-1).double(), state
 
 
 class ActionValues(nn.Module):
-    """Signed advantages for continuing with each count, relative to finish."""
+    """Signed advantage of continuing with the count mode over finishing."""
 
     def __init__(self, width):
         super().__init__()
-        self.readout = MemoryReadout(width)
-        with torch.random.fork_rng(devices=[]):
-            self.count_basis = nn.Sequential(nn.Linear(2, width), nn.GELU(),
-                                             nn.Linear(width, width), nn.GELU())
-            self.posterior_lift = nn.Linear(width, width)
-            self.count_coefficients = nn.Linear(width, width)
-            self.local_coefficients = nn.Linear(width, 3)
-        self.count_scale = math.sqrt(width)
-        for layer in (self.posterior_lift, self.count_coefficients, self.local_coefficients):
-            nn.init.zeros_(layer.weight)
-            nn.init.zeros_(layer.bias)
+        self.readout = FinishReadout(width)
 
-    def forward(self, memory, scalars, law):
-        law = law.detach().double()
-        counts = torch.arange(law.shape[-1], dtype=memory.dtype, device=memory.device)
-        basis = self.count_basis(torch.stack((counts.log1p(), (counts == 0).to(counts.dtype)), dim=-1))
-        hidden = self.readout.hidden(memory, scalars, self.posterior_lift(law.to(basis.dtype) @ basis))
-        advantage = -self.readout.output(hidden).double()
-        cumulative = law.cumsum(-1)
-        local = torch.stack((law, cumulative, 1 - cumulative), dim=-1).to(hidden.dtype)
-        residual = self.count_coefficients(hidden) @ basis.T / self.count_scale
-        residual = residual + torch.einsum("bi,bni->bn", self.local_coefficients(hidden), local)
-        # Form the relative mass first so the mode inherits the exact old advantage.
-        return advantage + (law - law.amax(-1, keepdim=True)) + residual.double()
+    def forward(self, memory, scalars, next_level, previous):
+        return self.readout(memory, scalars, next_level, previous)
 
 
 @torch.no_grad()
-def choose_opening_actions(scores, law, existing, max_slots, at_call_cap):
-    """Use the inventory before any slots exist, then score changes to existing slots."""
-    mode = law.argmax(dim=-1)
-    empty = existing == 0
-    choices = torch.arange(scores.shape[-1], device=scores.device)
-    legal = choices <= (max_slots - existing)[:, None]
-    best_value, best_count = scores.masked_fill(~legal, -torch.inf).max(dim=-1)
-    mode_value = scores.gather(1, mode[:, None]).squeeze(1)
-    value = torch.where(at_call_cap, mode_value, best_value)
-    finish = torch.where(empty, mode == 0, value <= 0)
-    # Finish and ceiling calls retain the ordinary count for counterfactual clock training.
-    use_mode = empty | at_call_cap | finish | (mode_value == best_value)
-    return torch.where(use_mode, mode, best_count), finish
+def choose_opening_actions(advantage, law, existing, max_slots):
+    """Open the legal count mode and let empty canvases follow inventory."""
+    counts = torch.arange(law.shape[-1], device=law.device)
+    mode = law.masked_fill(counts > (max_slots - existing)[:, None], -torch.inf).argmax(-1)
+    finish = torch.where(existing == 0, mode == 0, advantage <= 0)
+    return mode, finish
