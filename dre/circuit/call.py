@@ -21,7 +21,8 @@ import torch
 from dre.circuit import programs as program_rows
 from dre.circuit.evidence import FIELDS, RELATION, ChainEvidence, Hidden, Point, Points, Values, conjunction
 from dre.circuit.keyed_end import KeyedEnds
-from dre.circuit.log_space import NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum, split_shift, take_rows
+from dre.circuit.log_space import (NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum, split_shift,
+                                  split_slot_shift, take_rows)
 from dre.circuit.transfer import Gates, Transfer, initial_law
 
 
@@ -556,18 +557,16 @@ class ChainCall:
         gates = gated.log[:, :, 0].unbind(1)
         norms = gated.norm[:, :, 0].unbind(1)
         emissions = emission.unbind(1)
-        pads = self.padded().unsqueeze(-1).unbind(1)
+        pads = self.padded().unbind(1)
         entry, out, shifts = [], [], [start_shift]
-        for q in range(self.slots):
+        for q, (pad, local, gate, norm) in enumerate(zip(pads, emissions, gates, norms, strict=True)):
             before = x
-            pad = pads[q]
             if q > 0:
-                x, shift = split_shift(transfer.forward_message(0, x, gates[q], norms[q]))
-                shifts.append(shift.masked_fill(pad.squeeze(-1), 0.))
+                x, shift = split_slot_shift(transfer.forward_message(0, x, gate, norm), pad)
+                shifts.append(shift)
             entry.append(x)
-            x, shift = split_shift(x + emissions[q])
-            shifts.append(shift.masked_fill(pad.squeeze(-1), 0.))
-            x = torch.where(pad, before, x)
+            x, shift = split_slot_shift(x, pad, emission=local, previous=before)
+            shifts.append(shift)
             out.append(x)
         scale = torch.stack(shifts, 1).sum(1, dtype=torch.float64)
         if boundary is not None:

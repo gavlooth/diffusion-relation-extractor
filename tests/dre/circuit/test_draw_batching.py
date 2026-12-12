@@ -10,7 +10,7 @@ import query_oracle
 from dre.circuit.draws import _draw_values, categorical, per_document, sample
 from dre.circuit.evidence import ChainEvidence, Point, Points, Values
 from dre.circuit.oracle import Toy
-from dre.circuit.queries import SlotQuery, canonical_marginals, condition_pass, posterior, slot_queries
+from dre.circuit.queries import SlotQuery, _sweep, canonical_marginals, condition_pass, posterior, slot_queries
 from test_log_evidence import conditions
 
 
@@ -49,6 +49,34 @@ def batch_call(seed, dtype, soft=True, **shape):
         elif isinstance(value, list) and value and isinstance(value[0], torch.Tensor):
             changes[field.name] = [torch.cat([v.to(dtype)] * 3, 0) if field.name in ('potentials', 'soft') else v.to(dtype) for v in value]
     return toy, replace(call, counts=[2, 1, 0], **changes)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_detached_cuda_sweep_preserves_chain_messages_and_padding(dtype):
+    _, call = batch_call(180, dtype, states=64, groups=8)
+    call = on_device(call, "cuda")
+    evidence = [ChainEvidence.hidden(count) for count in call.counts]
+    start = call.initial_gates.new_zeros(3, call.states)
+    end = start.clone()
+    start[1] = -torch.inf
+    end[2, 1] = torch.nan
+    boundary = start, end
+    transfer = call.transfer()
+    gated = transfer.gated(call.gates)
+    conditioned = call.conditioned(evidence)
+    inputs = call.inputs(evidence, conditioned, transfer, gated)
+    args = call, evidence, evidence, conditioned, transfer, gated, inputs, boundary
+    expected = _sweep(*args)
+    with torch.no_grad():
+        actual = _sweep(*args)
+    torch.testing.assert_close(
+        (actual.entry, actual.after, actual.outside_scale, actual.forward.log_evidence, actual.forward.out,
+         actual.forward.shifts),
+        (expected.entry, expected.after, expected.outside_scale, expected.forward.log_evidence, expected.forward.out,
+         expected.forward.shifts),
+        rtol=0, atol=0, equal_nan=True)
 
 
 @pytest.mark.parametrize("offset", [-2048., -float(2**27)])

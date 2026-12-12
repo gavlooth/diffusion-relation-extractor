@@ -19,6 +19,67 @@ def _max_with_nan(x, y):
 
 
 @tr.jit
+def _subtract_normaliser(Message, Norm, Out, STATES: tl.constexpr,
+                         message_row_stride, message_state_stride: tl.constexpr,
+                         norm_row_stride, norm_state_stride: tl.constexpr, TILE: tl.constexpr):
+    row = tl.program_id(0)
+    state = tl.program_id(1) * TILE + tl.arange(0, TILE)
+    valid = state < STATES
+    value = tl.load(Message + row * message_row_stride + state * message_state_stride, valid, 0.)
+    norm = tl.load(Norm + row * norm_row_stride + state * norm_state_stride, valid, 0.)
+    infinite = tl.abs(norm) == float("inf")
+    adjusted = value - tl.where(infinite, 0., norm)
+    tl.store(Out + row * STATES + state, tl.where(infinite & (value == value), -float("inf"), adjusted), valid)
+
+
+def subtract_normaliser(message, normaliser):
+    """Subtract finite transition normalisers while preserving invalid and impossible messages."""
+    rows, states = message.shape
+    output = torch.empty(message.shape, dtype=message.dtype, device=message.device)
+    tile = min(tr.next_power_of_2(states), 256)
+    _subtract_normaliser[(rows, tr.cdiv(states, tile))](
+        message, normaliser, output, states, *message.stride(), *normaliser.stride(), tile)
+    return output
+
+
+@tr.jit
+def _shift_slot(Message, Padded, Emission, Previous, Out, Scale, STATES: tl.constexpr,
+                message_row_stride, message_state_stride: tl.constexpr, pad_stride,
+                emission_row_stride, emission_state_stride: tl.constexpr,
+                previous_row_stride, previous_state_stride: tl.constexpr,
+                ADD_EMISSION: tl.constexpr, RESTORE_PADDED: tl.constexpr, TILE: tl.constexpr):
+    row = tl.program_id(0)
+    state = tl.arange(0, TILE)
+    valid = state < STATES
+    value = tl.load(Message + row * message_row_stride + state * message_state_stride, valid, -float("inf"))
+    if ADD_EMISSION:
+        emission = tl.load(Emission + row * emission_row_stride + state * emission_state_stride, valid, 0.)
+        value = (value + emission).to(Message.dtype.element_ty)
+    peak = tl.reduce(value, 0, _max_with_nan)
+    shift = tl.where(tl.abs(peak) == float("inf"), 0., peak)
+    centered = value - shift
+    padded = tl.load(Padded + row * pad_stride)
+    if RESTORE_PADDED:
+        previous = tl.load(Previous + row * previous_row_stride + state * previous_state_stride, valid, 0.)
+        centered = tl.where(padded, previous, centered)
+    tl.store(Out + row * STATES + state, centered, valid)
+    tl.store(Scale + row, tl.where(padded, 0., shift))
+
+
+def shift_slot(message, padded, emission, previous):
+    """Center one slot's messages and make a padded step contribute zero scale."""
+    rows, states = message.shape
+    output = torch.empty(message.shape, dtype=message.dtype, device=message.device)
+    scales = message.new_empty(rows)
+    emission_strides = emission.stride() if emission is not None else (0, 0)
+    previous_strides = previous.stride() if previous is not None else (0, 0)
+    _shift_slot[(rows,)](
+        message, padded, emission, previous, output, scales, states, *message.stride(), padded.stride(0),
+        *emission_strides, *previous_strides, emission is not None, previous is not None, tr.next_power_of_2(states))
+    return output, scales
+
+
+@tr.jit
 def _shift_mass(X, TOP, MASS, rows, sx0, sx1, sx2, sm0, sm1, sm2,
                 VALUES: tl.constexpr, R: tl.constexpr, V: tl.constexpr):
     batch = tl.program_id(1)

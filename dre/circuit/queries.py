@@ -16,7 +16,7 @@ from dre.circuit.call import ChainCall, Conditioned, Forward, Inputs, point_set_
 from dre.circuit.draws import categorical
 from dre.circuit.evidence import FIELDS, RELATION, ChainEvidence, Hidden, Point, Points, Values
 from dre.circuit.log_space import (NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum, segment_log_sum,
-                                   segment_offsets, split_shift)
+                                   segment_offsets, split_shift, split_slot_shift)
 from dre.circuit.transfer import Gates, Transfer
 
 ROLE_FIELDS = ((1, 2), (3, 4))
@@ -103,17 +103,18 @@ def _sweep(call, condition, evidence, conditioned, transfer, gated, inputs, boun
                              empty, forward.log_evidence.new_empty(documents, 0))
     end = call.gates.new_zeros(documents, states) if boundary is None else boundary[1]
     beta, end_shift = split_shift(end)
-    padded = call.padded()
-    gates = gated.log[:, :, 0]
+    pads = call.padded().unbind(1)
+    gates = gated.log[:, :, 0].unbind(1)
+    norms = gated.norm[:, :, 0].unbind(1)
+    emissions = forward.emission.unbind(1)
     after, shifts = [None] * slots, [end_shift]
     for q in reversed(range(slots)):
         after[q] = beta
         if q > 0:
-            moved = transfer.backward_message(0, forward.emission[:, q] + beta, gates[:, q], gated.norm[:, q, 0])
-            moved, shift = split_shift(moved)
+            moved = transfer.backward_message(0, emissions[q] + beta, gates[q], norms[q])
             # A padded slot is an identity: the last real slot meets `end` directly.
-            shifts.append(shift.masked_fill(padded[:, q], 0.))
-            beta = torch.where(padded[:, q].unsqueeze(-1), beta, moved)
+            beta, shift = split_slot_shift(moved, pads[q], previous=beta)
+            shifts.append(shift)
     entry_scale = torch.stack(forward.shifts[:-1], 1).cumsum(1, dtype=torch.float64)[:, ::2]
     after_scale = torch.stack(shifts, 1).cumsum(1, dtype=torch.float64).flip((1,))
     return ConditionPass(call, evidence, condition, conditioned, transfer, gated, inputs, forward,

@@ -19,6 +19,16 @@ from dre.circuit.log_space import NEG_INF, ProductTable, finite, log_product, lo
 GATED_ELEMENTS = 1 << 26
 
 
+def _subtract_normaliser(message, normaliser):
+    if (message.is_cuda and message.numel() and not torch.is_grad_enabled()
+            and message.dtype in (torch.float32, torch.float64)
+            and message.shape == normaliser.shape and message.dtype == normaliser.dtype):
+        from dre.circuit._cuda_product import subtract_normaliser
+
+        return subtract_normaliser(message, normaliser)
+    return (message - finite(normaliser)).masked_fill(normaliser.isinf() & ~message.isnan(), NEG_INF)
+
+
 @dataclass
 class Gates:
     """Centered transition gates (shared or per edge) and their matching log normalisers."""
@@ -106,11 +116,11 @@ class Transfer:
         A state without any supported transition (n = 0) has no mass (`Gated::backward_output`).
         """
         moved = self._chunked(edge, y, gates, backward=True)
-        return (moved - finite(normaliser)).masked_fill(normaliser.isinf() & ~moved.isnan(), NEG_INF)
+        return _subtract_normaliser(moved, normaliser)
 
     def forward_message(self, edge: int, x: torch.Tensor, gates: torch.Tensor, normaliser: torch.Tensor) -> torch.Tensor:
         """log Σ_z e^{x(z)} K_e(z, z') per row (`Gated::forward_message`)."""
-        x = (x - finite(normaliser)).masked_fill(normaliser.isinf() & ~x.isnan(), NEG_INF)
+        x = _subtract_normaliser(x, normaliser)
         return self._chunked(edge, x, gates, backward=False)
 
 
