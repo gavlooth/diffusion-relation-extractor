@@ -1,6 +1,6 @@
 # Documentation
 
-Start with [soft diffusion](references/soft_diffusion.md): sources, D1–D10, owner decisions and mechanism history. The [PyTorch port plan](pytorch_port_plan.md) lists implemented parts and remaining work.
+For the whole model in one file, read [architecture](architecture.md). For the binding contract, start with [soft diffusion](references/soft_diffusion.md): sources, D1–D10, owner decisions and mechanism history. The [PyTorch port plan](pytorch_port_plan.md) lists implemented parts and remaining work.
 
 ## Python model references
 
