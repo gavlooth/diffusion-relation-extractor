@@ -1,0 +1,45 @@
+{
+  "id": "H192-next-stop-label",
+  "created": "2026-12-12T19:16:30Z",
+  "status": "registered",
+  "claim": "On the 15 full H184 documents, forcing the next reachable early stop to continue should yield nonzero extra pooled F1 labels on several documents. This measures availability only.",
+  "mechanism": "At 7932d0ef dre/train/labels_clock.py ActionProbe.complete and loss (198–233) score only one decision. Reuse its mode continuation at a call-2 natural stop. Where call 3 also naturally stops, compare that same finish to continuing from a copy with intact history, then follow the policy. dre/train/objective.py:297–343 clones rows, generators and histories and scores with fixed siblings. No inference changes.",
+  "cost_first": "Archived 13175 single update 68.05 s including one probe, 41.57 GB. Before scoring, time original and extra suffix and 512-wide GRU replay with backward on reached states, CUDA synchronized with allocator peak. No new model weights. Cap full probe at 20 minutes. Hardest training replays required before any launch.",
+  "design": "Use 13175 migrated GRU, eval mode, supplied H191 full roster in order, training projector and trusted scoring facts, trajectory zero seeded by random_key(checkpoint seed, record hash), training action sibling seeds, same pooled siblings across all answers. The older H191 reports used joint decisions and cannot supply these states. Keep 15 rows, empty or ineligible rows zero. Require populated natural stops at both calls 2 and 3, room for another call each time, never a forced exit. Fork identical call-3 state with full private history and independent RNG copies. Reuse the call-3 terminal as the call-2 alternative. Save signed changes, eligibility, lengths, first and last counts and ties. Compare exact integer F1 fractions, empty denominator scores one. Synthetic tp encodes additional nonzero labels only, baseline zero. Evaluate with paired document bootstrap.",
+  "interpretation": "A positive interval indicates additional nonzero labels on this cohort only. Keep eligible ties and average the two squared losses per sampled occurrence, retain original single loss elsewhere. Sampling, sibling pooling, first and terminal circuit draws and D1–D11 unchanged. No quality, deployment or training decision.",
+  "confounders": [
+    "Cold GRU and one random stream per document. Continued answers can change by chance.",
+    "Logical projection can hide changes in latent facts. The comparison measures availability on natural stops only."
+  ],
+  "signature": [
+    {
+      "metric": "tp",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 18,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h192/original.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h192/extra.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification review required exact fractions, ineligible zero rows, retained signed counts, cloned history and streams, common sibling draws, separate suffix and replay timing and equal per-document loss weight."
+  },
+  "decision": null
+}
