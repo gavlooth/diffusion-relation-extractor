@@ -1,0 +1,44 @@
+{
+  "id": "H193-decision-inputs",
+  "created": "2026-12-12T20:36:27.741Z",
+  "status": "registered",
+  "claim": "After widening inputs, some populated stop decisions should respond to pairing keep memories with the correct slot feedback. This tests connectivity only.",
+  "mechanism": "At 1eb250a5 dre/head/memory.py lifts 18 scalars, trajectory.py sums 12 observations and revision.py sums projected content. Concatenate raw and widened groups, add changes in missing and unresolved shares, read the full legal count law, attend to previous keep states within documents and from the stop GRU. Keep the training call ceiling independent of validation.",
+  "cost_first": "Before quality or launch compare largest tensor forward and backward plus scanned hardest batches and extraction with 1eb250a5 at 13188. Record synchronized seconds and peak bytes. No deployment decision here.",
+  "design": "Replay the same recorded 13188 full H184 histories with each model's own recurrence. Rotate whole feedback rows within documents among valid slots only. Compare absolute change in advantage with both identical replay and joint key plus feedback rotation noise. Report eligible histories and paired bootstrap over per-document fractions above both noise measurements, zero for ineligible documents. Encode rates in tp.",
+  "interpretation": "Check that feedback coefficients are active first. A positive interval shows connectivity only. No F1 or learned use inferred. Report first and last quality together for validation.",
+  "confounders": [
+    "New parameters start untrained. Tied slots may make rotation invisible."
+  ],
+  "signature": [
+    {
+      "metric": "tp",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 18,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h193/original.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h193/expanded.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent review incorporated matched histories, own recurrence, intact slot rows, joint rotation noise, eligibility and zero rows. Verify active input weights."
+  },
+  "decision": null
+}
