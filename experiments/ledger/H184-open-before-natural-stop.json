@@ -1,0 +1,67 @@
+{
+  "id": "H184-open-before-natural-stop",
+  "created": "2026-12-12T09:24:28Z",
+  "status": "registered",
+  "claim": "At failed full validation checkpoint 12965, admitting positive counts before natural stop restores correct extractions. Expect first-call F1 near the previous 0.1 and positive final F1 instead of zero. This diagnoses the frozen failure only.",
+  "mechanism": "Allow natural stop on nonpositive learned advantage when slots exist or the count proposal is zero. At an empty state with positive count, open the proposed slots, using ordinary diffusion unless at the machine call limit, which keeps its existing completion. Replace unconditional termination. Keep EMPTY, D1–D11, count law, subsequent learned stopping and random streams. Skip unavailable selected stop comparisons without moving them later. Allow an earlier legal natural stop before the selected index. A cap can complete a continuation but cannot start one.",
+  "alternatives": [
+    "Unchanged training has no implementation cost but all positive initial proposals remain suppressible between sparse stop labels.",
+    "Opening on a natural final call avoids another call but changes the finish action and gives newborns no revision opportunity.",
+    "Require an ordinary positive opening when possible. Reuse existing transitions with no new tensor shapes or parameters. Extra calls cost time on previously empty exits."
+  ],
+  "cost_first": "Inspect archived forward/backward updates on real hardest token, span, fact, slowest and stop-probe batches including positive openings, sibling and suffix work, memory and document counts. Repeat on the proposed build before production. Time the entire extraction. Profile slower work and reject unsupported memory or dropped documents.",
+  "diagnostic": "Offline inspect positive suppressed counts and historical training probe counts first. Then rerun frozen full validation with the sole changed decision. Compare all initial raw advantages, counts and levels on identical inputs, trace actual births into the circuit and exits. Abort on changed upstream decisions, timeout, skipped documents or missing coverage. Report first/last F1 and fixed gold likelihood. Diagnostic trajectories are nested within 15 documents. Freeze both policy source hashes and report hashes with the result.",
+  "confounders": [
+    "No comparison of training trends or superiority to historical high scores. Historical pre-collapse F1 is descriptive.",
+    "A nonnegative TP guard cannot establish equivalence. The paired interval samples documents only.",
+    "More calls can increase false positives and latency. Empty targets can make likelihood unavailable."
+  ],
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "tp",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 5,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/gpu-merge-JzHuiBGj/latest-full.json",
+        "sha256": "f74e02fa1ee073c90bdca4bf636e1eb41a9599c1f8c591fbb1e0d70731adc4d4"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/gpu-merge-JzHuiBGj/opened-full.json"
+      },
+      "differs": [
+        "evaluator"
+      ],
+      "report_identities": {
+        "control": {
+          "model_sha256": "bb3a1aacd8267cacf84efd4020f27d033271b2c93ff25cf310ab5270a5bee597",
+          "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47"
+        },
+        "treatment": {
+          "model_sha256": "bb3a1aacd8267cacf84efd4020f27d033271b2c93ff25cf310ab5270a5bee597",
+          "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47"
+        }
+      }
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification review incorporated. Check positive and long-path costs, distinguish skipped probes from unreached probes, preserve cap behavior, pin both arms and compare predecision values. Interpret the paired result only as a frozen extraction repair."
+  },
+  "decision": null
+}
