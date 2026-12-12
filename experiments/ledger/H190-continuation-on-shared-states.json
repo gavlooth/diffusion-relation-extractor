@@ -1,0 +1,46 @@
+{
+  "id": "H190-continuation-on-shared-states",
+  "created": "2026-12-12T18:05:00Z",
+  "status": "registered",
+  "claim": "On identical populated pre-call states reached at 13170, the 13170 action weights should choose to continue more often than at 13087. Expect tens of percentage points if delayed stopping comes mainly from action scores.",
+  "mechanism": "Score the 13087 and 13170 actions.* weights on identical document memory, scalars and legal count probabilities from 13170. In dre/head/actions.py:39-60 the winning legal score above zero continues a populated trajectory. dre/extract/reverse.py:159-186 supplies those tensors and chooses the action before clock and slot updates. dre/train/objective.py:454-547 runs compacted training trajectories up to natural finish or the last sampled prefix.",
+  "cost_first": "No new model or training. Existing logged timings first. Run the fixed checkpoint on spare DGX CPU cores without compilation or GPU access. Limit setup, frozen replay and scoring to 20 minutes total. Report failure if incomplete.",
+  "design": "Use the full fixed 15 H184 validation documents with four standard trajectories each. Record every active populated pre-call decision including natural finish, except forced last calls at the machine limit. Flag full slots separately. Confirm strict weights, finite scores, 13170 agreement with actual finish and openings, complete trajectory coverage and nonzero denominator. Count continue as tp and finish as fp solely to measure continue share. Use paired document resampling on the same states. No extraction accuracy metric. Report paired choice counts, calls, slot changes, and trajectory lengths. Explore the old and new finish-relative intercept and count residual crossed on fixed laws, including interaction.",
+  "interpretation": "Require the paired interval to exclude zero in the predicted direction. This tests the contribution of the action weights conditional on late states. No production change, counterfactual runtime, training attribution to individual updates or quality decision follows.",
+  "confounders": [
+    "Current trajectories determine reachability and longer ones contribute more states. Each alternative decision reuses the actual state without changing the next one.",
+    "CPU and GPU arithmetic and draw streams can differ. Held-out states need not reflect training batch composition or sampled prefix lengths.",
+    "The checkpoints include changes to the memory and count inputs. Holding them at 13170 cannot measure independent drift of those inputs."
+  ],
+  "signature": [
+    {
+      "metric": "precision",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 18,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h190/early.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h190/late.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification review substituted paired continuation share for censored first-stop lengths, required terminal inclusion and exclusion of forced calls, factual replay checks, paired counts, coverage and separate interaction analysis."
+  },
+  "decision": null
+}
