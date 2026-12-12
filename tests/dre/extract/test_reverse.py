@@ -100,8 +100,8 @@ def test_ordinary_keep_commits_a_due_role_as_one_proposal(role, start):
     process.slots = SlotLayout.from_rows([[(0, 0)]], process.encoded.layout)
     values = torch.tensor([[[1, -1, -1, -1, -1]]])
     process.state = FieldState(values, values >= 0)
-    model.trajectory_stop.readout.output.weight.zero_()
-    model.trajectory_stop.readout.output.bias.fill_(-1)
+    model.actions.readout.output.weight.zero_()
+    model.actions.readout.output.bias.fill_(-1)
     model.keep.decision_output.bias.fill_(-1)
     model.keep.decision_output.bias[role] = 1
     model.keep.set_check_output.bias.fill_(1)
@@ -137,8 +137,8 @@ def test_ordinary_keep_waits_after_a_start_replacement_or_pair_release(release_p
     values = torch.tensor([[[1, 0, 1 if release_pair else -1, 2, 3]]])
     supplied = torch.zeros_like(values, dtype=torch.bool)
     process.state = FieldState(values, supplied)
-    model.trajectory_stop.readout.output.weight.zero_()
-    model.trajectory_stop.readout.output.bias.fill_(-1)
+    model.actions.readout.output.weight.zero_()
+    model.actions.readout.output.bias.fill_(-1)
     model.keep.decision_output.bias.fill_(1)
     prepared = process.prepare_call()
     assert not prepared.births[0].last
@@ -162,8 +162,8 @@ def test_hidden_fields_read_circuit_feedback_and_source_banks_stay_unchanged():
     process.max_calls = 3
     frozen = [x.clone() for x in (process.encoded.h_early, process.encoded.h_final)]
     with torch.no_grad():
-        model.trajectory_stop.readout.output.weight.zero_()
-        model.trajectory_stop.readout.output.bias.fill_(-1)
+        model.actions.readout.output.weight.zero_()
+        model.actions.readout.output.bias.fill_(-1)
         first = process.step()[0]
         soft = process.state.soft
         assert soft is not None
@@ -193,8 +193,8 @@ def test_fixed_transition_products_preserve_own_rollout_and_terminal_draws(monke
     process._grow_decision_memory(2)
     process.state.values[0] = torch.tensor([[1, 0, 1, 2, 3], [0, -1, -1, -1, -1]])
     process.state.supplied[0, 0, 1] = True
-    model.trajectory_stop.readout.output.weight.zero_()
-    model.trajectory_stop.readout.output.bias.fill_(-1)
+    model.actions.readout.output.weight.zero_()
+    model.actions.readout.output.bias.fill_(-1)
     model.revision.output.weight.zero_()
     model.revision.output.bias.copy_(torch.tensor([-2., -1., -1., 2.]))
     reference = deepcopy(process)
@@ -337,7 +337,7 @@ def test_proposed_draws_and_linked_answer_ignore_native_annotations():
     ontology = Ontology(config)
     model = RelationExtractor(config).eval()
     model.count.count_prior_sources[:, 0].fill_(4.)
-    model.trajectory_stop.readout.output.bias.fill_(-1.)
+    model.actions.readout.output.bias.fill_(-1.)
     model.relation.projection.weight.zero_()
     model.relation.projection.bias[0] = 100.
     relations = torch.zeros(3, 4)
@@ -385,8 +385,8 @@ def test_engine_keeps_the_intermediate_growth_free_gold_frame(monkeypatch):
     torch.manual_seed(12)
     model = RelationExtractor(tiny_config()).eval()
     with torch.no_grad():
-        model.trajectory_stop.readout.output.weight.zero_()
-        model.trajectory_stop.readout.output.bias.fill_(-1)
+        model.actions.readout.output.weight.zero_()
+        model.actions.readout.output.bias.fill_(-1)
     engine = Extractor(model, ByteTokenizer(), dict(max_slots=3, max_calls=4, seed=4), torch.randn(3, 4))
     record = dict(id="same", text="abcd", source="redocred", language="en", entities=[
         dict(id=0, mentions=[dict(start=0, end=1)]), dict(id=1, mentions=[dict(start=1, end=3)])])
@@ -442,8 +442,8 @@ def test_revealed_endpoint_inputs_reuse_the_right_source_after_trajectory_duplic
 def test_batched_readouts_match_one_row_draws_exits_and_gold_likelihood():
     torch.manual_seed(12)
     model = RelationExtractor(tiny_config()).double().eval()
-    model.trajectory_stop.readout.output.weight.zero_()
-    model.trajectory_stop.readout.output.bias.fill_(-1)
+    model.actions.readout.output.weight.zero_()
+    model.actions.readout.output.bias.fill_(-1)
     relations = torch.randn(3, 4, dtype=torch.float64)
     engine = Extractor(model, ByteTokenizer(), dict(max_slots=3, max_calls=3, seed=23, max_padded_tokens=64), relations)
     labels = [(0, 1, 2), (0, 1), (0, 2)]
@@ -501,8 +501,8 @@ def test_deadlines_admit_only_completed_legal_readouts_without_stopping_batch_pe
     config = _readout_config()
     model = RelationExtractor(config).eval()
     with torch.no_grad():
-        model.trajectory_stop.readout.output.weight.zero_()
-        model.trajectory_stop.readout.output.bias.fill_(-1)
+        model.actions.readout.output.weight.zero_()
+        model.actions.readout.output.bias.fill_(-1)
     engine = Extractor(model, ByteTokenizer(), dict(max_slots=3, max_calls=3, max_padded_tokens=40), torch.randn(3, 4))
     records = [dict(id=str(n), text='abcdefghijklmnop'[:n], source='redocred', language='en', entities=[])
                for n in (3, 4, 5, 2, 16)]
@@ -570,8 +570,8 @@ def test_disabling_soft_feedback_hides_its_entropy_as_well_as_its_values():
     model, process = small_process(9)
     process.max_calls = 3
     with torch.no_grad():
-        model.trajectory_stop.readout.output.weight.zero_()
-        model.trajectory_stop.readout.output.bias.fill_(-1)
+        model.actions.readout.output.weight.zero_()
+        model.actions.readout.output.bias.fill_(-1)
         process.step()
         prepared = process.prepare_call()
         process.apply_openings(prepared, soft_feedback=[False], retry_rows=[False])
@@ -610,7 +610,7 @@ def test_snapshot_load_retains_the_trained_blocks_and_initializes_only_the_added
         for index, block in enumerate(model.encoder.backbone.blocks)
         for name in block.mixer.new_parameter_names()
     )
-    expected.update(name for name in parameters if name.startswith(('level_clock.', 'trajectory_stop.', 'revision.')))
+    expected.update(name for name in parameters if name.startswith(('level_clock.', 'actions.', 'revision.')))
     expected.update("denoiser.field_query." + name for name in model.denoiser.field_query.new_parameter_names())
     expected.update("same_entity_linker." + name for name in model.same_entity_linker.new_parameter_names())
     expected.update("count." + name for name in model.count.new_parameter_names())

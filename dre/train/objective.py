@@ -36,8 +36,8 @@ from dre.layout import BatchLayout
 from dre.model import ModelCall
 from dre.train.corruption import draw_corruption, forward_extra_weight, own_probability
 from dre.train.keep import label_call, replay_keep_loss
-from dre.train.labels_clock import (StopProbe, clock_label, clock_loss, finish_suffix, ordinary_call, run_call,
-                                    stop_label)
+from dre.train.labels_clock import (ActionProbe, action_label, clock_label, clock_loss, finish_suffix,
+                                    ordinary_call, run_call)
 from dre.train.loss import LossTerms, count_loss, event_loss, flow_update, role_pointer_loss
 from dre.train.targets import absent_sets, content_target, forward_target, gold_facts, placed_facts
 
@@ -290,13 +290,37 @@ def _probe_call(process, row, prepared=None):
     own, index = _compact(process, [row])
     own.contexts = [copy(own.contexts[0])]
     own.generators = [own.generators[0].clone_state()]
+    own.count_history = [list(own.count_history[0])]
+    own.previous_actions = [list(own.previous_actions[0])]
     if prepared is None:
         return own, own.prepare_call()
     opening = _opening_call(own, prepared, [row], index)
     return own, replace(prepared, frame=opening.frame, births=opening.births, decisions=opening.decisions,
                         document_memory=opening.document_memory, prepass=opening.prepass,
-                        count_inputs=[prepared.count_inputs[row]],
-                        decision_scalars=prepared.decision_scalars[row:row+1])
+                        count_inputs=[prepared.count_inputs[row]], measures=[prepared.measures[row]],
+                        count_log_probabilities=prepared.count_log_probabilities[row:row + 1],
+                        count_law=prepared.count_law[row:row + 1],
+                        next_levels=prepared.next_levels[row:row + 1],
+                        decision_scalars=prepared.decision_scalars[row:row + 1])
+
+
+def _complete_parked_probe(process, row, probe):
+    """Run only the part of the policy trajectory retention did not need."""
+    if probe.alternative is None and process.calls[row] > probe.call:
+        return
+    own, prepared = _probe_call(process, row)
+    while probe.alternative is None:
+        alternative = probe.alternative_action(own, prepared, 0)
+        if alternative is not None:
+            branch, branch_prepared = _probe_call(own, 0, prepared)
+            probe.begin(branch, branch_prepared, alternative)
+            break
+        if prepared.births[0].last or own.calls[0] >= probe.call:
+            return
+        own.count_history[0].append(CountRecord.capture(prepared.count_inputs[0], None))
+        run_call(own, prepared)
+        prepared = own.prepare_call()
+    probe.complete(own, prepared)
 
 
 def _clock_targets(process, prepared, facts, draws, documents):
@@ -325,7 +349,7 @@ def _score_probe(process, probe, document):
     began = perf_counter()
     siblings = []
     for i in range(1, model.config['guidance']['readout_trajectories']):
-        seed = random_key(process.seeds[row], 'stop sibling', i)
+        seed = random_key(process.seeds[row], 'action sibling', i)
         sibling = ReverseProcess(model, encoded, [process.keys[row]], [seed], [process.allowed_relations[row]],
                                  process.max_slots, process.max_calls, [process.token_offsets[row]],
                                  [process.boundaries[row]])
@@ -333,7 +357,7 @@ def _score_probe(process, probe, document):
     ontology = Ontology(model.config)
     projector = source_projector(model, ontology, _limits(model.config), 'proposed_entities')
     project = projector(document.record, document.tokens, encoded.h_final, process.boundaries[row])
-    label = stop_label(document, ontology, project, probe.finish, probe.continued, siblings)
+    label = action_label(document, ontology, project, probe.chosen, probe.alternative, siblings)
     return label, perf_counter() - began
 
 
@@ -397,10 +421,10 @@ def _own_call_candidates(key, cap):
 # H182 divides the inherited 6.37 s/update allowance by the mean complete own
 # rows (101 in 37 logical updates) and the slower focused GPU-host timing.
 # This estimates the calibration average. See docs/references/level_clock_and_stop.md.
-_STOP_PROBES_PER_COMPLETE_OWN_ROW = 6.37 / ((101 / 37) * 14.678727341990452)
+_ACTION_PROBES_PER_COMPLETE_OWN_ROW = 6.37 / ((101 / 37) * 14.678727341990452)
 
 
-def _select_stop_probe(documents, order, draws, options, step, seed):
+def _select_action_probe(documents, order, draws, options, step, seed):
     """Make one split-independent choice for the logical update, before any rollout."""
     cap = options["max_calls"]
     if cap < 2:
@@ -408,8 +432,8 @@ def _select_stop_probe(documents, order, draws, options, step, seed):
     complete = [index for index, document in enumerate(documents) if document.fully_labelled]
     if not complete:
         return None
-    lottery = Random(random_key(seed, "stop document", step))
-    if lottery.random() >= len(complete) * _STOP_PROBES_PER_COMPLETE_OWN_ROW:
+    lottery = Random(random_key(seed, "action document", step))
+    if lottery.random() >= len(complete) * _ACTION_PROBES_PER_COMPLETE_OWN_ROW:
         return None
     selected = lottery.choice(complete)
     if selected not in order:
@@ -421,7 +445,7 @@ def _select_stop_probe(documents, order, draws, options, step, seed):
     # Independent of the final length and of which member retention attaches.
     # Sharing the list (not the realized selection) lets us reuse its own work.
     candidates = [0, *(call for call in _own_call_candidates(draw.key, cap) if call < cap - 1)]
-    return StopProbe(row, Random(random_key(draw.key, "stop call")).choice(candidates))
+    return ActionProbe(row, Random(random_key(draw.key, "action call")).choice(candidates))
 
 
 def own_rollout(full, draws, documents, facts, probe=None):
@@ -431,8 +455,7 @@ def own_rollout(full, draws, documents, facts, probe=None):
     uniform choice uses only smaller indices. The largest choice the trajectory actually
     reaches is therefore uniform over its calls. Walk the candidates in ascending order,
     saving only the latest; after the largest choice there is no need to run farther.
-    The independent stop probe compares actions at its selected call or an earlier
-    natural stop, provided both actions are available there.
+    The action probe compares one alternative at its selected call or an earlier natural stop.
     """
     rows = range(full.rows)
     candidates = [_own_call_candidates(draw.key, full.max_calls) if draw.own else [] for draw in draws]
@@ -458,14 +481,8 @@ def own_rollout(full, draws, documents, facts, probe=None):
                 revision_lengths[owner] = len(revision_records[owner])
             if choices:
                 active.append(row)
-            elif probe is not None and owner == probe.owner and probe.continued is None:
-                # Retention cuts off at this state, not the policy. Start only
-                # the missing suffix from the exact parked RNG and memory.
-                own, pre = _probe_call(process, row)
-                if probe.should_begin(own, pre, 0):
-                    probe.begin(own, pre)
-                if probe.finish is not None:
-                    probe.complete(own, pre)
+            elif probe is not None and owner == probe.owner and probe.chosen is None:
+                _complete_parked_probe(process, row, probe)
         if selected:
             _save_rollout_rows(full, process, owners, selected)
         if not active:
@@ -475,16 +492,15 @@ def own_rollout(full, draws, documents, facts, probe=None):
             owners = [owners[row] for row in active]
 
         prepared = process.prepare_call()
-        if probe is not None and probe.continued is None and probe.owner in owners:
+        if probe is not None and probe.chosen is None and probe.owner in owners:
             row = owners.index(probe.owner)
-            at_probe = probe.should_begin(process, prepared, row)
-            last = prepared.births[row].last
-            if at_probe or probe.finish is not None and last:
+            alternative = probe.alternative_action(process, prepared, row)
+            if alternative is not None:
                 own, pre = _probe_call(process, row, prepared)
-                if at_probe:
-                    probe.begin(own, pre)
-                if last:
-                    probe.complete(own, pre)
+                probe.begin(own, pre, alternative)
+            if probe.alternative is not None and prepared.births[row].last:
+                own, pre = _probe_call(process, row, prepared)
+                probe.complete(own, pre)
         continuing = [row for row, birth in enumerate(prepared.births) if not birth.last]
         if len(continuing) != process.rows:
             # The search may have continued past this row's selected prefix.
@@ -518,8 +534,7 @@ def own_rollout(full, draws, documents, facts, probe=None):
         _record_revision(process.revision_examples, documents, facts, revision_records, process.model.no_relation,
                          owners)
         results = process.refine(content, prepared)
-        if probe is not None and probe.finish is not None and probe.continued is None and probe.owner in owners:
-            probe.suffix.observe(process, owners.index(probe.owner))
+        if probe is not None and probe.alternative is not None and probe.chosen is None and probe.owner in owners:
             probe.reused_calls += 1
         _record_keep(results, documents, facts, trajectories, owners)
         del prepared, content, results
@@ -676,7 +691,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
                              max_slots=max_slots, soft_probability=model.config["train"]["soft_mask_probability"],
                              own_probability=own_probability(options, step))
              for index, document, gold in zip(order, selected, facts, strict=True)]
-    probe = _select_stop_probe(documents, order, draws, options, step, seed)
+    probe = _select_action_probe(documents, order, draws, options, step, seed)
     keys = [DocumentCountKey.from_document(document.record["source"], document.record["language"],
                                            len(document.record["text"].encode("utf-8"))) for document in selected]
     allowed = [schema_label_indices(model.config, document.record["source"]) for document in selected]
@@ -684,12 +699,12 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
                              allowed, max_slots, max_calls, offsets, boundaries)
     with profile("own_trajectory"), torch.no_grad():
         trajectories, revision_records, rollout_calls = own_rollout(process, draws, selected, facts, probe)
-    stop_metrics, stop_error = None, encoded.h_final.new_zeros(())
-    if probe is not None and probe.continued is not None:
-        with profile("stop_readout"), torch.no_grad():
+    action_metrics, action_error = None, encoded.h_final.new_zeros(())
+    if probe is not None and probe.chosen is not None:
+        with profile("action_readout"), torch.no_grad():
             advantage, readout_seconds = _score_probe(process, probe, selected[probe.owner])
-            stop_metrics = probe.report(advantage) | {"pool_seconds": readout_seconds, "row": probe.owner}
-        stop_error = probe.loss(model, advantage)
+            action_metrics = probe.report(advantage) | {"pool_seconds": readout_seconds, "row": probe.owner}
+        action_error = probe.loss(model, advantage)
 
     # One state for both kinds of row: an own row's saved state, a forward row's corrupted clean fields.
     process.encoded = encoded
@@ -796,7 +811,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     # Each document's auxiliary label mean has the same weight as its denoising terms.
     # A document with many policy labels no longer outweighs one with few.
     loss = (terms.total(logical_documents)
-            + (keep["keep"] + keep["revision"] + clock_error + stop_error) / logical_documents)
+            + (keep["keep"] + keep["revision"] + clock_error + action_error) / logical_documents)
     if not torch.isfinite(loss):
         raise FloatingPointError(f"non-finite objective: {terms.report()}")
     partial = [row for row in rows if not selected[row].fully_labelled]
@@ -827,8 +842,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         "revision_loss_sum": float(retry_sum.detach()), "revision_labelled": retry_count,
         "keep_labelled": keep["keep_labelled"],
         "level_clock_loss": float(clock_error.detach()) / logical_documents,
-        "trajectory_stop_loss": float(stop_error.detach()) / logical_documents,
+        "action_loss": float(action_error.detach()) / logical_documents,
         "clock_labelled": sum(label is not None for label in clock_labels),
-        "stop_labelled": int(stop_metrics is not None), "stop_probe": stop_metrics,
+        "action_labelled": int(action_metrics is not None), "action_probe": action_metrics,
     }
     return BatchObjective(loss, terms, keep, event, frame.circuit, scored, metrics)

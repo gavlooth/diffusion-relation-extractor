@@ -21,6 +21,7 @@ from dre.circuit.log_space import log_sum
 from dre.circuit.queries import canonical_marginals, condition_pass, keyed_posterior, relation_posterior
 from dre.encoder.encoder import Encoder, EncoderBankProjection, EncoderSettings, retired_rust_encoder_tensors
 from dre.encoder.rust_weights import copy_tensor, tensors_under
+from dre.head.actions import ActionValues
 from dre.head.clock import LevelClock
 from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey,
                             count_conditioning, count_scalars, retired_rust_count_tensors, state_measures)
@@ -33,7 +34,6 @@ from dre.head.relation import GateScores, RelationDefinitionPool, RelationScores
 from dre.head.revision import RevisionNetwork
 from dre.head.span import SpanBand, SpanPrior, SpanPriorOutput
 from dre.head.state import FieldState, SlotLayout, SoftMask, SourceSupport
-from dre.head.stop import TrajectoryStop
 from dre.layout import BatchLayout
 
 
@@ -185,7 +185,7 @@ class RelationExtractor(nn.Module):
         self.count = CountNetwork(hidden)
         self.revision = RevisionNetwork(hidden, self.keep.width, self.document_memory.width)
         self.level_clock = LevelClock(self.document_memory.width)
-        self.trajectory_stop = TrajectoryStop(self.document_memory.width)
+        self.actions = ActionValues(self.document_memory.width)
 
     @property
     def device(self):
@@ -207,18 +207,47 @@ class RelationExtractor(nn.Module):
                 raise ValueError(f"the pointer-pair keep warm start has a different shape: {name}")
         return paired
 
-    def load_checkpoint_weights(self, tensors):
-        """Strictly load weights, replacing obsolete span and keep tensors on an old snapshot."""
+    def prepare_checkpoint_weights(self, tensors):
+        """Validate and translate the full checkpoint before loading any weights."""
+        expected = self.state_dict()
         fresh = self.checkpoint_keep_upgrade(tensors)
         obsolete = AVERAGED_SPAN_PARAMETERS & tensors.keys()
         if obsolete == AVERAGED_SPAN_PARAMETERS and "span_band.tail" not in tensors:
             fresh["span_band.tail"] = torch.zeros_like(self.span_band.tail)
-        if fresh:
-            tensors = copy(tensors)
-            if "span_band.tail" in fresh:
-                for name in obsolete:
-                    del tensors[name]
-            tensors.update(fresh)
+        renamed = {}
+        if any(name.startswith("trajectory_stop.") for name in tensors):
+            readout = {name for name in expected if name.startswith("actions.readout.")}
+            renamed = {"trajectory_stop." + name.removeprefix("actions."): name for name in readout}
+            new_actions = {name for name in expected if name.startswith("actions.")} - readout
+            new_clock = {name for name in expected if name.startswith("level_clock.opening_lift.")}
+            legacy = {name for name in tensors if name.startswith("trajectory_stop.")}
+            if legacy != renamed.keys() or (readout | new_actions | new_clock) & tensors.keys():
+                raise ValueError("the checkpoint mixes action layouts or lacks the complete stop readout")
+            # Use the same fresh weights for extraction and resume, even after other draws or loads.
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(self.config["train"]["sampling_seed"])
+                initialized = ActionValues(self.actions.readout.norm.normalized_shape[0]).state_dict()
+            fresh.update({name: initialized[name.removeprefix("actions.")] for name in new_actions})
+            fresh.update({name: torch.zeros_like(expected[name]) for name in new_clock})
+        prepared = copy(tensors)
+        if "span_band.tail" in fresh:
+            for name in obsolete:
+                del prepared[name]
+        for old, new in renamed.items():
+            prepared[new] = prepared.pop(old)
+        prepared.update(fresh)
+        if prepared.keys() != expected.keys():
+            missing = sorted(expected.keys() - prepared.keys())
+            unknown = sorted(prepared.keys() - expected.keys())
+            raise ValueError(f"checkpoint parameter inventory differs: missing={missing}, unknown={unknown}")
+        for name, value in prepared.items():
+            if value.shape != expected[name].shape:
+                raise ValueError(f"checkpoint tensor has a different shape: {name}")
+        return prepared, renamed, fresh.keys()
+
+    def load_checkpoint_weights(self, tensors):
+        """Strictly load current weights or translate a complete legacy layout."""
+        tensors, _, fresh = self.prepare_checkpoint_weights(tensors)
         self.load_state_dict(tensors)
         return tuple(sorted(fresh))
 
@@ -246,7 +275,7 @@ class RelationExtractor(nn.Module):
         linker_initialized = {"same_entity_linker." + name for name in self.same_entity_linker.new_parameter_names()}
         initialized.update(linker_initialized)
         initialized.update("count." + name for name in self.count.new_parameter_names())
-        initialized.update(name for name, _ in self.named_parameters() if name.startswith(('level_clock.', 'trajectory_stop.')))
+        initialized.update(name for name, _ in self.named_parameters() if name.startswith(('level_clock.', 'actions.')))
         before = {name: p._version for name, p in self.named_parameters()}
         used = set()
 

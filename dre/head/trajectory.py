@@ -31,7 +31,7 @@ def decision_scalars(state, valid, counts, levels, calls, log_probabilities, pre
     history = law.new_tensor([[math.log1p(value) for value in own] for own in previous])
     details = torch.stack((remaining.double() / max_slots, count.double() / max_slots,
                            hidden, held, law[:, 0], mean / max_slots, variance / (max_slots * max_slots)), -1)
-    return torch.cat((progress, details, history), -1), mean, law.argmax(-1)
+    return torch.cat((progress, details, history), -1), mean, law
 
 
 class MemoryReadout(nn.Module):
@@ -48,8 +48,13 @@ class MemoryReadout(nn.Module):
         self.second = nn.Linear(width, width)
         self.output = nn.Linear(width, 1)
 
-    def forward(self, memory, scalars):
+    def hidden(self, memory, scalars, correction=None):
         current = self.norm(memory)
         for index, lift in enumerate(self.scalar_lifts):
             current = current + F.gelu(lift(scalars[:, index:index+1]))
-        return self.output(F.gelu(self.second(F.gelu(self.first(current))))).squeeze(-1)
+        if correction is not None:
+            current = current + correction
+        return F.gelu(self.second(F.gelu(self.first(current))))
+
+    def forward(self, memory, scalars, correction=None):
+        return self.output(self.hidden(memory, scalars, correction)).squeeze(-1)

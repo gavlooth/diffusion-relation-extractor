@@ -117,8 +117,7 @@ class Trace:
             patch(draws_cuda, 'paths', self.cuda_paths)
         patch(update, 'batch_objective', self.attached)
         patch(objective.BatchObjective, 'flows', self.flows)
-        if hasattr(objective, '_score_probe'):
-            patch(objective, '_score_probe', self.stop_probe)
+        patch(objective, '_score_probe', self.action_probe)
 
     def relation_definitions(self, run, pool, tokens, ids, count):
         pooled = run(pool, tokens, ids, count)
@@ -138,7 +137,7 @@ class Trace:
             raise ValueError('draw keys must identify distinct rows within a physical batch')
         for seed, row in zip(process.seeds, self.order, strict=True):
             for i in range(1, process.model.config['guidance']['readout_trajectories']):
-                self.occurrences[reverse.random_key(seed, 'stop sibling', i)] = row
+                self.occurrences[reverse.random_key(seed, 'action sibling', i)] = row
         with self.scope('own'):
             for row, draw in enumerate(draws_):
                 self.row('corruption', process, row, call=0, draw=encoded(draw) | {'key': str(draw.key)})
@@ -162,17 +161,16 @@ class Trace:
         with self.scope('clock'):
             return run(*args, **kwargs)
 
-    def stop_probe(self, run, *args, **kwargs):
-        with self.scope('stop sibling'):
+    def action_probe(self, run, *args, **kwargs):
+        with self.scope('action sibling'):
             return run(*args, **kwargs)
 
     def prepare(self, run, process, *args, **kwargs):
         result = run(process, *args, **kwargs)
-        advantage = result.stop_advantage if hasattr(result, 'stop_advantage') else -result.stop_logits
         for row in range(process.rows):
-            self.row('pre-stop', process, row, count_log_probabilities=result.count_log_probabilities[row],
+            self.row('pre-action', process, row, count_log_probabilities=result.count_log_probabilities[row],
                      decision_scalars=result.decision_scalars[row], next_level=result.next_levels[row].item(),
-                     stop_advantage=advantage[row].item(), opening=result.decisions[row],
+                     inventory_mode=result.count_law[row].argmax().item(), opening=result.decisions[row],
                      birth=result.births[row])
         return result
 

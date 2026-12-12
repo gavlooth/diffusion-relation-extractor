@@ -276,27 +276,34 @@ class Trainer:
         if snapshot["schedule_end"] != self.schedule.end or snapshot["seed"] != self.seed:
             raise ValueError("the training snapshot was written under another schedule or seed")
         old_parameters = snapshot["model"]
-        fresh = set(self.model.load_checkpoint_weights(old_parameters))
+        weights, renamed, fresh = self.model.prepare_checkpoint_weights(old_parameters)
         circuit = snapshot["circuit_optimizer"]
         self.checkpoint_upgrade = None
+        warm_started = fresh & old_parameters.keys()
+        removed = old_parameters.keys() - weights.keys() - renamed.keys()
+        retired = removed | warm_started
+        retained = {name: renamed.get(name, name) for name in old_parameters if name not in retired}
+        adamw = migrate_adamw(self.model, self.neural, snapshot, retained, retired, fresh,
+                              retain_group_options=True)
+        self.model.load_state_dict(weights)
         if fresh:
-            warm_started = fresh & old_parameters.keys()
-            removed = old_parameters.keys() - self.model.state_dict().keys()
-            retired = removed | warm_started
-            retained = {name: name for name in old_parameters if name not in retired}
-            adamw = migrate_adamw(self.model, self.neural, snapshot, retained, retired, fresh,
-                                  retain_group_options=True)
-            reason = ("end leaves now condition on a canonical start and keep uses the role-pair law"
-                      if removed else "subject and object pointer pairs now each share one keep decision")
+            circuit_report = dict(completed="retained", pending="retained")
+            reasons = []
+            if removed:
+                reasons.append("end leaves now condition on a canonical start")
+            if warm_started:
+                reasons.append("subject and object pointer pairs now each share one keep decision")
+            if reasons:
+                circuit_report.update(pending="reset", reason=" and ".join(reasons))
+                circuit = dict(circuit, pending=None)
+            if renamed:
+                reasons.append("the stop readout now scores opening actions with new count and clock projections")
             self.checkpoint_upgrade = dict(
                 source_step=snapshot["next_step"], retained=retained, retired=sorted(retired), fresh=sorted(fresh),
-                warm_started=sorted(warm_started), adamw=adamw, reset_reason=reason,
-                circuit=dict(completed="retained", pending="reset", reason=reason))
+                warm_started=sorted(warm_started), adamw=adamw, reset_reason=" and ".join(reasons),
+                circuit=circuit_report)
             if "migration" in snapshot:
                 self.checkpoint_upgrade["previous"] = snapshot["migration"]
-            circuit = dict(circuit, pending=None)
-        else:
-            self.neural.load_state_dict(snapshot["neural_optimizer"])
         self.restore_circuit(circuit)
         self.step = snapshot["next_step"]
         self.restore_rng(snapshot)

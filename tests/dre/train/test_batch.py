@@ -37,9 +37,9 @@ from dre.train.update import Trainer
 
 def config():
     width = 4
-    labels = ["EMPTY", "related", "other"]
+    labels = ["NO_RELATION", "related", "other"]
     return {
-        "ontology": {"labels": labels, "no_relation": "EMPTY",
+        "ontology": {"labels": labels, "no_relation": "NO_RELATION",
                      "relations": [{"name": name, "description": "d"} for name in labels]},
         "encoder": {"max_tokens": 16, "embedding": {"vocab_size": 16, "embedding_dim": 3, "d_model": width},
                     "stream_init": {"d_model": width, "perturbation_std": 0.02},
@@ -53,7 +53,9 @@ def config():
                      "circuit_states": 2, "gate_groups": 1},
         "span_prior": {"source_hidden": width, "heads": 1, "head_dim": width, "feedforward_hidden": 8,
                        "scorer_width": 4, "width_embedding": 2, "max_width": 2},
-        "local_attention_radius": 1, "guidance": {"readout_trajectories": 2},
+        "local_attention_radius": 1, "guidance": {"readout_trajectories": 2,
+                                                    "max_component_slots": 4, "max_assignments": 16,
+                                                    "constraint_specs": []},
         "train": {"sampling_seed": 19, "freeze_encoder": False, "soft_mask_probability": 0.8, "phase": "Joint",
                   "optimizer": optimizer_settings()},
         "output_schemas": [{"id": "redocred", "labels": labels, "label_mapping": {label: label for label in labels}}],
@@ -123,10 +125,10 @@ def terms(objective):
             ("content", "forward_hidden", "forward_extra", "count", "linker", "role_argument")}
 
 
-def test_measured_stop_probe_rate_selects_the_same_occurrence_after_a_split():
+def test_measured_action_probe_rate_selects_the_same_occurrence_after_a_split():
     from dre.extract.reverse import random_key
     from dre.train.corruption import draw_corruption
-    from dre.train.objective import _own_call_candidates, _select_stop_probe
+    from dre.train.objective import _own_call_candidates, _select_action_probe
 
     documents = [document(), document(), document(facts=()), document(complete=False)]
     seed, cap = 19, 4
@@ -136,7 +138,7 @@ def test_measured_stop_probe_rate_selects_the_same_occurrence_after_a_split():
     python_rng, torch_rng = getstate(), torch.get_rng_state()
 
     def select(order, draws, step, max_calls=cap):
-        probe = _select_stop_probe(documents, order, [draws[index] for index in order],
+        probe = _select_action_probe(documents, order, [draws[index] for index in order],
                                    {"max_calls": max_calls}, step, seed)
         return (order[probe.owner], probe.call) if probe is not None else None
 
@@ -145,14 +147,14 @@ def test_measured_stop_probe_rate_selects_the_same_occurrence_after_a_split():
                                  max_slots=3, soft_probability=.8, own_probability=.5)
                  for index, doc in enumerate(documents)]
         assert draws[0].key != draws[1].key
-        random = Random(random_key(seed, "stop document", step))
+        random = Random(random_key(seed, "action document", step))
         expected = None
         if random.random() < len(complete) * rate:
             occurrence = random.choice(complete)
             draw = draws[occurrence]
             if draw.own:
                 candidates = [0, *(call for call in _own_call_candidates(draw.key, cap) if call < cap - 1)]
-                expected = occurrence, Random(random_key(draw.key, "stop call")).choice(candidates)
+                expected = occurrence, Random(random_key(draw.key, "action call")).choice(candidates)
                 sampled.add(occurrence)
             else:
                 forward_selections += 1
@@ -307,7 +309,7 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
             [keys[doc.record["id"]] for doc in documents], [{0, 1, 2}] * rows, 3, 4, offsets, boundaries)
         gold = [gold_facts(doc, encoded.support, row) for row, doc in enumerate(documents)]
         draws = [SimpleNamespace(own=True, key=keys[doc.record["id"]], lifetimes=(.9,)) for doc in documents]
-        probe = objective.StopProbe(documents.index(target), 1) if with_probe else None
+        probe = objective.ActionProbe(documents.index(target), 1) if with_probe else None
         torch_rng = torch.get_rng_state()
         objective.own_rollout(process, draws, documents, gold, probe)
         assert torch.equal(torch.get_rng_state(), torch_rng)
@@ -322,8 +324,8 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
         assert clocks[row] is not None
         answers = None
         if probe is not None:
-            assert probe.reused_calls == 1 and probe.exit == "natural_stop"
-            answers = (probe.finish.drawn, probe.continued.drawn, list(history))
+            assert probe.reused_calls == 1 and probe.chosen_exit == "natural_stop"
+            answers = (probe.chosen.drawn, probe.alternative.drawn, list(history))
         return stream, (values, clocks[row]), answers
 
     alone, reference, answers = run([target])
@@ -338,7 +340,7 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
 
 @pytest.mark.parametrize("choices", [[], [1]])
 @torch.no_grad()
-def test_own_rollout_skips_stop_probe_selected_before_positive_opening(monkeypatch, choices):
+def test_own_rollout_skips_action_probe_when_only_one_opening_is_legal(monkeypatch, choices):
     from dre.head.count import DocumentCountKey
     from dre.head.rules import slot_birth_plan
     from dre.train import objective
@@ -348,7 +350,7 @@ def test_own_rollout_skips_stop_probe_selected_before_positive_opening(monkeypat
     encoded, _, _, offsets, boundaries = encode_microbatch(
         found, documents, Microbatch(((0,),), 8, 3, False), torch.randn(3, 4), 0, lambda _: nullcontext())
     process = objective.ReverseProcess(found, encoded, [DocumentCountKey(None, None, 1.)], [11],
-                                       [{0, 1, 2}], 3, 3, offsets, boundaries)
+                                       [{0, 1, 2}], 1, 3, offsets, boundaries)
     original_prepare = objective.ReverseProcess.prepare_call
 
     def prepare(process):
@@ -357,17 +359,18 @@ def test_own_rollout_skips_stop_probe_selected_before_positive_opening(monkeypat
         decision = replace(pre.decisions[0], openings=int(count == 0))
         birth = slot_birth_plan(existing_slots=count, decision=decision, last=True,
                                 at_call_cap=process.calls[0] + 1 == process.max_calls)
-        return replace(pre, decisions=[decision], births=[birth])
+        return replace(pre, decisions=[decision], births=[birth],
+                       count_law=pre.count_law.new_tensor([[0., 1.]] if not count else [[1.]]))
 
     monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
     monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: list(choices))
-    probe = objective.StopProbe(0, 0)
+    probe = objective.ActionProbe(0, 0)
     draws = [SimpleNamespace(own=True, key=11)]
     facts = [gold_facts(documents[0], encoded.support, 0)]
     objective.own_rollout(process, draws, documents, facts, probe)
     assert process.calls == [len(choices)]
     assert process.counts == [len(choices)]
-    assert probe.call == 0 and probe.finish is None and probe.continued is None
+    assert probe.call == 0 and probe.chosen is None and probe.alternative is None
 
 
 def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monkeypatch):
@@ -470,7 +473,7 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
 
     monkeypatch.setattr(objective, "draw_corruption", draw)
     monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
-    monkeypatch.setattr(objective, "_select_stop_probe", lambda *args: None)
+    monkeypatch.setattr(objective, "_select_action_probe", lambda *args: None)
     monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: {0: [1], 1: [3], 2: [3, 1]}[key])
     actual, states, draws, gradients = run(objective.own_rollout)
     expected, reference_states, reference_draws, reference_gradients = run(dense)
@@ -702,25 +705,20 @@ def test_unlabelled_content_does_not_move_parameters_or_adam_moments(monkeypatch
         assert not torch.equal(found.same_entity_linker.mlp.first.weight, before["same_entity_linker.mlp.first.weight"])
 
 
-def test_no_count_clock_or_stop_labels_leave_their_adam_state_unchanged(monkeypatch):
+def test_no_count_clock_or_action_labels_leave_their_adam_state_unchanged(monkeypatch):
     from dre.train import objective
 
     found = model()
-    found.config["guidance"].update(max_component_slots=4, max_assignments=16, constraint_specs=[])
-    ontology = found.config["ontology"]
-    ontology.update(labels=["NO_RELATION", *ontology["labels"][1:]], no_relation="NO_RELATION")
-    schema, = found.config["output_schemas"]
-    schema.update(labels=ontology["labels"], label_mapping={label: label for label in ontology["labels"]})
     training = trainer(found, own=1.)
-    # Give the stop head an eligible comparison after the first opening.
+    # Give the action head an eligible comparison after the first opening.
     monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: [1] if cap > 1 else [])
-    monkeypatch.setattr(objective, "_select_stop_probe",
+    monkeypatch.setattr(objective, "_select_action_probe",
                         lambda docs, order, draws, options, step, seed:
-                        objective.StopProbe(0, 1) if options["max_calls"] > 2 else None)
+                        objective.ActionProbe(0, 1) if options["max_calls"] > 2 else None)
     documents = [document("abcdef", facts=((0, 1, 1), (1, 2, 2)))]
     first, = training.update(documents)["microbatches"]
-    assert first["stop_labelled"] == 1
-    parameters = [found.level_clock.readout.output.weight, found.trajectory_stop.readout.output.weight,
+    assert first["action_labelled"] == 1
+    parameters = [found.level_clock.readout.output.weight, found.actions.readout.output.weight,
                   found.count.count_readout_output.weight, found.count.document_memory.initial_state]
     before = [(parameter.detach().clone(), training.neural.state[parameter]["step"].clone())
               for parameter in parameters]
@@ -729,7 +727,7 @@ def test_no_count_clock_or_stop_labels_leave_their_adam_state_unchanged(monkeypa
     result = training.update(documents)
     batch, = result["microbatches"]
     assert batch["count_targets"] == [None] and batch["missing_beyond_capacity"] == [True]
-    assert batch["clock_labelled"] == batch["stop_labelled"] == 0
+    assert batch["clock_labelled"] == batch["action_labelled"] == 0
     assert result["loss"] > 0 and result["gradient_norm"] > 0
     for parameter, (weight, step) in zip(parameters, before, strict=True):
         torch.testing.assert_close(parameter, weight, rtol=0, atol=0)
@@ -897,7 +895,7 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
     initialized.update("denoiser.field_query." + name for name in found.denoiser.field_query.new_parameter_names())
     initialized.update(f"denoiser.field_query.{layer}.{part}" for layer in ("first", "second", "output") for part in ("weight", "bias"))
     initialized.add("span_band.tail")
-    initialized.update(name for name, _ in found.named_parameters() if name.startswith(("level_clock.", "trajectory_stop.", "revision.")))
+    initialized.update(name for name, _ in found.named_parameters() if name.startswith(("level_clock.", "actions.", "revision.")))
     kinds = parameter_kinds(found)
     python = {}
     for name, parameter in found.named_parameters():

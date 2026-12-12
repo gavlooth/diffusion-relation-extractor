@@ -109,7 +109,7 @@ _V1_NORM = re.compile(
     r"(?:encoder\.backbone\.blocks\.\d+\.operator\.(?:norm|(?:discretizer|query|key|smoothing)_norm)"
     r"|denoiser\.(?:field_query\.query_norm|head_norm"
     r"|text_read_[12]\.(?:(?:query|key|value)_)?norm|slot_mixer_[12]\.(?:update_)?norm)"
-    r"|mention_head\.(?:first|second)_norm|(?:level_clock|trajectory_stop)\.readout\.norm)"
+    r"|mention_head\.(?:first|second)_norm|(?:level_clock|trajectory_stop|actions)\.readout\.norm)"
 )
 
 
@@ -188,7 +188,8 @@ def _v1_adamw_names(snapshot):
 def _adamw_ids(optimizer, names, expected):
     by_name = {}
     ids = set()
-    if set(names) != {group["kind"] for group in optimizer["param_groups"]}:
+    groups = optimizer["param_groups"]
+    if len(groups) != len(names) or set(names) != {group["kind"] for group in groups}:
         raise ValueError("migration cannot match the AdamW parameter groups to names")
     for group in optimizer["param_groups"]:
         group_names, group_ids = names[group["kind"]], group["params"]
@@ -217,23 +218,43 @@ def migrate_adamw(model, optimizer, snapshot, retained, retired, fresh, *, retai
     """Attach retained states by name, leaving new parameters unstepped."""
     source = snapshot["neural_optimizer"]
     target = optimizer.state_dict()
-    source_ids = _snapshot_adamw_ids(snapshot, _snapshot_adamw_names(snapshot))
-    target_ids = _adamw_ids(target, adamw_names(model, optimizer),
+    source_names = _snapshot_adamw_names(snapshot)
+    target_names = adamw_names(model, optimizer)
+    source_ids = _snapshot_adamw_ids(snapshot, source_names)
+    target_ids = _adamw_ids(target, target_names,
                            set(retained.values()).union(fresh).difference(INTRINSIC_PARAMETERS))
+    old_groups = {group["kind"]: group for group in source["param_groups"]}
+    source_kind = {name: kind for kind, names in source_names.items() for name in names}
+    target_kind = {name: kind for kind, names in target_names.items() for name in names}
+    target["state"] = {}
     restored = {}
     for old_name, new_name in retained.items():
         if (old_name in source_ids) != (new_name in target_ids):
             raise ValueError(f"migration maps parameters of different optimizer types: {old_name} -> {new_name}")
-        if old_name not in source_ids or (state := source["state"].get(source_ids[old_name])) is None:
+        if old_name not in source_ids:
             continue
+        if retain_group_options and source_kind[old_name] != target_kind[new_name]:
+            raise ValueError(f"migration maps parameters of different AdamW groups: {old_name} -> {new_name}")
+        if source_ids[old_name] not in source["state"]:
+            continue
+        state = source["state"][source_ids[old_name]]
+        moments = ("exp_avg", "exp_avg_sq")
+        if old_groups[source_kind[old_name]].get("amsgrad", False):
+            moments += ("max_exp_avg_sq",)
+        if not isinstance(state, dict) or state.keys() != {"step", *moments}:
+            raise ValueError(f"migration found an incomplete AdamW state: {old_name}")
+        if not isinstance(state["step"], torch.Tensor) or state["step"].ndim != 0:
+            raise ValueError(f"migration found an incompatible AdamW step: {old_name}")
         parameter = snapshot["model"][old_name]
-        for moment in ("exp_avg", "exp_avg_sq"):
-            if state[moment].shape != parameter.shape or state[moment].dtype != parameter.dtype:
+        for moment in moments:
+            value = state[moment]
+            if not isinstance(value, torch.Tensor) or value.shape != parameter.shape or value.dtype != parameter.dtype:
                 raise ValueError(f"migration found an incompatible AdamW moment: {old_name} {moment}")
         target["state"][target_ids[new_name]] = state
         restored[old_name] = new_name
     if retain_group_options:
-        old_groups = {group["kind"]: group for group in source["param_groups"]}
+        if old_groups.keys() != target_names.keys():
+            raise ValueError("migration cannot retain options for different AdamW groups")
         for i, group in enumerate(target["param_groups"]):
             target["param_groups"][i] = dict(old_groups[group["kind"]], params=group["params"])
     optimizer.load_state_dict(target)
