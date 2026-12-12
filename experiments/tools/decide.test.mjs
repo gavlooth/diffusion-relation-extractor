@@ -634,6 +634,22 @@ describe("completion diagnostic decisions", () => {
     expect(result.signature[0].ci95).toEqual([-1, -1]);
     expect(result.guardrails[0].failed).toBe(false);
   });
+  test("counts signed products of independent opening rewards once per document", () => {
+    const spec = registration();
+    spec.signature = [{ metric: "completion:count_reward_cross_seed", direction: "up", min_effect: 0 }];
+    const reports = pair();
+    for (const [arm, report] of reports.entries()) {
+      for (const row of report.completion.documents) {
+        for (const replicate of row.replicates) {
+          replicate.measurements.count_reward_cross_seed = arm ? (replicate.fresh ? -.01 : .03) : 0;
+        }
+      }
+    }
+    const result = decide(spec, ...reports);
+    expect(result.n_documents).toBe(2);
+    expect(result.signature[0].point_estimate).toBeCloseTo(.01);
+    expect(result.verdict).toBe("SURVIVES");
+  });
   test("repeated occurrences retain equal canonical-document weighting", () => {
     const control = diagnostic([diagnosticRow("a", [100, 100, 100, 100], "a-1"),
       diagnosticRow("a", [100, 100, 100, 100], "a-2"), diagnosticRow("b", [0, 0, 0, 0])], "original");

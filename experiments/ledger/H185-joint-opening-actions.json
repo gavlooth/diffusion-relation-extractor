@@ -1,0 +1,74 @@
+{
+  "id": "H185-joint-opening-actions",
+  "created": "2026-12-12T10:20:03Z",
+  "status": "registered",
+  "claim": "Conditional on continuing from the empty state, the number of openings carries repeatable information about terminal F1. Predict a typical few-point conditional difference and positive mean cross-seed product of paired differences (order 0.001 F1 squared).",
+  "mechanism": "Replace the independent binary stop head and direct MAP opening with a shared score for FINISH and every CONTINUE(n) through remaining room. Anchor finish at zero. Initialize continuations with the prior signed advantage and the detached legal posterior mass relative to its mode. Learn residuals using document memory, complete posterior pooled over learned count embeddings and per-action mass, CDF and survival. Retain the inventory NLL. Use the existing forward-equivalent clock conditioned on log1p of the chosen continuation count. Compare the chosen legal action to a distinct keyed alternative at an own state using shared siblings, actual legal terminal outputs, paired signed F1 difference and a squared error on the score difference. No gradients through choices, draws or reward. Retain revision, keep, circuit outputs and paired pointers unchanged.",
+  "invariants": [
+    "D1–D11 apply. Empty canvas with positive count mode must reach the circuit. Exclude both finish and a zero opening in that state. Otherwise prefer legal finish on a tie, then the inventory mode for tied best continuations. Preserve existing machine-limit completion and stop precedence. No intervention at cap.",
+    "Use a shared decision rule for extraction and training. Match the clock's supervised ordinary action to its exact successor. If finish wins, use the inventory mode in the ordinary clock comparison. Recompute the alternative clock for its own openings. Preserve posterior support and mask padding before selection.",
+    "Preserve old checkpoint and optimizer behavior by migrating readout names and starting new score and clock projections at zero. No legacy runtime selector. No production deployment on this diagnostic alone."
+  ],
+  "alternatives": [
+    "Existing H184 costs no new parameters but its two-action comparison cannot teach how much to open.",
+    "A gate above the count and stop heads adds another decision and still observes just one continuing count.",
+    "A relative action score and conditional clock replace the old stop readout. Two sampled branches avoid one full trajectory per count. The cost of the second suffix must be measured."
+  ],
+  "code_facts": [
+    "dre/head/count.py:116–136,209–233 constructs one count posterior per document through remaining slots inclusive. The final normalizer is log_softmax over counts. dre/head/trajectory.py:15–34 masks invalid room and detaches the legal FP64 posterior.",
+    "dre/head/memory.py:15–35, dre/model.py:184–188 and dre/extract/reverse.py:148–182 share document memory across count, clock and stop. One trajectory row has 512 memory channels. Per-slot evidence stays upstream. No action axis on token, circuit, role or pointer tensors.",
+    "dre/data/packing.py:236–238 and dre/extract/engine.py:146–166 reserve 256 slots per row in the saved 8192-slot physical budget. This gives up to 32 rows and 257 candidate counts per row, plus finish. Four extraction trajectories per production document.",
+    "dre/train/objective.py:282–336,400–529 and dre/train/labels_clock.py:132–288 compact detached rows, reuse policy calls and pool sibling answers with a terminal draw. Current clock labels force an ordinary successor. The probe must isolate both branches and the retained stream."
+  ],
+  "cost_first": "Before any scoring or production implementation, time random PyTorch tensors with forward, backward and peak process RSS for existing and proposed heads at 257 counts, actual hard batch row sizes and maximum 32 rows. Include [257,512] action basis and [B,257,3] local readings. Compare with H184 true hardest updates and full extraction. Then measure complete and parallel branch costs in the frozen comparison. Do not treat isolated CPU timings as GPU or training costs.",
+  "frozen_design": "The 15 H184 full documents, c6aa327d extraction at step 12965. Probe trajectory zero from the empty state. A is the positive inventory mode. B is the smallest different supported positive count, the other end of the minimum-positive versus MAP contrast. Both are fixed before rewards. Require finite log support, disclose both probabilities. Four fresh independent replications keyed by random_key(training sampling seed, 'H185', replication), indices 0 to 3, costed from 75.42 s for 60 H184 trajectories. Common starting RNG per pair. Run unmodified suffix to completion. Reuse exactly one common independent sibling per pair for the smallest pool that tests interference. Check identical-action replay on the first case. Exclude no failed or cap rows. Abort incomplete comparisons.",
+  "statistic": "For each document compute Δ = terminal pooled F1(A) minus F1(B) in each replication. Average Δi times Δj over all six distinct unordered seed pairs, then bootstrap documents. Compare with analytic zero under no conditional mean separation. Same-key repetition is a determinism check. Report signed differences, first and last quality, gold coverage, reach, runtime, exits and peak. If indistinguishable from noise, drop this action-learning design. A surviving result supports construction and test only.",
+  "signature": [
+    {
+      "metric": "completion:count_reward_cross_seed",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "confounders": [
+    "A common key couples only the starting stream. Different opening counts may consume different numbers of draws.",
+    "An extreme positive count may have little mass. Distinct terminal rewards do not establish that the learned selector will improve F1, that subtle neighboring actions differ, or that its cost is worthwhile.",
+    "One checkpoint and a reduced sibling pool test supervision, not full training. Production must separately pass timed worst-case updates and adaptation comparisons. No new learned policy runs on the live service on this verdict."
+  ],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 12,
+      "cohort_document_count": 15,
+      "completion_laws": {
+        "control": "zero-conditional-reward-contrast",
+        "treatment": "positive-openings-cross-seed"
+      },
+      "report_identities": {
+        "control": {
+          "model_sha256": "bb3a1aacd8267cacf84efd4020f27d033271b2c93ff25cf310ab5270a5bee597",
+          "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47"
+        },
+        "treatment": {
+          "model_sha256": "bb3a1aacd8267cacf84efd4020f27d033271b2c93ff25cf310ab5270a5bee597",
+          "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47"
+        }
+      },
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h185-signal/zero.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h185-signal/contrast.json"
+      }
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification review incorporated. Freeze supported counts before outcomes, pair fresh seeds, preserve identical siblings, score signed cross-seed products at document level, and treat replay as a parity check only. Verify costs, clock targets and migration separately."
+  },
+  "decision": null
+}
