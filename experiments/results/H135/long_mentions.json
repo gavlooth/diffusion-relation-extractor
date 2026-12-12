@@ -1,0 +1,428 @@
+{
+ "band_tokens": 28,
+ "rule": "tokens >= words (split_by_whitespace), tokens <= bytes",
+ "roster": {
+  "documents": 16,
+  "mentions": 447,
+  "beyond": 0,
+  "inside": 430,
+  "undetermined": 17,
+  "words_over_half_band": 0,
+  "labelled": {
+   "mentions": 331,
+   "beyond": 0,
+   "inside": 320,
+   "undetermined": 11
+  },
+  "longest_words": 7
+ },
+ "training": {
+  "total": {
+   "documents": 11915691,
+   "mentions": 129843037,
+   "beyond": 2728,
+   "inside": 124074951,
+   "undetermined": 5765358,
+   "words_over_half_band": 14911,
+   "labelled": {
+    "mentions": 55138837,
+    "beyond": 4,
+    "inside": 52185751,
+    "undetermined": 2953082
+   },
+   "longest_words": 318
+  },
+  "shards": {
+   "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl": {
+    "documents": 32298,
+    "mentions": 64596,
+    "beyond": 0,
+    "inside": 62974,
+    "undetermined": 1622,
+    "words_over_half_band": 0,
+    "labelled": {
+     "mentions": 64596,
+     "beyond": 0,
+     "inside": 62974,
+     "undetermined": 1622
+    },
+    "longest_words": 8
+   },
+   "/home/christos/data/dre/relations/prepared/redfm/de/train.jsonl": {
+    "documents": 2067,
+    "mentions": 18977,
+    "beyond": 0,
+    "inside": 18440,
+    "undetermined": 537,
+    "words_over_half_band": 0,
+    "labelled": {
+     "mentions": 7681,
+     "beyond": 0,
+     "inside": 7391,
+     "undetermined": 290
+    },
+    "longest_words": 14
+   },
+   "/home/christos/data/dre/relations/prepared/redfm/en/train.jsonl": {
+    "documents": 2874,
+    "mentions": 36489,
+    "beyond": 0,
+    "inside": 35289,
+    "undetermined": 1200,
+    "words_over_half_band": 0,
+    "labelled": {
+     "mentions": 11596,
+     "beyond": 0,
+     "inside": 11139,
+     "undetermined": 457
+    },
+    "longest_words": 12
+   },
+   "/home/christos/data/dre/relations/prepared/redfm/es/train.jsonl": {
+    "documents": 1862,
+    "mentions": 19953,
+    "beyond": 0,
+    "inside": 19260,
+    "undetermined": 693,
+    "words_over_half_band": 1,
+    "labelled": {
+     "mentions": 6925,
+     "beyond": 0,
+     "inside": 6594,
+     "undetermined": 331
+    },
+    "longest_words": 20
+   },
+   "/home/christos/data/dre/relations/prepared/redfm/fr/train.jsonl": {
+    "documents": 1849,
+    "mentions": 17853,
+    "beyond": 0,
+    "inside": 17218,
+    "undetermined": 635,
+    "words_over_half_band": 0,
+    "labelled": {
+     "mentions": 6958,
+     "beyond": 0,
+     "inside": 6635,
+     "undetermined": 323
+    },
+    "longest_words": 13
+   },
+   "/home/christos/data/dre/relations/prepared/redfm/it/train.jsonl": {
+    "documents": 1653,
+    "mentions": 15162,
+    "beyond": 0,
+    "inside": 14686,
+    "undetermined": 476,
+    "words_over_half_band": 0,
+    "labelled": {
+     "mentions": 6074,
+     "beyond": 0,
+     "inside": 5802,
+     "undetermined": 272
+    },
+    "longest_words": 10
+   },
+   "/home/christos/data/dre/relations/prepared/redocred/en/train.jsonl": {
+    "documents": 3001,
+    "mentions": 77655,
+    "beyond": 0,
+    "inside": 75003,
+    "undetermined": 2652,
+    "words_over_half_band": 16,
+    "labelled": {
+     "mentions": 55104,
+     "beyond": 0,
+     "inside": 53070,
+     "undetermined": 2034
+    },
+    "longest_words": 28
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/ar/train.jsonl": {
+    "documents": 494507,
+    "mentions": 4885800,
+    "beyond": 585,
+    "inside": 4146049,
+    "undetermined": 739166,
+    "words_over_half_band": 2762,
+    "labelled": {
+     "mentions": 2818470,
+     "beyond": 0,
+     "inside": 2324157,
+     "undetermined": 494313
+    },
+    "longest_words": 185
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/ca/train.jsonl": {
+    "documents": 287181,
+    "mentions": 3573399,
+    "beyond": 0,
+    "inside": 3464134,
+    "undetermined": 109265,
+    "words_over_half_band": 66,
+    "labelled": {
+     "mentions": 1416789,
+     "beyond": 0,
+     "inside": 1364722,
+     "undetermined": 52067
+    },
+    "longest_words": 28
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/de/train.jsonl": {
+    "documents": 1040675,
+    "mentions": 11773452,
+    "beyond": 1,
+    "inside": 11412156,
+    "undetermined": 361295,
+    "words_over_half_band": 145,
+    "labelled": {
+     "mentions": 4612376,
+     "beyond": 0,
+     "inside": 4445685,
+     "undetermined": 166691
+    },
+    "longest_words": 33
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/el/train.jsonl": {
+    "documents": 62430,
+    "mentions": 740050,
+    "beyond": 168,
+    "inside": 577360,
+    "undetermined": 162522,
+    "words_over_half_band": 1008,
+    "labelled": {
+     "mentions": 280022,
+     "beyond": 0,
+     "inside": 200797,
+     "undetermined": 79225
+    },
+    "longest_words": 156
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/en/train.jsonl": {
+    "documents": 2699898,
+    "mentions": 30862169,
+    "beyond": 18,
+    "inside": 29591497,
+    "undetermined": 1270654,
+    "words_over_half_band": 651,
+    "labelled": {
+     "mentions": 12327248,
+     "beyond": 1,
+     "inside": 11741575,
+     "undetermined": 585672
+    },
+    "longest_words": 54
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/es/train.jsonl": {
+    "documents": 694922,
+    "mentions": 8098511,
+    "beyond": 10,
+    "inside": 7821108,
+    "undetermined": 277393,
+    "words_over_half_band": 248,
+    "labelled": {
+     "mentions": 3609003,
+     "beyond": 0,
+     "inside": 3480615,
+     "undetermined": 128388
+    },
+    "longest_words": 116
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/fr/train.jsonl": {
+    "documents": 858692,
+    "mentions": 6976949,
+    "beyond": 1,
+    "inside": 6732230,
+    "undetermined": 244718,
+    "words_over_half_band": 233,
+    "labelled": {
+     "mentions": 3951126,
+     "beyond": 0,
+     "inside": 3826916,
+     "undetermined": 124210
+    },
+    "longest_words": 30
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/hi/train.jsonl": {
+    "documents": 51225,
+    "mentions": 450713,
+    "beyond": 157,
+    "inside": 290336,
+    "undetermined": 160220,
+    "words_over_half_band": 671,
+    "labelled": {
+     "mentions": 215116,
+     "beyond": 0,
+     "inside": 124220,
+     "undetermined": 90896
+    },
+    "longest_words": 137
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/it/train.jsonl": {
+    "documents": 426753,
+    "mentions": 3970704,
+    "beyond": 2,
+    "inside": 3858383,
+    "undetermined": 112319,
+    "words_over_half_band": 88,
+    "labelled": {
+     "mentions": 1887915,
+     "beyond": 0,
+     "inside": 1816280,
+     "undetermined": 71635
+    },
+    "longest_words": 318
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/ja/train.jsonl": {
+    "documents": 473922,
+    "mentions": 5772805,
+    "beyond": 8,
+    "inside": 5330947,
+    "undetermined": 441850,
+    "words_over_half_band": 79,
+    "labelled": {
+     "mentions": 2376839,
+     "beyond": 0,
+     "inside": 2088893,
+     "undetermined": 287946
+    },
+    "longest_words": 45
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/ko/train.jsonl": {
+    "documents": 207919,
+    "mentions": 2366428,
+    "beyond": 124,
+    "inside": 2228279,
+    "undetermined": 138025,
+    "words_over_half_band": 837,
+    "labelled": {
+     "mentions": 887175,
+     "beyond": 0,
+     "inside": 847239,
+     "undetermined": 39936
+    },
+    "longest_words": 68
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/nl/train.jsonl": {
+    "documents": 642774,
+    "mentions": 6304447,
+    "beyond": 2,
+    "inside": 6197054,
+    "undetermined": 107391,
+    "words_over_half_band": 56,
+    "labelled": {
+     "mentions": 2889302,
+     "beyond": 0,
+     "inside": 2839043,
+     "undetermined": 50259
+    },
+    "longest_words": 34
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/pl/train.jsonl": {
+    "documents": 668204,
+    "mentions": 7819095,
+    "beyond": 2,
+    "inside": 7556302,
+    "undetermined": 262791,
+    "words_over_half_band": 47,
+    "labelled": {
+     "mentions": 3277707,
+     "beyond": 0,
+     "inside": 3152687,
+     "undetermined": 125020
+    },
+    "longest_words": 51
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/pt/train.jsonl": {
+    "documents": 462853,
+    "mentions": 5474389,
+    "beyond": 8,
+    "inside": 5319198,
+    "undetermined": 155183,
+    "words_over_half_band": 166,
+    "labelled": {
+     "mentions": 2290564,
+     "beyond": 0,
+     "inside": 2215364,
+     "undetermined": 75200
+    },
+    "longest_words": 51
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/ru/train.jsonl": {
+    "documents": 334870,
+    "mentions": 3736728,
+    "beyond": 686,
+    "inside": 2868864,
+    "undetermined": 867178,
+    "words_over_half_band": 4128,
+    "labelled": {
+     "mentions": 1511897,
+     "beyond": 2,
+     "inside": 1078881,
+     "undetermined": 433014
+    },
+    "longest_words": 149
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/sv/train.jsonl": {
+    "documents": 1734970,
+    "mentions": 19642932,
+    "beyond": 2,
+    "inside": 19466668,
+    "undetermined": 176262,
+    "words_over_half_band": 35,
+    "labelled": {
+     "mentions": 7406594,
+     "beyond": 1,
+     "inside": 7341455,
+     "undetermined": 65138
+    },
+    "longest_words": 31
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/vi/train.jsonl": {
+    "documents": 257447,
+    "mentions": 2695145,
+    "beyond": 954,
+    "inside": 2599093,
+    "undetermined": 95098,
+    "words_over_half_band": 3669,
+    "labelled": {
+     "mentions": 1087061,
+     "beyond": 0,
+     "inside": 1056357,
+     "undetermined": 30704
+    },
+    "longest_words": 205
+   },
+   "/home/christos/data/dre/relations/prepared/sredfm/zh/train.jsonl": {
+    "documents": 364091,
+    "mentions": 4197798,
+    "beyond": 0,
+    "inside": 4125423,
+    "undetermined": 72375,
+    "words_over_half_band": 3,
+    "labelled": {
+     "mentions": 1883861,
+     "beyond": 0,
+     "inside": 1840260,
+     "undetermined": 43601
+    },
+    "longest_words": 19
+   },
+   "/home/christos/data/dre/relations/prepared/webred/en/train.jsonl": {
+    "documents": 106754,
+    "mentions": 250838,
+    "beyond": 0,
+    "inside": 247000,
+    "undetermined": 3838,
+    "words_over_half_band": 2,
+    "labelled": {
+     "mentions": 250838,
+     "beyond": 0,
+     "inside": 247000,
+     "undetermined": 3838
+    },
+    "longest_words": 17
+   }
+  }
+ }
+}

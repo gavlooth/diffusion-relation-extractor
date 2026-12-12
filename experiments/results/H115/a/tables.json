@@ -1,0 +1,5460 @@
+{
+ "identities": {
+  "evaluator_sha256": "392ce05ec97b29db38a5cd8c31fea5123763cf3b48f117d8fb9410298557c898",
+  "model_sha256": "32900f2ae09c522901705455cad062ff73e62bc31850a63867da43971d8681af",
+  "cohort": {
+   "sha256": "53115d30e6eb61d6929ce31f6ff1f760b0d8e8aefdc97852e84060feac533150",
+   "native54_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+   "copies_inventory_sha256": "1689885f222c3dab7c042f5cea69d622b9f4d1f383317e8f432a4b24500e7f7d",
+   "state_inventory_sha256": "8c5b6eb0b789316e7d89d0cefe582ddc9333bcdf75c06c4069034e7d9f79bd4b",
+   "states": 2011,
+   "document_tables": 44,
+   "records": [
+    {
+     "id": "Nicky Ladanowski",
+     "language": "en",
+     "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+     "source": "redocred"
+    },
+    {
+     "id": "689985-0",
+     "language": "de",
+     "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+     "source": "redfm"
+    },
+    {
+     "id": "Association of Australian Artistes",
+     "language": "en",
+     "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+     "source": "redocred"
+    },
+    {
+     "id": "987366",
+     "language": "ar",
+     "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+     "source": "sredfm"
+    },
+    {
+     "id": "1169482-0",
+     "language": "ar",
+     "record_sha256": "0f7ff638949146f6f54d07273bffb1ae86d47cf6dec46376bed0de9219076c47",
+     "source": "redfm"
+    },
+    {
+     "id": "4919053",
+     "language": "it",
+     "record_sha256": "13e51f324d03f7c6eb5b7aba70a77027b937db5e7dab7c80e0e24277a0d54a01",
+     "source": "sredfm"
+    },
+    {
+     "id": "1767632-1",
+     "language": "de",
+     "record_sha256": "1ecfe1f4ac35f2159ce5839d3a6700723f1f11f73638a79c4eb7d01f3108e25d",
+     "source": "redfm"
+    },
+    {
+     "id": "1169039-0",
+     "language": "ar",
+     "record_sha256": "1f853bea9f1a57d9acd6fae16b33b79333fb6c01967fb4c79dbc2ff512225529",
+     "source": "redfm"
+    },
+    {
+     "id": "58016323",
+     "language": "en",
+     "record_sha256": "24898c46ebbb3c3a6062d4ee18c796257564422f4e690268ca69c8b80488ef14",
+     "source": "sredfm"
+    },
+    {
+     "id": "8345689",
+     "language": "es",
+     "record_sha256": "2968c5334f62010b30efd9939ce62936d050baeccf403a41e373fbb612d9b9d7",
+     "source": "sredfm"
+    },
+    {
+     "id": "282573-0",
+     "language": "zh",
+     "record_sha256": "34ca664289a7b58aaba4cf9c73b449e9f7d8e71862fa63d327aefaab7b619a9d",
+     "source": "redfm"
+    },
+    {
+     "id": "194717-0",
+     "language": "en",
+     "record_sha256": "367daa230ed2de52f89ffd147fd0f53c5486ffbd018e2357f5b1e8281e6fcd5e",
+     "source": "redfm"
+    }
+   ]
+  }
+ },
+ "sizes": {
+  "documents": [
+   {
+    "index": 2,
+    "tables": 2,
+    "trained": 8.5,
+    "zero": 8.5,
+    "difference": 0,
+    "slots_at_stop": 8.5
+   },
+   {
+    "index": 3,
+    "tables": 2,
+    "trained": 6.875,
+    "zero": 6.875,
+    "difference": 0,
+    "slots_at_stop": 6.875
+   },
+   {
+    "index": 4,
+    "tables": 7,
+    "trained": 12.964285714285714,
+    "zero": 12.857142857142858,
+    "difference": -0.10714285714285587,
+    "slots_at_stop": 12.964285714285714
+   },
+   {
+    "index": 5,
+    "tables": 2,
+    "trained": 12.375,
+    "zero": 12.375,
+    "difference": 0,
+    "slots_at_stop": 12.375
+   },
+   {
+    "index": 6,
+    "tables": 2,
+    "trained": 17.75,
+    "zero": 17.75,
+    "difference": 0,
+    "slots_at_stop": 17.75
+   },
+   {
+    "index": 14,
+    "tables": 2,
+    "trained": 6,
+    "zero": 6,
+    "difference": 0,
+    "slots_at_stop": 6
+   },
+   {
+    "index": 16,
+    "tables": 7,
+    "trained": 32.17857142857143,
+    "zero": 31.571428571428573,
+    "difference": -0.6071428571428577,
+    "slots_at_stop": 32.17857142857143
+   },
+   {
+    "index": 17,
+    "tables": 7,
+    "trained": 29.035714285714285,
+    "zero": 28.642857142857142,
+    "difference": -0.39285714285714235,
+    "slots_at_stop": 29.035714285714285
+   },
+   {
+    "index": 18,
+    "tables": 7,
+    "trained": 27.428571428571427,
+    "zero": 26.821428571428573,
+    "difference": -0.6071428571428541,
+    "slots_at_stop": 27.428571428571427
+   },
+   {
+    "index": 26,
+    "tables": 2,
+    "trained": 64.625,
+    "zero": 64.125,
+    "difference": -0.5,
+    "slots_at_stop": 64.625
+   },
+   {
+    "index": 29,
+    "tables": 2,
+    "trained": 39.75,
+    "zero": 39.375,
+    "difference": -0.375,
+    "slots_at_stop": 39.75
+   },
+   {
+    "index": 34,
+    "tables": 2,
+    "trained": 31.25,
+    "zero": 31.25,
+    "difference": 0,
+    "slots_at_stop": 31.25
+   }
+  ],
+  "mean": {
+   "trained": 24.06101190476191,
+   "zero": 23.84523809523809,
+   "difference": -0.21577380952380917,
+   "slots_at_stop": 24.06101190476191
+  }
+ },
+ "tables": [
+  {
+   "step": 8094,
+   "index": 16,
+   "identity": {
+    "id": "Nicky Ladanowski",
+    "language": "en",
+    "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+    "source": "redocred"
+   },
+   "labelled": 46,
+   "summary": {
+    "trajectories": 4,
+    "states": 40,
+    "trained": {
+     "expected_missing": 9.609809305791686,
+     "openings": 2.0168650793650795,
+     "cut": 9.848710317460318,
+     "p_zero": 0.393252264604947,
+     "next_level": 0.3318946777593028,
+     "openings_per_trajectory": 20,
+     "first_call_expected_missing": 25.99419333150632,
+     "later_calls_expected_missing": 7.724524533818504,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 9.609809322934717,
+     "openings": 2.0168650793650795,
+     "cut": 9.848710317460318,
+     "p_zero": 0.3932522636865652,
+     "next_level": 0.33189467758326396,
+     "openings_per_trajectory": 20,
+     "first_call_expected_missing": 25.994193284130688,
+     "later_calls_expected_missing": 7.724524558451382,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 40,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 19
+    },
+    "slots_at_stop": [
+     18,
+     27,
+     17,
+     18
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      46
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      1,
+      0,
+      45
+     ],
+     "right": 2,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 10
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 80,
+     "empty": 53,
+     "duplicate": 0,
+     "unique": 27,
+     "right": 6,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 21
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8094,
+   "index": 4,
+   "identity": {
+    "id": "689985-0",
+    "language": "de",
+    "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+    "source": "redfm"
+   },
+   "labelled": 2,
+   "summary": {
+    "trajectories": 4,
+    "states": 37,
+    "trained": {
+     "expected_missing": 3.482003626194498,
+     "openings": 1.2300595238095238,
+     "cut": 3.4211309523809526,
+     "p_zero": 0.37878133682580095,
+     "next_level": 0.24244971736106052,
+     "openings_per_trajectory": 11,
+     "first_call_expected_missing": 10.004841360759348,
+     "later_calls_expected_missing": 2.667532019330236,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 3.4820036247799164,
+     "openings": 1.2300595238095238,
+     "cut": 3.4211309523809526,
+     "p_zero": 0.37878133850203216,
+     "next_level": 0.24244971704696267,
+     "openings_per_trajectory": 11,
+     "first_call_expected_missing": 10.004841442897273,
+     "later_calls_expected_missing": 2.667532007224317,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 37,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     12,
+     10,
+     11,
+     11
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      2
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      2
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 8
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 44,
+     "empty": 7,
+     "duplicate": 4,
+     "unique": 33,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 37
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8094,
+   "index": 17,
+   "identity": {
+    "id": "Association of Australian Artistes",
+    "language": "en",
+    "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+    "source": "redocred"
+   },
+   "labelled": 12,
+   "summary": {
+    "trajectories": 4,
+    "states": 45,
+    "trained": {
+     "expected_missing": 9.29561871315791,
+     "openings": 1.7744755244755246,
+     "cut": 9.43723776223776,
+     "p_zero": 0.30510146780214514,
+     "next_level": 0.34995863716939124,
+     "openings_per_trajectory": 19.75,
+     "first_call_expected_missing": 26.480982258020862,
+     "later_calls_expected_missing": 7.60962178464856,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 9.29561874764239,
+     "openings": 1.7744755244755246,
+     "cut": 9.43723776223776,
+     "p_zero": 0.30510146706893065,
+     "next_level": 0.3499586375318091,
+     "openings_per_trajectory": 19.75,
+     "first_call_expected_missing": 26.480982174198882,
+     "later_calls_expected_missing": 7.609621830869096,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 45,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 20
+    },
+    "slots_at_stop": [
+     19,
+     21,
+     20,
+     19
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      1,
+      12
+     ],
+     "right": 0,
+     "wrong": 1,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      2,
+      1,
+      10
+     ],
+     "right": 2,
+     "wrong": 1,
+     "mixed": 0,
+     "unjudged": 9
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 79,
+     "empty": 53,
+     "duplicate": 7,
+     "unique": 19,
+     "right": 9,
+     "wrong": 1,
+     "mixed": 0,
+     "unjudged": 16
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8094,
+   "index": 18,
+   "identity": {
+    "id": "987366",
+    "language": "ar",
+    "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+    "source": "sredfm"
+   },
+   "labelled": 6,
+   "summary": {
+    "trajectories": 4,
+    "states": 52,
+    "trained": {
+     "expected_missing": 6.214550527628305,
+     "openings": 1.781862745098039,
+     "cut": 6.102941176470588,
+     "p_zero": 0.39883187761211675,
+     "next_level": 0.23570016736161964,
+     "openings_per_trajectory": 22.5,
+     "first_call_expected_missing": 20.684871747059294,
+     "later_calls_expected_missing": 4.982714650264471,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 6.214550568253791,
+     "openings": 1.781862745098039,
+     "cut": 6.102941176470588,
+     "p_zero": 0.3988318780802335,
+     "next_level": 0.23570016753362588,
+     "openings_per_trajectory": 22.5,
+     "first_call_expected_missing": 20.684871897032753,
+     "later_calls_expected_missing": 4.982714681652566,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 52,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     24,
+     22,
+     22,
+     22
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      6
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      6
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 11
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 90,
+     "empty": 16,
+     "duplicate": 15,
+     "unique": 59,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 74
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8094,
+   "index": 2,
+   "identity": {
+    "id": "1169482-0",
+    "language": "ar",
+    "record_sha256": "0f7ff638949146f6f54d07273bffb1ae86d47cf6dec46376bed0de9219076c47",
+    "source": "redfm"
+   },
+   "labelled": 1,
+   "summary": {
+    "trajectories": 4,
+    "states": 32,
+    "trained": {
+     "expected_missing": 2.813406246198847,
+     "openings": 1.0277777777777777,
+     "cut": 2.826388888888889,
+     "p_zero": 0.4765874966448107,
+     "next_level": 0.2227493254859621,
+     "openings_per_trajectory": 8,
+     "first_call_expected_missing": 8.38335631346457,
+     "later_calls_expected_missing": 2.002550808224747,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 2.813406214271821,
+     "openings": 1.0277777777777777,
+     "cut": 2.826388888888889,
+     "p_zero": 0.47658749659441146,
+     "next_level": 0.22274932505535977,
+     "openings_per_trajectory": 8,
+     "first_call_expected_missing": 8.383356059800867,
+     "later_calls_expected_missing": 2.0025508090309163,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 32,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     8,
+     8,
+     8,
+     8
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      1
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      1
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 3
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 32,
+     "empty": 11,
+     "duplicate": 4,
+     "unique": 17,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 21
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8094,
+   "index": 34,
+   "identity": {
+    "id": "4919053",
+    "language": "it",
+    "record_sha256": "13e51f324d03f7c6eb5b7aba70a77027b937db5e7dab7c80e0e24277a0d54a01",
+    "source": "sredfm"
+   },
+   "labelled": 8,
+   "summary": {
+    "trajectories": 4,
+    "states": 39,
+    "trained": {
+     "expected_missing": 13.103524836440274,
+     "openings": 3.168452380952381,
+     "cut": 13.420238095238096,
+     "p_zero": 0.3451631889290844,
+     "next_level": 0.34622704541569504,
+     "openings_per_trajectory": 30.5,
+     "first_call_expected_missing": 30.638463396155643,
+     "later_calls_expected_missing": 11.066116768749875,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 13.103524822415245,
+     "openings": 3.168452380952381,
+     "cut": 13.420238095238096,
+     "p_zero": 0.34516318792177964,
+     "next_level": 0.3462270449811305,
+     "openings_per_trajectory": 30.5,
+     "first_call_expected_missing": 30.638463462911982,
+     "later_calls_expected_missing": 11.066116744370301,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 39,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 19
+    },
+    "slots_at_stop": [
+     41,
+     27,
+     27,
+     27
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      8
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      1,
+      0,
+      7
+     ],
+     "right": 1,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 12
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 122,
+     "empty": 18,
+     "duplicate": 49,
+     "unique": 55,
+     "right": 6,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 98
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8094,
+   "index": 5,
+   "identity": {
+    "id": "1767632-1",
+    "language": "de",
+    "record_sha256": "1ecfe1f4ac35f2159ce5839d3a6700723f1f11f73638a79c4eb7d01f3108e25d",
+    "source": "redfm"
+   },
+   "labelled": 1,
+   "summary": {
+    "trajectories": 4,
+    "states": 34,
+    "trained": {
+     "expected_missing": 3.8965447965693896,
+     "openings": 1.3005050505050506,
+     "cut": 4.116161616161616,
+     "p_zero": 0.34648303651509327,
+     "next_level": 0.2716835290282303,
+     "openings_per_trajectory": 10.75,
+     "first_call_expected_missing": 10.677860328236578,
+     "later_calls_expected_missing": 2.9683794317086964,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 3.8965448074449585,
+     "openings": 1.3005050505050506,
+     "cut": 4.116161616161616,
+     "p_zero": 0.3464830383516605,
+     "next_level": 0.27168352948631674,
+     "openings_per_trajectory": 10.75,
+     "first_call_expected_missing": 10.677860349229743,
+     "later_calls_expected_missing": 2.968379441184353,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 34,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     10,
+     12,
+     11,
+     10
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      1
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      1
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 7
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 43,
+     "empty": 22,
+     "duplicate": 2,
+     "unique": 19,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 21
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8094,
+   "index": 3,
+   "identity": {
+    "id": "1169039-0",
+    "language": "ar",
+    "record_sha256": "1f853bea9f1a57d9acd6fae16b33b79333fb6c01967fb4c79dbc2ff512225529",
+    "source": "redfm"
+   },
+   "labelled": 3,
+   "summary": {
+    "trajectories": 4,
+    "states": 19,
+    "trained": {
+     "expected_missing": 3.9342434964760535,
+     "openings": 1.5267857142857142,
+     "cut": 4.017857142857143,
+     "p_zero": 0.3279826845083767,
+     "next_level": 0.3288594005351406,
+     "openings_per_trajectory": 6.75,
+     "first_call_expected_missing": 7.351441463402668,
+     "later_calls_expected_missing": 2.9982119935633245,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 3.934243454040717,
+     "openings": 1.5267857142857142,
+     "cut": 4.017857142857143,
+     "p_zero": 0.32798268618643034,
+     "next_level": 0.3288593985863557,
+     "openings_per_trajectory": 6.75,
+     "first_call_expected_missing": 7.351441379171052,
+     "later_calls_expected_missing": 2.998211962473027,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 19,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     7,
+     7,
+     7,
+     6
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      3
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 2
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      3
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 3
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 27,
+     "empty": 4,
+     "duplicate": 6,
+     "unique": 17,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 23
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8094,
+   "index": 26,
+   "identity": {
+    "id": "58016323",
+    "language": "en",
+    "record_sha256": "24898c46ebbb3c3a6062d4ee18c796257564422f4e690268ca69c8b80488ef14",
+    "source": "sredfm"
+   },
+   "labelled": 7,
+   "summary": {
+    "trajectories": 4,
+    "states": 55,
+    "trained": {
+     "expected_missing": 22.81640959764772,
+     "openings": 3.9842948717948716,
+     "cut": 22.821474358974356,
+     "p_zero": 0.3452557297040039,
+     "next_level": 0.3152676355751462,
+     "openings_per_trajectory": 54.25,
+     "first_call_expected_missing": 65.30530380207655,
+     "later_calls_expected_missing": 19.469927500422433,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 22.8164096175206,
+     "openings": 3.9842948717948716,
+     "cut": 22.821474358974356,
+     "p_zero": 0.3452557288930861,
+     "next_level": 0.3152676357202703,
+     "openings_per_trajectory": 54.25,
+     "first_call_expected_missing": 65.30530447417456,
+     "later_calls_expected_missing": 19.469927468623652,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 55,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 24
+    },
+    "slots_at_stop": [
+     55,
+     55,
+     54,
+     53
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      7
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      1,
+      0,
+      6
+     ],
+     "right": 1,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 18
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 217,
+     "empty": 37,
+     "duplicate": 49,
+     "unique": 131,
+     "right": 27,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 153
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8094,
+   "index": 29,
+   "identity": {
+    "id": "8345689",
+    "language": "es",
+    "record_sha256": "2968c5334f62010b30efd9939ce62936d050baeccf403a41e373fbb612d9b9d7",
+    "source": "sredfm"
+   },
+   "labelled": 5,
+   "summary": {
+    "trajectories": 4,
+    "states": 51,
+    "trained": {
+     "expected_missing": 9.16745055654156,
+     "openings": 2.884615384615385,
+     "cut": 9.262820512820513,
+     "p_zero": 0.296072245041922,
+     "next_level": 0.26897751922674545,
+     "openings_per_trajectory": 36.75,
+     "first_call_expected_missing": 26.67665944426469,
+     "later_calls_expected_missing": 7.675987512453517,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 9.1674505725465,
+     "openings": 2.884615384615385,
+     "cut": 9.262820512820513,
+     "p_zero": 0.2960722451862894,
+     "next_level": 0.26897751925634344,
+     "openings_per_trajectory": 36.75,
+     "first_call_expected_missing": 26.67665930501269,
+     "later_calls_expected_missing": 7.675987541665931,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 51,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     37,
+     38,
+     36,
+     36
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      5
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      2,
+      0,
+      3
+     ],
+     "right": 2,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 18
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 147,
+     "empty": 19,
+     "duplicate": 68,
+     "unique": 60,
+     "right": 17,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 111
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8094,
+   "index": 14,
+   "identity": {
+    "id": "282573-0",
+    "language": "zh",
+    "record_sha256": "34ca664289a7b58aaba4cf9c73b449e9f7d8e71862fa63d327aefaab7b619a9d",
+    "source": "redfm"
+   },
+   "labelled": 1,
+   "summary": {
+    "trajectories": 4,
+    "states": 32,
+    "trained": {
+     "expected_missing": 1.669915858705773,
+     "openings": 0.7559523809523809,
+     "cut": 1.6031746031746033,
+     "p_zero": 0.4720045914546584,
+     "next_level": 0.20035298252812597,
+     "openings_per_trajectory": 6,
+     "first_call_expected_missing": 5.017727858307107,
+     "later_calls_expected_missing": 1.1888345134996365,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 1.669915854344073,
+     "openings": 0.7559523809523809,
+     "cut": 1.6031746031746033,
+     "p_zero": 0.4720045891377853,
+     "next_level": 0.2003529815601388,
+     "openings_per_trajectory": 6,
+     "first_call_expected_missing": 5.017727837843108,
+     "later_calls_expected_missing": 1.1888345114914665,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 32,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 8
+    },
+    "slots_at_stop": [
+     6,
+     6,
+     6,
+     6
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      1
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      1
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 5
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 24,
+     "empty": 1,
+     "duplicate": 6,
+     "unique": 17,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 23
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8094,
+   "index": 6,
+   "identity": {
+    "id": "194717-0",
+    "language": "en",
+    "record_sha256": "367daa230ed2de52f89ffd147fd0f53c5486ffbd018e2357f5b1e8281e6fcd5e",
+    "source": "redfm"
+   },
+   "labelled": 3,
+   "summary": {
+    "trajectories": 4,
+    "states": 40,
+    "trained": {
+     "expected_missing": 4.4614533118062,
+     "openings": 1.59375,
+     "cut": 4.510416666666666,
+     "p_zero": 0.3387614060394392,
+     "next_level": 0.2625889723756653,
+     "openings_per_trajectory": 15.5,
+     "first_call_expected_missing": 12.863541553532892,
+     "later_calls_expected_missing": 3.5005940635999595,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 4.461453328000117,
+     "openings": 1.59375,
+     "cut": 4.510416666666666,
+     "p_zero": 0.3387614061122647,
+     "next_level": 0.2625889726336064,
+     "openings_per_trajectory": 15.5,
+     "first_call_expected_missing": 12.863541614570602,
+     "later_calls_expected_missing": 3.5005940747497633,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 40,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     14,
+     16,
+     17,
+     15
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      3
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 3
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      3
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 7
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 62,
+     "empty": 23,
+     "duplicate": 0,
+     "unique": 39,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 39
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8106,
+   "index": 16,
+   "identity": {
+    "id": "Nicky Ladanowski",
+    "language": "en",
+    "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+    "source": "redocred"
+   },
+   "labelled": 46,
+   "summary": {
+    "trajectories": 4,
+    "states": 53,
+    "trained": {
+     "expected_missing": 8.53030803398842,
+     "openings": 2.5852564102564104,
+     "cut": 8.590384615384615,
+     "p_zero": 0.33031781992490217,
+     "next_level": 0.261124152036595,
+     "openings_per_trajectory": 34,
+     "first_call_expected_missing": 26.04834935190411,
+     "later_calls_expected_missing": 7.094203465718774,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 8.50226811192687,
+     "openings": 2.5852564102564104,
+     "cut": 8.571153846153846,
+     "p_zero": 0.33060160815422285,
+     "next_level": 0.2609809103218811,
+     "openings_per_trajectory": 34,
+     "first_call_expected_missing": 25.994193284130688,
+     "later_calls_expected_missing": 7.068296530011089,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 53,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     33,
+     34,
+     34,
+     35
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      46
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      2,
+      0,
+      44
+     ],
+     "right": 2,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 9
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 136,
+     "empty": 15,
+     "duplicate": 21,
+     "unique": 100,
+     "right": 8,
+     "wrong": 2,
+     "mixed": 0,
+     "unjudged": 111
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8106,
+   "index": 4,
+   "identity": {
+    "id": "689985-0",
+    "language": "de",
+    "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+    "source": "redfm"
+   },
+   "labelled": 2,
+   "summary": {
+    "trajectories": 4,
+    "states": 43,
+    "trained": {
+     "expected_missing": 3.102627547165966,
+     "openings": 1.2315656565656565,
+     "cut": 3.1825563325563326,
+     "p_zero": 0.42756128989124265,
+     "next_level": 0.20867413802557916,
+     "openings_per_trajectory": 13,
+     "first_call_expected_missing": 10.031334811871156,
+     "later_calls_expected_missing": 2.382281491083479,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 3.0915968840714556,
+     "openings": 1.2315656565656565,
+     "cut": 3.1825563325563326,
+     "p_zero": 0.4279040729057867,
+     "next_level": 0.2084368450064094,
+     "openings_per_trajectory": 13,
+     "first_call_expected_missing": 10.004841442897273,
+     "later_calls_expected_missing": 2.372850007916358,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 43,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     13,
+     13,
+     13,
+     13
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      2
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      2
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 7
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 52,
+     "empty": 0,
+     "duplicate": 32,
+     "unique": 20,
+     "right": 1,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 51
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8106,
+   "index": 17,
+   "identity": {
+    "id": "Association of Australian Artistes",
+    "language": "en",
+    "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+    "source": "redocred"
+   },
+   "labelled": 12,
+   "summary": {
+    "trajectories": 4,
+    "states": 56,
+    "trained": {
+     "expected_missing": 8.503812232057497,
+     "openings": 2.71823489010989,
+     "cut": 8.545673076923077,
+     "p_zero": 0.34805833684248383,
+     "next_level": 0.24709068156737998,
+     "openings_per_trajectory": 37.75,
+     "first_call_expected_missing": 26.53630014387306,
+     "later_calls_expected_missing": 7.11007203936679,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 8.476080780613927,
+     "openings": 2.71823489010989,
+     "cut": 8.526442307692307,
+     "p_zero": 0.3483502037993635,
+     "next_level": 0.24695685924151517,
+     "openings_per_trajectory": 37.75,
+     "first_call_expected_missing": 26.480982174198882,
+     "later_calls_expected_missing": 7.084464343895656,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 56,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     38,
+     38,
+     37,
+     38
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      1,
+      12
+     ],
+     "right": 0,
+     "wrong": 1,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      2,
+      2,
+      10
+     ],
+     "right": 2,
+     "wrong": 3,
+     "mixed": 0,
+     "unjudged": 12
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 151,
+     "empty": 12,
+     "duplicate": 69,
+     "unique": 70,
+     "right": 18,
+     "wrong": 18,
+     "mixed": 0,
+     "unjudged": 103
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8106,
+   "index": 18,
+   "identity": {
+    "id": "987366",
+    "language": "ar",
+    "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+    "source": "sredfm"
+   },
+   "labelled": 6,
+   "summary": {
+    "trajectories": 4,
+    "states": 56,
+    "trained": {
+     "expected_missing": 6.204075500026049,
+     "openings": 1.9821428571428572,
+     "cut": 6.129960317460318,
+     "p_zero": 0.4054689754034738,
+     "next_level": 0.22176699281522788,
+     "openings_per_trajectory": 27,
+     "first_call_expected_missing": 20.738977782944563,
+     "later_calls_expected_missing": 5.062730439555919,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 6.18187594386319,
+     "openings": 1.9821428571428572,
+     "cut": 6.091269841269842,
+     "p_zero": 0.4057629101362753,
+     "next_level": 0.22158001490664278,
+     "openings_per_trajectory": 27,
+     "first_call_expected_missing": 20.684871897032753,
+     "later_calls_expected_missing": 5.043018669921331,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 56,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     27,
+     27,
+     27,
+     27
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      6
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      6
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 17
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 108,
+     "empty": 0,
+     "duplicate": 59,
+     "unique": 49,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 108
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8118,
+   "index": 16,
+   "identity": {
+    "id": "Nicky Ladanowski",
+    "language": "en",
+    "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+    "source": "redocred"
+   },
+   "labelled": 46,
+   "summary": {
+    "trajectories": 4,
+    "states": 50,
+    "trained": {
+     "expected_missing": 8.806346343481625,
+     "openings": 2.5179612054612055,
+     "cut": 8.842365967365968,
+     "p_zero": 0.3147247254389224,
+     "next_level": 0.2768531346877134,
+     "openings_per_trajectory": 31.25,
+     "first_call_expected_missing": 26.122425866378318,
+     "later_calls_expected_missing": 7.292260467633093,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 8.721993049780238,
+     "openings": 2.47737678987679,
+     "cut": 8.76469363969364,
+     "p_zero": 0.31491367853841457,
+     "next_level": 0.27637937728378514,
+     "openings_per_trajectory": 30.75,
+     "first_call_expected_missing": 25.994193284130688,
+     "later_calls_expected_missing": 7.211696775456222,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 2,
+     "trained_opens_fewer": 0,
+     "same_batch": 48,
+     "extra_openings": 2,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     31,
+     32,
+     31,
+     31
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      46
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      3,
+      2,
+      43
+     ],
+     "right": 3,
+     "wrong": 2,
+     "mixed": 0,
+     "unjudged": 6
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 2,
+    "counts": {
+     "marginal": 2,
+     "joined": 2,
+     "unavailable": 0,
+     "empty": 1,
+     "duplicate": 0,
+     "unique": 1,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 125,
+     "empty": 46,
+     "duplicate": 16,
+     "unique": 63,
+     "right": 12,
+     "wrong": 5,
+     "mixed": 0,
+     "unjudged": 62
+    },
+    "joins": [
+     {
+      "trajectory": 0,
+      "call": 7,
+      "rank": 29,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 1,
+      "call": 7,
+      "rank": 30,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8118,
+   "index": 4,
+   "identity": {
+    "id": "689985-0",
+    "language": "de",
+    "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+    "source": "redfm"
+   },
+   "labelled": 2,
+   "summary": {
+    "trajectories": 4,
+    "states": 43,
+    "trained": {
+     "expected_missing": 3.142829950802914,
+     "openings": 1.2315656565656565,
+     "cut": 3.201787101787102,
+     "p_zero": 0.42453523544102456,
+     "next_level": 0.21007274746121432,
+     "openings_per_trajectory": 13,
+     "first_call_expected_missing": 10.065916277370691,
+     "later_calls_expected_missing": 2.423159182846886,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 3.112424800800357,
+     "openings": 1.2315656565656565,
+     "cut": 3.1825563325563326,
+     "p_zero": 0.42481490561100366,
+     "next_level": 0.20938986119449152,
+     "openings_per_trajectory": 13,
+     "first_call_expected_missing": 10.004841442897273,
+     "later_calls_expected_missing": 2.3959078385743746,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 43,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     13,
+     13,
+     13,
+     13
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      2
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      2
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 8
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 52,
+     "empty": 0,
+     "duplicate": 21,
+     "unique": 31,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 52
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8118,
+   "index": 17,
+   "identity": {
+    "id": "Association of Australian Artistes",
+    "language": "en",
+    "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+    "source": "redocred"
+   },
+   "labelled": 12,
+   "summary": {
+    "trajectories": 4,
+    "states": 51,
+    "trained": {
+     "expected_missing": 8.78314316109492,
+     "openings": 2.4556277056277054,
+     "cut": 8.73917748917749,
+     "p_zero": 0.3316147508439982,
+     "next_level": 0.27328093098001494,
+     "openings_per_trajectory": 31,
+     "first_call_expected_missing": 26.612341865803995,
+     "later_calls_expected_missing": 7.255774260664595,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 8.698481308416039,
+     "openings": 2.4377705627705626,
+     "cut": 8.68560606060606,
+     "p_zero": 0.33179456977410465,
+     "next_level": 0.2728226861405806,
+     "openings_per_trajectory": 30.75,
+     "first_call_expected_missing": 26.480982174198882,
+     "later_calls_expected_missing": 7.175047553446964,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 1,
+     "trained_opens_fewer": 0,
+     "same_batch": 50,
+     "extra_openings": 1,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     30,
+     32,
+     30,
+     32
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      1,
+      12
+     ],
+     "right": 0,
+     "wrong": 1,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      3,
+      1,
+      9
+     ],
+     "right": 3,
+     "wrong": 1,
+     "mixed": 0,
+     "unjudged": 6
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 1,
+    "counts": {
+     "marginal": 1,
+     "joined": 1,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 1,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 124,
+     "empty": 53,
+     "duplicate": 28,
+     "unique": 43,
+     "right": 25,
+     "wrong": 8,
+     "mixed": 0,
+     "unjudged": 38
+    },
+    "joins": [
+     {
+      "trajectory": 0,
+      "call": 6,
+      "rank": 26,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8118,
+   "index": 18,
+   "identity": {
+    "id": "987366",
+    "language": "ar",
+    "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+    "source": "sredfm"
+   },
+   "labelled": 6,
+   "summary": {
+    "trajectories": 4,
+    "states": 56,
+    "trained": {
+     "expected_missing": 6.260728526370939,
+     "openings": 1.9821428571428572,
+     "cut": 6.2103174603174605,
+     "p_zero": 0.40638604127895556,
+     "next_level": 0.22287827200527482,
+     "openings_per_trajectory": 27,
+     "first_call_expected_missing": 20.809798864670295,
+     "later_calls_expected_missing": 5.118409771979594,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 6.197090673667434,
+     "openings": 1.9682539682539684,
+     "cut": 6.116071428571429,
+     "p_zero": 0.4065342984523327,
+     "next_level": 0.2223234187644475,
+     "openings_per_trajectory": 26.75,
+     "first_call_expected_missing": 20.684871897032753,
+     "later_calls_expected_missing": 5.059507680874271,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 1,
+     "trained_opens_fewer": 0,
+     "same_batch": 55,
+     "extra_openings": 1,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     27,
+     27,
+     27,
+     27
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      6
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      1,
+      0,
+      5
+     ],
+     "right": 1,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 16
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 1,
+    "counts": {
+     "marginal": 1,
+     "joined": 1,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 1,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 108,
+     "empty": 5,
+     "duplicate": 37,
+     "unique": 66,
+     "right": 11,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 92
+    },
+    "joins": [
+     {
+      "trajectory": 1,
+      "call": 7,
+      "rank": 25,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8130,
+   "index": 16,
+   "identity": {
+    "id": "Nicky Ladanowski",
+    "language": "en",
+    "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+    "source": "redocred"
+   },
+   "labelled": 46,
+   "summary": {
+    "trajectories": 4,
+    "states": 52,
+    "trained": {
+     "expected_missing": 9.101043136305439,
+     "openings": 2.8917332667332665,
+     "cut": 9.246503496503497,
+     "p_zero": 0.3046893584465611,
+     "next_level": 0.26671391992409466,
+     "openings_per_trajectory": 37.25,
+     "first_call_expected_missing": 26.21203579350757,
+     "later_calls_expected_missing": 7.667283469806491,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 8.931089412052772,
+     "openings": 2.831918081918082,
+     "cut": 9.067057942057943,
+     "p_zero": 0.30433343242104266,
+     "next_level": 0.2658227294632357,
+     "openings_per_trajectory": 36.5,
+     "first_call_expected_missing": 25.994193284130688,
+     "later_calls_expected_missing": 7.501206458804374,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 3,
+     "trained_opens_fewer": 0,
+     "same_batch": 49,
+     "extra_openings": 3,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     37,
+     38,
+     37,
+     37
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      46
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      2,
+      2,
+      44
+     ],
+     "right": 2,
+     "wrong": 2,
+     "mixed": 0,
+     "unjudged": 16
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 3,
+    "counts": {
+     "marginal": 3,
+     "joined": 3,
+     "unavailable": 0,
+     "empty": 1,
+     "duplicate": 0,
+     "unique": 2,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 2,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 149,
+     "empty": 27,
+     "duplicate": 40,
+     "unique": 82,
+     "right": 8,
+     "wrong": 17,
+     "mixed": 0,
+     "unjudged": 97
+    },
+    "joins": [
+     {
+      "trajectory": 0,
+      "call": 8,
+      "rank": 35,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 2,
+      "call": 8,
+      "rank": 35,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 8,
+      "rank": 35,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8130,
+   "index": 4,
+   "identity": {
+    "id": "689985-0",
+    "language": "de",
+    "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+    "source": "redfm"
+   },
+   "labelled": 2,
+   "summary": {
+    "trajectories": 4,
+    "states": 43,
+    "trained": {
+     "expected_missing": 3.199612543444035,
+     "openings": 1.2315656565656565,
+     "cut": 3.201787101787102,
+     "p_zero": 0.42311936550072177,
+     "next_level": 0.21224630881512963,
+     "openings_per_trajectory": 13,
+     "first_call_expected_missing": 10.105537856970527,
+     "later_calls_expected_missing": 2.4818495246538363,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 3.1406504042475762,
+     "openings": 1.2315656565656565,
+     "cut": 3.1633255633255635,
+     "p_zero": 0.4230108905206832,
+     "next_level": 0.21090312076284526,
+     "openings_per_trajectory": 13,
+     "first_call_expected_missing": 10.004841442897273,
+     "later_calls_expected_missing": 2.427144351552507,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 43,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     13,
+     13,
+     13,
+     13
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      1,
+      0,
+      1
+     ],
+     "right": 1,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      1,
+      0,
+      1
+     ],
+     "right": 1,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 5
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 52,
+     "empty": 3,
+     "duplicate": 23,
+     "unique": 26,
+     "right": 13,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 36
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8130,
+   "index": 17,
+   "identity": {
+    "id": "Association of Australian Artistes",
+    "language": "en",
+    "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+    "source": "redocred"
+   },
+   "labelled": 12,
+   "summary": {
+    "trajectories": 4,
+    "states": 51,
+    "trained": {
+     "expected_missing": 9.051400150780605,
+     "openings": 2.6596320346320343,
+     "cut": 9.045183982683982,
+     "p_zero": 0.3199551193983957,
+     "next_level": 0.27545009604025605,
+     "openings_per_trajectory": 33.5,
+     "first_call_expected_missing": 26.704901897624886,
+     "later_calls_expected_missing": 7.539900176277577,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 8.876882575256587,
+     "openings": 2.5625,
+     "cut": 8.847943722943723,
+     "p_zero": 0.31958851400403865,
+     "next_level": 0.2745255742673911,
+     "openings_per_trajectory": 32.25,
+     "first_call_expected_missing": 26.480982174198882,
+     "later_calls_expected_missing": 7.369445573945882,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 5,
+     "trained_opens_fewer": 0,
+     "same_batch": 46,
+     "extra_openings": 5,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     31,
+     35,
+     34,
+     34
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      1,
+      0,
+      11
+     ],
+     "right": 1,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      4,
+      1,
+      8
+     ],
+     "right": 4,
+     "wrong": 1,
+     "mixed": 0,
+     "unjudged": 3
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 5,
+    "counts": {
+     "marginal": 5,
+     "joined": 5,
+     "unavailable": 0,
+     "empty": 5,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 134,
+     "empty": 56,
+     "duplicate": 20,
+     "unique": 58,
+     "right": 26,
+     "wrong": 8,
+     "mixed": 0,
+     "unjudged": 44
+    },
+    "joins": [
+     {
+      "trajectory": 0,
+      "call": 5,
+      "rank": 22,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 1,
+      "call": 5,
+      "rank": 24,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 1,
+      "call": 6,
+      "rank": 30,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 2,
+      "call": 6,
+      "rank": 29,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 5,
+      "rank": 24,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8130,
+   "index": 18,
+   "identity": {
+    "id": "987366",
+    "language": "ar",
+    "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+    "source": "sredfm"
+   },
+   "labelled": 6,
+   "summary": {
+    "trajectories": 4,
+    "states": 56,
+    "trained": {
+     "expected_missing": 6.411733165328532,
+     "openings": 1.9821428571428572,
+     "cut": 6.2976190476190474,
+     "p_zero": 0.3996953992380461,
+     "next_level": 0.22512294144087852,
+     "openings_per_trajectory": 27,
+     "first_call_expected_missing": 20.891419524656705,
+     "later_calls_expected_missing": 5.275144660246234,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 6.284220835962583,
+     "openings": 1.9821428571428572,
+     "cut": 6.150793650793651,
+     "p_zero": 0.39936707795231646,
+     "next_level": 0.22401572528376743,
+     "openings_per_trajectory": 27,
+     "first_call_expected_missing": 20.684871897032753,
+     "later_calls_expected_missing": 5.153647310084059,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 56,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     27,
+     27,
+     27,
+     27
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      6
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 2
+    },
+    "last": {
+     "counts": [
+      1,
+      0,
+      5
+     ],
+     "right": 1,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 18
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 108,
+     "empty": 0,
+     "duplicate": 33,
+     "unique": 75,
+     "right": 2,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 106
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8142,
+   "index": 16,
+   "identity": {
+    "id": "Nicky Ladanowski",
+    "language": "en",
+    "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+    "source": "redocred"
+   },
+   "labelled": 46,
+   "summary": {
+    "trajectories": 4,
+    "states": 55,
+    "trained": {
+     "expected_missing": 8.408655095838224,
+     "openings": 2.4791666666666665,
+     "cut": 8.50625,
+     "p_zero": 0.35922414194362,
+     "next_level": 0.25678460841846484,
+     "openings_per_trajectory": 33.5,
+     "first_call_expected_missing": 26.241993670716184,
+     "later_calls_expected_missing": 6.994305055127507,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 8.221326290002944,
+     "openings": 2.40625,
+     "cut": 8.284374999999999,
+     "p_zero": 0.3575544396627798,
+     "next_level": 0.2557687631596207,
+     "openings_per_trajectory": 32.5,
+     "first_call_expected_missing": 25.994193284130688,
+     "later_calls_expected_missing": 6.811543391952884,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 4,
+     "trained_opens_fewer": 0,
+     "same_batch": 51,
+     "extra_openings": 4,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     30,
+     36,
+     33,
+     35
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      46
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      1,
+      1,
+      45
+     ],
+     "right": 1,
+     "wrong": 1,
+     "mixed": 0,
+     "unjudged": 13
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 4,
+    "counts": {
+     "marginal": 4,
+     "joined": 4,
+     "unavailable": 0,
+     "empty": 3,
+     "duplicate": 0,
+     "unique": 1,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 134,
+     "empty": 48,
+     "duplicate": 14,
+     "unique": 72,
+     "right": 5,
+     "wrong": 6,
+     "mixed": 0,
+     "unjudged": 75
+    },
+    "joins": [
+     {
+      "trajectory": 1,
+      "call": 5,
+      "rank": 24,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 1,
+      "call": 6,
+      "rank": 30,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 2,
+      "call": 7,
+      "rank": 31,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 6,
+      "rank": 29,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8142,
+   "index": 4,
+   "identity": {
+    "id": "689985-0",
+    "language": "de",
+    "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+    "source": "redfm"
+   },
+   "labelled": 2,
+   "summary": {
+    "trajectories": 4,
+    "states": 43,
+    "trained": {
+     "expected_missing": 3.191675462140828,
+     "openings": 1.2315656565656565,
+     "cut": 3.201787101787102,
+     "p_zero": 0.42535053069772416,
+     "next_level": 0.21208996215704326,
+     "openings_per_trajectory": 13,
+     "first_call_expected_missing": 10.118782404415128,
+     "later_calls_expected_missing": 2.4716658142313914,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 3.122474341474461,
+     "openings": 1.2315656565656565,
+     "cut": 3.1825563325563326,
+     "p_zero": 0.42400951764736006,
+     "next_level": 0.2104368758647477,
+     "openings_per_trajectory": 13,
+     "first_call_expected_missing": 10.004841442897273,
+     "later_calls_expected_missing": 2.407015607564822,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 43,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     13,
+     13,
+     13,
+     13
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      2
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      2
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 10
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 52,
+     "empty": 2,
+     "duplicate": 18,
+     "unique": 32,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 50
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8142,
+   "index": 17,
+   "identity": {
+    "id": "Association of Australian Artistes",
+    "language": "en",
+    "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+    "source": "redocred"
+   },
+   "labelled": 12,
+   "summary": {
+    "trajectories": 4,
+    "states": 52,
+    "trained": {
+     "expected_missing": 8.748580607577097,
+     "openings": 2.514880952380952,
+     "cut": 8.788690476190474,
+     "p_zero": 0.34194882949308975,
+     "next_level": 0.2683738625664088,
+     "openings_per_trajectory": 32.5,
+     "first_call_expected_missing": 26.736898088159027,
+     "later_calls_expected_missing": 7.2440436332971005,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 8.547293419487296,
+     "openings": 2.4375,
+     "cut": 8.550595238095237,
+     "p_zero": 0.3403081736649435,
+     "next_level": 0.2672599891245607,
+     "openings_per_trajectory": 31.5,
+     "first_call_expected_missing": 26.480982174198882,
+     "later_calls_expected_missing": 7.047224231934488,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 4,
+     "trained_opens_fewer": 0,
+     "same_batch": 48,
+     "extra_openings": 4,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     31,
+     34,
+     32,
+     33
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      12
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      3,
+      1,
+      9
+     ],
+     "right": 3,
+     "wrong": 1,
+     "mixed": 0,
+     "unjudged": 3
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 4,
+    "counts": {
+     "marginal": 4,
+     "joined": 4,
+     "unavailable": 0,
+     "empty": 4,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 130,
+     "empty": 56,
+     "duplicate": 24,
+     "unique": 50,
+     "right": 17,
+     "wrong": 4,
+     "mixed": 0,
+     "unjudged": 53
+    },
+    "joins": [
+     {
+      "trajectory": 0,
+      "call": 5,
+      "rank": 22,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 1,
+      "call": 6,
+      "rank": 29,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 2,
+      "call": 7,
+      "rank": 30,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 7,
+      "rank": 31,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8142,
+   "index": 18,
+   "identity": {
+    "id": "987366",
+    "language": "ar",
+    "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+    "source": "sredfm"
+   },
+   "labelled": 6,
+   "summary": {
+    "trajectories": 4,
+    "states": 53,
+    "trained": {
+     "expected_missing": 6.739600707258883,
+     "openings": 2.1426282051282053,
+     "cut": 6.680288461538462,
+     "p_zero": 0.37087839528440003,
+     "next_level": 0.23543057499356768,
+     "openings_per_trajectory": 28,
+     "first_call_expected_missing": 20.917364331951468,
+     "later_calls_expected_missing": 5.570839859742204,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 6.5805001378347985,
+     "openings": 2.066105769230769,
+     "cut": 6.426282051282051,
+     "p_zero": 0.36935639012798666,
+     "next_level": 0.2340454711706224,
+     "openings_per_trajectory": 27,
+     "first_call_expected_missing": 20.684871897032753,
+     "later_calls_expected_missing": 5.417652424823219,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 4,
+     "trained_opens_fewer": 0,
+     "same_batch": 49,
+     "extra_openings": 4,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     28,
+     28,
+     28,
+     28
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      6
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      1,
+      0,
+      5
+     ],
+     "right": 1,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 16
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 4,
+    "counts": {
+     "marginal": 4,
+     "joined": 4,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 2,
+     "unique": 2,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 4,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 112,
+     "empty": 1,
+     "duplicate": 46,
+     "unique": 65,
+     "right": 3,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 108
+    },
+    "joins": [
+     {
+      "trajectory": 0,
+      "call": 6,
+      "rank": 24,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 1,
+      "call": 6,
+      "rank": 24,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 2,
+      "call": 6,
+      "rank": 24,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 6,
+      "rank": 24,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8142,
+   "index": 2,
+   "identity": {
+    "id": "1169482-0",
+    "language": "ar",
+    "record_sha256": "0f7ff638949146f6f54d07273bffb1ae86d47cf6dec46376bed0de9219076c47",
+    "source": "redfm"
+   },
+   "labelled": 1,
+   "summary": {
+    "trajectories": 4,
+    "states": 37,
+    "trained": {
+     "expected_missing": 2.69039307792115,
+     "openings": 0.98125,
+     "cut": 2.6666666666666665,
+     "p_zero": 0.47077983851937666,
+     "next_level": 0.20580233976918494,
+     "openings_per_trajectory": 9,
+     "first_call_expected_missing": 8.473159040011417,
+     "later_calls_expected_missing": 1.9851740613053854,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 2.6370915748471155,
+     "openings": 0.98125,
+     "cut": 2.6416666666666666,
+     "p_zero": 0.46912760386733676,
+     "next_level": 0.20343486867012064,
+     "openings_per_trajectory": 9,
+     "first_call_expected_missing": 8.383356059800867,
+     "later_calls_expected_missing": 1.9362777951710326,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 37,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     9,
+     9,
+     9,
+     9
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      1
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      1
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 7
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 36,
+     "empty": 1,
+     "duplicate": 4,
+     "unique": 31,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 35
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8142,
+   "index": 34,
+   "identity": {
+    "id": "4919053",
+    "language": "it",
+    "record_sha256": "13e51f324d03f7c6eb5b7aba70a77027b937db5e7dab7c80e0e24277a0d54a01",
+    "source": "sredfm"
+   },
+   "labelled": 8,
+   "summary": {
+    "trajectories": 4,
+    "states": 41,
+    "trained": {
+     "expected_missing": 13.149343969800224,
+     "openings": 3.1434343434343437,
+     "cut": 13.456060606060605,
+     "p_zero": 0.38226100564316484,
+     "next_level": 0.3177416855882778,
+     "openings_per_trajectory": 32,
+     "first_call_expected_missing": 31.02907168354243,
+     "later_calls_expected_missing": 11.211500004269947,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 12.839433686400792,
+     "openings": 3.1434343434343437,
+     "cut": 13.070454545454545,
+     "p_zero": 0.3794952626314503,
+     "next_level": 0.3153336477734015,
+     "openings_per_trajectory": 32,
+     "first_call_expected_missing": 30.638463462911982,
+     "later_calls_expected_missing": 10.910113070212027,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 41,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 20
+    },
+    "slots_at_stop": [
+     32,
+     32,
+     32,
+     32
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      8
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      8
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 21
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 128,
+     "empty": 1,
+     "duplicate": 47,
+     "unique": 80,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 127
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8142,
+   "index": 5,
+   "identity": {
+    "id": "1767632-1",
+    "language": "de",
+    "record_sha256": "1ecfe1f4ac35f2159ce5839d3a6700723f1f11f73638a79c4eb7d01f3108e25d",
+    "source": "redfm"
+   },
+   "labelled": 1,
+   "summary": {
+    "trajectories": 4,
+    "states": 41,
+    "trained": {
+     "expected_missing": 3.6631738145362793,
+     "openings": 1.3681818181818182,
+     "cut": 3.745454545454545,
+     "p_zero": 0.3769807279153692,
+     "next_level": 0.23003727272132005,
+     "openings_per_trajectory": 14,
+     "first_call_expected_missing": 10.803036802740188,
+     "later_calls_expected_missing": 2.8904350526867253,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 3.578657870696513,
+     "openings": 1.3681818181818182,
+     "cut": 3.6977272727272728,
+     "p_zero": 0.3756271567850221,
+     "next_level": 0.22839927745717642,
+     "openings_per_trajectory": 14,
+     "first_call_expected_missing": 10.677860349229743,
+     "later_calls_expected_missing": 2.8103068872695998,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 41,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     14,
+     14,
+     14,
+     14
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      1
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      1
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 6
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 56,
+     "empty": 5,
+     "duplicate": 19,
+     "unique": 32,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 51
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8142,
+   "index": 3,
+   "identity": {
+    "id": "1169039-0",
+    "language": "ar",
+    "record_sha256": "1f853bea9f1a57d9acd6fae16b33b79333fb6c01967fb4c79dbc2ff512225529",
+    "source": "redfm"
+   },
+   "labelled": 3,
+   "summary": {
+    "trajectories": 4,
+    "states": 29,
+    "trained": {
+     "expected_missing": 2.76303890991529,
+     "openings": 1.0083333333333335,
+     "cut": 2.761904761904762,
+     "p_zero": 0.4863344955169595,
+     "next_level": 0.22767940380624868,
+     "openings_per_trajectory": 7,
+     "first_call_expected_missing": 7.42750127265165,
+     "later_calls_expected_missing": 1.9920590663337447,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 2.710913988971938,
+     "openings": 1.0083333333333335,
+     "cut": 2.7202380952380953,
+     "p_zero": 0.4849375364138271,
+     "next_level": 0.22415032947026156,
+     "openings_per_trajectory": 7,
+     "first_call_expected_missing": 7.351441379171052,
+     "later_calls_expected_missing": 1.943622007789139,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 29,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     7,
+     7,
+     7,
+     7
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      3
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      3
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 6
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 28,
+     "empty": 2,
+     "duplicate": 4,
+     "unique": 22,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 26
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8142,
+   "index": 26,
+   "identity": {
+    "id": "58016323",
+    "language": "en",
+    "record_sha256": "24898c46ebbb3c3a6062d4ee18c796257564422f4e690268ca69c8b80488ef14",
+    "source": "sredfm"
+   },
+   "labelled": 7,
+   "summary": {
+    "trajectories": 4,
+    "states": 68,
+    "trained": {
+     "expected_missing": 21.556451286933463,
+     "openings": 4.419424019607844,
+     "cut": 21.60590277777778,
+     "p_zero": 0.4103480539380916,
+     "next_level": 0.25609224060499364,
+     "openings_per_trajectory": 75,
+     "first_call_expected_missing": 66.3085660431987,
+     "later_calls_expected_missing": 18.756409975163066,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 20.995481606741887,
+     "openings": 4.360498366013071,
+     "cut": 21.001021241830067,
+     "p_zero": 0.40878151556076964,
+     "next_level": 0.2549183446570609,
+     "openings_per_trajectory": 74,
+     "first_call_expected_missing": 65.30530447417456,
+     "later_calls_expected_missing": 18.223072481273718,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 4,
+     "trained_opens_fewer": 0,
+     "same_batch": 64,
+     "extra_openings": 4,
+     "fewer_openings": 0,
+     "next_level_differs": 24
+    },
+    "slots_at_stop": [
+     75,
+     75,
+     75,
+     75
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      7
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      2,
+      0,
+      5
+     ],
+     "right": 2,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 47
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 4,
+    "counts": {
+     "marginal": 4,
+     "joined": 4,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 4,
+     "unique": 0,
+     "repeats_lower": 4,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 4,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 300,
+     "empty": 2,
+     "duplicate": 95,
+     "unique": 203,
+     "right": 30,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 268
+    },
+    "joins": [
+     {
+      "trajectory": 0,
+      "call": 9,
+      "rank": 73,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": true,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 1,
+      "call": 9,
+      "rank": 73,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": true,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 2,
+      "call": 9,
+      "rank": 73,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": true,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 9,
+      "rank": 73,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": true,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8142,
+   "index": 29,
+   "identity": {
+    "id": "8345689",
+    "language": "es",
+    "record_sha256": "2968c5334f62010b30efd9939ce62936d050baeccf403a41e373fbb612d9b9d7",
+    "source": "sredfm"
+   },
+   "labelled": 5,
+   "summary": {
+    "trajectories": 4,
+    "states": 60,
+    "trained": {
+     "expected_missing": 8.725691941197573,
+     "openings": 2.8947802197802197,
+     "cut": 8.711141636141637,
+     "p_zero": 0.3588077837073599,
+     "next_level": 0.23775696397959772,
+     "openings_per_trajectory": 42.75,
+     "first_call_expected_missing": 26.998641612013067,
+     "later_calls_expected_missing": 7.407976981285811,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 8.514422353413442,
+     "openings": 2.843803418803419,
+     "cut": 8.508211233211233,
+     "p_zero": 0.35733161053200047,
+     "next_level": 0.2368083786872313,
+     "openings_per_trajectory": 42,
+     "first_call_expected_missing": 26.67665930501269,
+     "later_calls_expected_missing": 7.204522423990867,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 3,
+     "trained_opens_fewer": 0,
+     "same_batch": 57,
+     "extra_openings": 3,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     43,
+     43,
+     42,
+     43
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      5
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      4,
+      0,
+      1
+     ],
+     "right": 4,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 23
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 3,
+    "counts": {
+     "marginal": 3,
+     "joined": 3,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 2,
+     "unique": 1,
+     "repeats_lower": 2,
+     "right": 1,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 2,
+     "right_also_at_other_rank": 1,
+     "right_also_in_other_trajectory": 1
+    },
+    "terminal": {
+     "slots": 171,
+     "empty": 2,
+     "duplicate": 106,
+     "unique": 63,
+     "right": 63,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 106
+    },
+    "joins": [
+     {
+      "trajectory": 0,
+      "call": 5,
+      "rank": 27,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": true,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 2,
+      "call": 6,
+      "rank": 34,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": true,
+      "judgement": "right",
+      "right_also_at_other_rank": true,
+      "right_also_in_other_trajectory": true
+     },
+     {
+      "trajectory": 3,
+      "call": 5,
+      "rank": 27,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8142,
+   "index": 14,
+   "identity": {
+    "id": "282573-0",
+    "language": "zh",
+    "record_sha256": "34ca664289a7b58aaba4cf9c73b449e9f7d8e71862fa63d327aefaab7b619a9d",
+    "source": "redfm"
+   },
+   "labelled": 1,
+   "summary": {
+    "trajectories": 4,
+    "states": 32,
+    "trained": {
+     "expected_missing": 1.7267388431872686,
+     "openings": 0.7559523809523809,
+     "cut": 1.693452380952381,
+     "p_zero": 0.46351050369437735,
+     "next_level": 0.20340562501385118,
+     "openings_per_trajectory": 6,
+     "first_call_expected_missing": 5.064244801000209,
+     "later_calls_expected_missing": 1.247207615656901,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 1.6997541933807474,
+     "openings": 0.7559523809523809,
+     "cut": 1.630952380952381,
+     "p_zero": 0.46228294040359696,
+     "next_level": 0.20198475025094403,
+     "openings_per_trajectory": 6,
+     "first_call_expected_missing": 5.017727837843108,
+     "later_calls_expected_missing": 1.223004628827105,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 32,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 8
+    },
+    "slots_at_stop": [
+     6,
+     6,
+     6,
+     6
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      1
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      1
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 6
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 24,
+     "empty": 0,
+     "duplicate": 6,
+     "unique": 18,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 24
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8142,
+   "index": 6,
+   "identity": {
+    "id": "194717-0",
+    "language": "en",
+    "record_sha256": "367daa230ed2de52f89ffd147fd0f53c5486ffbd018e2357f5b1e8281e6fcd5e",
+    "source": "redfm"
+   },
+   "labelled": 3,
+   "summary": {
+    "trajectories": 4,
+    "states": 47,
+    "trained": {
+     "expected_missing": 4.29110114006443,
+     "openings": 1.7045454545454546,
+     "cut": 4.240530303030304,
+     "p_zero": 0.3753798728466441,
+     "next_level": 0.22498383059660979,
+     "openings_per_trajectory": 20,
+     "first_call_expected_missing": 13.020660280665696,
+     "later_calls_expected_missing": 3.478312822549444,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 4.186388853871244,
+     "openings": 1.7045454545454546,
+     "cut": 4.21969696969697,
+     "p_zero": 0.3739485901983995,
+     "next_level": 0.2237877216610447,
+     "openings_per_trajectory": 20,
+     "first_call_expected_missing": 12.863541614570602,
+     "later_calls_expected_missing": 3.3784676644719918,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 47,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     20,
+     20,
+     20,
+     20
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      3
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      3
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 17
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 80,
+     "empty": 2,
+     "duplicate": 27,
+     "unique": 51,
+     "right": 1,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 77
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8154,
+   "index": 16,
+   "identity": {
+    "id": "Nicky Ladanowski",
+    "language": "en",
+    "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+    "source": "redocred"
+   },
+   "labelled": 46,
+   "summary": {
+    "trajectories": 4,
+    "states": 48,
+    "trained": {
+     "expected_missing": 9.4998172755704,
+     "openings": 2.691724941724942,
+     "cut": 9.525932400932401,
+     "p_zero": 0.29128501379510174,
+     "next_level": 0.29309371801522577,
+     "openings_per_trajectory": 32.25,
+     "first_call_expected_missing": 26.451436847056407,
+     "later_calls_expected_missing": 7.9549670396830106,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 9.067321804030163,
+     "openings": 2.6305361305361306,
+     "cut": 9.194638694638694,
+     "p_zero": 0.2859836737075331,
+     "next_level": 0.2906803586084148,
+     "openings_per_trajectory": 31.5,
+     "first_call_expected_missing": 25.994193284130688,
+     "later_calls_expected_missing": 7.524605956121535,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 4,
+     "trained_opens_fewer": 1,
+     "same_batch": 43,
+     "extra_openings": 4,
+     "fewer_openings": 1,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     31,
+     34,
+     30,
+     34
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      46
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      3,
+      3,
+      43
+     ],
+     "right": 3,
+     "wrong": 3,
+     "mixed": 0,
+     "unjudged": 8
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 4,
+    "counts": {
+     "marginal": 4,
+     "joined": 4,
+     "unavailable": 0,
+     "empty": 4,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 129,
+     "empty": 49,
+     "duplicate": 2,
+     "unique": 78,
+     "right": 10,
+     "wrong": 11,
+     "mixed": 0,
+     "unjudged": 59
+    },
+    "joins": [
+     {
+      "trajectory": 0,
+      "call": 7,
+      "rank": 29,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 1,
+      "call": 6,
+      "rank": 29,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 5,
+      "rank": 23,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 6,
+      "rank": 29,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8154,
+   "index": 4,
+   "identity": {
+    "id": "689985-0",
+    "language": "de",
+    "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+    "source": "redfm"
+   },
+   "labelled": 2,
+   "summary": {
+    "trajectories": 4,
+    "states": 43,
+    "trained": {
+     "expected_missing": 3.4138900005510773,
+     "openings": 1.348397435897436,
+     "cut": 3.4626602564102567,
+     "p_zero": 0.4080921170611347,
+     "next_level": 0.22061775106880546,
+     "openings_per_trajectory": 14,
+     "first_call_expected_missing": 10.195454855513129,
+     "later_calls_expected_missing": 2.702898504169998,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 3.2681044093728757,
+     "openings": 1.2713141025641024,
+     "cut": 3.255448717948718,
+     "p_zero": 0.40386288021012523,
+     "next_level": 0.2172582843480506,
+     "openings_per_trajectory": 13.25,
+     "first_call_expected_missing": 10.004841442897273,
+     "later_calls_expected_missing": 2.5612410303767503,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 3,
+     "trained_opens_fewer": 0,
+     "same_batch": 40,
+     "extra_openings": 3,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     14,
+     14,
+     14,
+     14
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      2
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      0,
+      0,
+      2
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 16
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 3,
+    "counts": {
+     "marginal": 3,
+     "joined": 3,
+     "unavailable": 0,
+     "empty": 1,
+     "duplicate": 1,
+     "unique": 1,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 2,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 56,
+     "empty": 10,
+     "duplicate": 2,
+     "unique": 44,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 46
+    },
+    "joins": [
+     {
+      "trajectory": 1,
+      "call": 4,
+      "rank": 10,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 2,
+      "call": 4,
+      "rank": 10,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 4,
+      "rank": 10,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8154,
+   "index": 17,
+   "identity": {
+    "id": "Association of Australian Artistes",
+    "language": "en",
+    "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+    "source": "redocred"
+   },
+   "labelled": 12,
+   "summary": {
+    "trajectories": 4,
+    "states": 38,
+    "trained": {
+     "expected_missing": 11.75815663412093,
+     "openings": 2.4689393939393938,
+     "cut": 11.936363636363637,
+     "p_zero": 0.31943159962176126,
+     "next_level": 0.3644570775887862,
+     "openings_per_trajectory": 22,
+     "first_call_expected_missing": 26.955802710970907,
+     "later_calls_expected_missing": 9.947886903901612,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 11.225252668248352,
+     "openings": 2.4462121212121213,
+     "cut": 11.309090909090909,
+     "p_zero": 0.31414651103134206,
+     "next_level": 0.36895917330870953,
+     "openings_per_trajectory": 21.75,
+     "first_call_expected_missing": 26.480982174198882,
+     "later_calls_expected_missing": 9.401508307450314,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 1,
+     "trained_opens_fewer": 0,
+     "same_batch": 37,
+     "extra_openings": 1,
+     "fewer_openings": 0,
+     "next_level_differs": 20
+    },
+    "slots_at_stop": [
+     21,
+     23,
+     22,
+     22
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      12
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      0,
+      2,
+      12
+     ],
+     "right": 0,
+     "wrong": 2,
+     "mixed": 0,
+     "unjudged": 6
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 1,
+    "counts": {
+     "marginal": 1,
+     "joined": 1,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 1,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 88,
+     "empty": 47,
+     "duplicate": 4,
+     "unique": 37,
+     "right": 3,
+     "wrong": 9,
+     "mixed": 0,
+     "unjudged": 29
+    },
+    "joins": [
+     {
+      "trajectory": 0,
+      "call": 6,
+      "rank": 20,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8154,
+   "index": 18,
+   "identity": {
+    "id": "987366",
+    "language": "ar",
+    "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+    "source": "sredfm"
+   },
+   "labelled": 6,
+   "summary": {
+    "trajectories": 4,
+    "states": 49,
+    "trained": {
+     "expected_missing": 7.460466775777786,
+     "openings": 2.3701923076923075,
+     "cut": 7.395833333333333,
+     "p_zero": 0.32878013433109865,
+     "next_level": 0.25561538538774575,
+     "openings_per_trajectory": 29,
+     "first_call_expected_missing": 21.0866546224892,
+     "later_calls_expected_missing": 6.248404983525624,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 7.1061661037725905,
+     "openings": 2.3301282051282053,
+     "cut": 7.00801282051282,
+     "p_zero": 0.32334816304490155,
+     "next_level": 0.25257757904949496,
+     "openings_per_trajectory": 28.5,
+     "first_call_expected_missing": 20.684871897032753,
+     "later_calls_expected_missing": 5.898292148664988,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 2,
+     "trained_opens_fewer": 0,
+     "same_batch": 47,
+     "extra_openings": 2,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     29,
+     29,
+     29,
+     29
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      6
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      1,
+      0,
+      5
+     ],
+     "right": 1,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 16
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 2,
+    "counts": {
+     "marginal": 2,
+     "joined": 2,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 2,
+     "unique": 0,
+     "repeats_lower": 2,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 2,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 116,
+     "empty": 7,
+     "duplicate": 31,
+     "unique": 78,
+     "right": 2,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 107
+    },
+    "joins": [
+     {
+      "trajectory": 1,
+      "call": 5,
+      "rank": 21,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": true,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 5,
+      "rank": 21,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": true,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8166,
+   "index": 16,
+   "identity": {
+    "id": "Nicky Ladanowski",
+    "language": "en",
+    "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+    "source": "redocred"
+   },
+   "labelled": 46,
+   "summary": {
+    "trajectories": 4,
+    "states": 53,
+    "trained": {
+     "expected_missing": 9.36641086171069,
+     "openings": 2.8048642533936654,
+     "cut": 9.462556561085973,
+     "p_zero": 0.38637649175597966,
+     "next_level": 0.26606620461469244,
+     "openings_per_trajectory": 37,
+     "first_call_expected_missing": 26.524969501357933,
+     "later_calls_expected_missing": 7.927452278643809,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 8.88437362881019,
+     "openings": 2.7177601809954752,
+     "cut": 8.999321266968327,
+     "p_zero": 0.3760140611999796,
+     "next_level": 0.2694416154038439,
+     "openings_per_trajectory": 35.75,
+     "first_call_expected_missing": 25.994193284130688,
+     "later_calls_expected_missing": 7.448615387274203,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 5,
+     "trained_opens_fewer": 0,
+     "same_batch": 48,
+     "extra_openings": 5,
+     "fewer_openings": 0,
+     "next_level_differs": 17
+    },
+    "slots_at_stop": [
+     25,
+     41,
+     40,
+     42
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      46
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      0,
+      2,
+      46
+     ],
+     "right": 0,
+     "wrong": 2,
+     "mixed": 0,
+     "unjudged": 16
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 5,
+    "counts": {
+     "marginal": 5,
+     "joined": 5,
+     "unavailable": 0,
+     "empty": 1,
+     "duplicate": 2,
+     "unique": 2,
+     "repeats_lower": 2,
+     "right": 0,
+     "wrong": 2,
+     "mixed": 0,
+     "unjudged": 2,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 148,
+     "empty": 41,
+     "duplicate": 13,
+     "unique": 94,
+     "right": 2,
+     "wrong": 18,
+     "mixed": 0,
+     "unjudged": 87
+    },
+    "joins": [
+     {
+      "trajectory": 1,
+      "call": 5,
+      "rank": 26,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": true,
+      "judgement": "wrong",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 1,
+      "call": 7,
+      "rank": 37,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 2,
+      "call": 7,
+      "rank": 36,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 5,
+      "rank": 26,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": true,
+      "judgement": "wrong",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 6,
+      "rank": 34,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8166,
+   "index": 4,
+   "identity": {
+    "id": "689985-0",
+    "language": "de",
+    "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+    "source": "redfm"
+   },
+   "labelled": 2,
+   "summary": {
+    "trajectories": 4,
+    "states": 43,
+    "trained": {
+     "expected_missing": 3.4903056658125866,
+     "openings": 1.3233974358974359,
+     "cut": 3.48974358974359,
+     "p_zero": 0.4024093183063758,
+     "next_level": 0.223046663221525,
+     "openings_per_trajectory": 13.75,
+     "first_call_expected_missing": 10.215625838264764,
+     "later_calls_expected_missing": 2.7856265094859975,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 3.3248065303981087,
+     "openings": 1.3233974358974359,
+     "cut": 3.332532051282051,
+     "p_zero": 0.39269061927789484,
+     "next_level": 0.2191930113693612,
+     "openings_per_trajectory": 13.75,
+     "first_call_expected_missing": 10.004841442897273,
+     "later_calls_expected_missing": 2.624200389017961,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 0,
+     "trained_opens_fewer": 0,
+     "same_batch": 43,
+     "extra_openings": 0,
+     "fewer_openings": 0,
+     "next_level_differs": 12
+    },
+    "slots_at_stop": [
+     14,
+     14,
+     13,
+     14
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      2
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0
+    },
+    "last": {
+     "counts": [
+      1,
+      0,
+      1
+     ],
+     "right": 1,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 11
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 0,
+    "counts": {
+     "marginal": 0,
+     "joined": 0,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 55,
+     "empty": 0,
+     "duplicate": 9,
+     "unique": 46,
+     "right": 4,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 51
+    },
+    "joins": []
+   }
+  },
+  {
+   "step": 8166,
+   "index": 17,
+   "identity": {
+    "id": "Association of Australian Artistes",
+    "language": "en",
+    "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+    "source": "redocred"
+   },
+   "labelled": 12,
+   "summary": {
+    "trajectories": 4,
+    "states": 44,
+    "trained": {
+     "expected_missing": 10.408261265650133,
+     "openings": 2.4431818181818183,
+     "cut": 10.432954545454546,
+     "p_zero": 0.34430504124582745,
+     "next_level": 0.310247479479875,
+     "openings_per_trajectory": 26.75,
+     "first_call_expected_missing": 27.035905127146634,
+     "later_calls_expected_missing": 8.742410525865317,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 9.862216739755409,
+     "openings": 2.4431818181818183,
+     "cut": 9.953787878787878,
+     "p_zero": 0.3318827297236504,
+     "next_level": 0.30543806210519475,
+     "openings_per_trajectory": 26.75,
+     "first_call_expected_missing": 26.480982174198882,
+     "later_calls_expected_missing": 8.196972890755651,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 1,
+     "trained_opens_fewer": 1,
+     "same_batch": 42,
+     "extra_openings": 1,
+     "fewer_openings": 1,
+     "next_level_differs": 19
+    },
+    "slots_at_stop": [
+     24,
+     25,
+     34,
+     24
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      12
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      1,
+      2,
+      11
+     ],
+     "right": 1,
+     "wrong": 2,
+     "mixed": 0,
+     "unjudged": 11
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 1,
+    "counts": {
+     "marginal": 1,
+     "joined": 1,
+     "unavailable": 0,
+     "empty": 1,
+     "duplicate": 0,
+     "unique": 0,
+     "repeats_lower": 0,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 0,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 107,
+     "empty": 51,
+     "duplicate": 9,
+     "unique": 47,
+     "right": 2,
+     "wrong": 9,
+     "mixed": 0,
+     "unjudged": 45
+    },
+    "joins": [
+     {
+      "trajectory": 2,
+      "call": 5,
+      "rank": 23,
+      "joined": true,
+      "kind": "empty",
+      "repeats_lower": null,
+      "judgement": "empty",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  },
+  {
+   "step": 8166,
+   "index": 18,
+   "identity": {
+    "id": "987366",
+    "language": "ar",
+    "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+    "source": "sredfm"
+   },
+   "labelled": 6,
+   "summary": {
+    "trajectories": 4,
+    "states": 49,
+    "trained": {
+     "expected_missing": 7.769637824485787,
+     "openings": 2.5753205128205128,
+     "cut": 7.698717948717949,
+     "p_zero": 0.3131474729351435,
+     "next_level": 0.25912171178557786,
+     "openings_per_trajectory": 31.5,
+     "first_call_expected_missing": 21.13550136508166,
+     "later_calls_expected_missing": 6.580737718409942,
+     "stop_decisions": 4
+    },
+    "zero": {
+     "expected_missing": 7.34966055709947,
+     "openings": 2.3701923076923075,
+     "cut": 7.147435897435897,
+     "p_zero": 0.30163985571484675,
+     "next_level": 0.25571724567454396,
+     "openings_per_trajectory": 29,
+     "first_call_expected_missing": 20.684871897032753,
+     "later_calls_expected_missing": 6.163440216307494,
+     "stop_decisions": 4
+    },
+    "changed": {
+     "trained_opens_more": 10,
+     "trained_opens_fewer": 0,
+     "same_batch": 39,
+     "extra_openings": 10,
+     "fewer_openings": 0,
+     "next_level_differs": 16
+    },
+    "slots_at_stop": [
+     31,
+     32,
+     31,
+     32
+    ]
+   },
+   "quality": {
+    "first": {
+     "counts": [
+      0,
+      0,
+      6
+     ],
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 1
+    },
+    "last": {
+     "counts": [
+      1,
+      0,
+      5
+     ],
+     "right": 1,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 17
+    }
+   },
+   "join": {
+    "available": true,
+    "births": 10,
+    "counts": {
+     "marginal": 10,
+     "joined": 10,
+     "unavailable": 0,
+     "empty": 0,
+     "duplicate": 4,
+     "unique": 6,
+     "repeats_lower": 1,
+     "right": 0,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 10,
+     "right_also_at_other_rank": 0,
+     "right_also_in_other_trajectory": 0
+    },
+    "terminal": {
+     "slots": 126,
+     "empty": 5,
+     "duplicate": 39,
+     "unique": 82,
+     "right": 5,
+     "wrong": 0,
+     "mixed": 0,
+     "unjudged": 116
+    },
+    "joins": [
+     {
+      "trajectory": 0,
+      "call": 5,
+      "rank": 22,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 0,
+      "call": 6,
+      "rank": 27,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": true,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 1,
+      "call": 5,
+      "rank": 22,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 1,
+      "call": 6,
+      "rank": 27,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 1,
+      "call": 7,
+      "rank": 30,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 2,
+      "call": 5,
+      "rank": 22,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 2,
+      "call": 6,
+      "rank": 27,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 5,
+      "rank": 22,
+      "joined": true,
+      "kind": "duplicate",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 6,
+      "rank": 27,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     },
+     {
+      "trajectory": 3,
+      "call": 7,
+      "rank": 30,
+      "joined": true,
+      "kind": "unique",
+      "repeats_lower": false,
+      "judgement": "unjudged",
+      "right_also_at_other_rank": null,
+      "right_also_in_other_trajectory": null
+     }
+    ]
+   }
+  }
+ ]
+}

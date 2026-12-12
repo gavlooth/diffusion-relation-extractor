@@ -1,0 +1,80 @@
+{
+  "id": "H038-trained-grid-respacing",
+  "created": "2026-11-16T20:20:42Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "claim": "Prospective inference-budget hypothesis: preserving the trained K12 observation law, complete 6- and 10-call traversals may reduce extraction time without a clear F1 or fixed-target gold-likelihood regression relative to 12 calls. This first registration admits only a cheap deterministic feasibility probe; it neither measures nor decides the quality/time hypothesis. Quality measurements require a separately committed standard runner/decide registration with exact checkpoint, cohort and evaluator pins after deployment completes.",
+  "mechanism": "Select only original trained noise indices, begin at H12, query actual j/12,a,sigma, use the existing unrestricted whole-document clean posterior draw and nonadjacent analytic Gaussian bridge, end by querying j1. Keep training K12/grid/solver/model metadata, total160 positive output proposals per slot, capacity162, final modal proposal and final-circuit scoring unchanged. Skipping denoiser calls changes approximation error and proposal distribution, not the declared forward observation law. No new sampler, model training or production-default change.",
+  "signature": [{"metric":"all_registered_respacing_feasibility_checks_pass","direction":"up","min_effect":0,"definition":"Absolute deterministic conformance for the finite fixtures below, not a paired quality effect or an offline SURVIVES decision."}],
+  "guardrails": [{"metric":"trained_grid_or_time_input_changes","direction":"not_up","tolerance":0},{"metric":"proposal_budget_or_endpoint_violations","direction":"not_up","tolerance":0}],
+  "confounders": [
+    "Known, already inspected evidence is not fresh confirmation: candidate2270f00 checkpoint next7905 after only2 new-model updates; proposed54 F1 .538283 at1 to .480726 at12, peak .550926 at2; provided42 eligible with12 shared-span skips .597101 to .572222, peak .616246 at8. These are K12 intermediate readouts, not separately run schedules. Provided/proposed modes must never be treatment/control.",
+    "Early K12 pools contain fewer than160 proposals and lack the final modal tuple. Native54 maxima are selected on exposed data, and document bootstrap omits checkpoint variability.",
+    "Gaussian bridge composition is conditional on the same clean X. Learned mixtures resample X and need not compose; an exact-reference PASS is not learned-model equivalence, quality, latency, memory or training-exposure coverage.",
+    "Same total160 does not match the distribution of proposals across noise times or stratified draw dependence. Primary measurement is end-to-end utility of each declared160 policy; fixed-target logP isolates a proposal-independent signal. No silent common-pool or gold oracle.",
+    "Own-prefix training used adjacent transitions. Respaced states may have exposure mismatch even though queried indices are trained. Preserve revisability, full supports, supplied constraints and slot communication, and report recovery/visibility diagnostics.",
+    "A single immature checkpoint measures a conditional frontier, not mature-model capacity or global optimality. Multi-checkpoint confirmation and matched K-specific training need their own prospective window.",
+    "Current runner does not dispatch dedicated conformance commands and decide does not accept latency or signed logP metrics. Run only the registered local prerequisite command directly as H033 precedent; do not fabricate extraction reports or SURVIVES. All future quality decisions use the standard runner/decide after the necessary reviewed metric extension and committed pins.",
+    "No remote reads, builds, GPU locks, service changes or windows are admitted by this registration. Deployment owns the Spark lifecycle; Main must coordinate any later model probe. Default12 and all training/checkpoint laws remain unchanged."
+  ],
+  "contract": ["docs/references/soft_diffusion.md D1-D10", "docs/true_soft_diffusion_design.md sections4-8", "experiments/README.md"],
+  "source": {
+    "worktree_base": "2797fcabc5149334807c54e944b1d1f008263eb6",
+    "runtime_source_from_deployment_owner": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+    "runtime_status": "Not yet deployed when registered; source identity is not a deployment receipt.",
+    "files_sha256": {
+      "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+      "crates/dre-relations/src/field_state.rs": "098a787b8ad582e86bb311eb42dc8219d91838fca041ae13126c32a5911acda6",
+      "crates/dre-relations/src/triplet_head.rs": "420f1eb4e34e8b0b20452a6f95b53988ff12c22d1e9763efbcb1009681b11487",
+      "experiments/tools/true-soft-diffusion-reference.mjs": "3469359ca4e0d9c5a508326b674154b4febaa1df03552662c2e32c5e1483357e"
+    }
+  },
+  "traversals": {
+    "6": [12,10,8,5,3,1],
+    "10": [12,11,10,8,7,6,5,3,2,1],
+    "12": [12,11,10,9,8,7,6,5,4,3,2,1]
+  },
+  "proposal_allocation": {"6":[26,26,27,27,27,27],"10":[16,16,16,16,16,16,16,16,16,16],"12":[13,13,13,13,13,13,13,13,14,14,14,14]},
+  "prerequisite_manifest": {
+    "supports": [1,2,35,638],
+    "K": 12,
+    "composition_tolerance": 1e-12,
+    "bayes_log_tolerance": 2e-10,
+    "priors": [[0.45,0.05,0.05,0.45],[0.05,0.45,0.45,0.05]],
+    "density_points": [{"s":[0.2,-0.35],"t":[-0.45,0.1]},{"s":[-1.1,0.7],"t":[0.8,-0.9]}],
+    "requirements": ["Immutable source/reference hashes match; no source execution or rewriting", "Every traversal is strictly decreasing, uses trained indices, starts12 and ends1; clean reconstruction0 is explicit", "Every output allocation sums160 and follows the declared remainder-to-last-calls formula", "For all traversals/supports, composing every adjacent clean-conditioned bridge between two selected indices matches the direct skipped bridge, including H, singleton and clean reconstruction", "For all traversals, each selected hop including final1-to0 satisfies independent binary-joint forward/reverse density identity for both opposite-correlation priors and both fixed density points", "At least one skipped finite hop distinguishes incorrect source-minus-one coefficients from the declared skipped bridge beyond composition tolerance; record discrepancy without tuning a quality threshold", "Actual source still binds schedule to STEPS12 and time input to actual time/STEPS; existing reverse_state uses unrestricted sample_clean and shared state.bridge"]
+  },
+  "tests": [{"tier":1,"kind":"offline","cost_minutes":2,"command":"bun experiments/tools/inference-budget-preflight.mjs experiments/ledger/H038-trained-grid-respacing.json experiments/results/H038-preflight.json","output":"experiments/results/H038-preflight.json","purpose":"Cheapest prerequisite before evaluator implementation: finite analytic timeline/proposal/source-feasibility checks only. Record PASS/FAIL and exact errors/hashes. No quality verdict and no GPU."}],
+  "decision_rule": {"command":"bun experiments/tools/inference-budget-preflight.mjs experiments/ledger/H038-trained-grid-respacing.json experiments/results/H038-preflight.json","notes":"Run once only after committed registration and independently approved different-model review. All registered prerequisites are a conjunction, absent checks cannot pass. Failure stops evaluator implementation for this design until a new prospective repair/review. PASS only supports building the small actual-checkpoint probe, not proceeding to a full cohort or adoption. No offline SURVIVES is issued."},
+  "prospective_model_probe": {
+    "status": "NOT_ADMITTED; exact deployment/checkpoint/evaluator identities and standard cost-metric registration are required before execution",
+    "call_budgets": [6,10,12],
+    "documents": 4,
+    "cohort_rule": "First4 choosing records sorted by existing key in the pinned Step0 cohort; freeze them now without predictions. These are exposed development records, not a held-out confirmation.",
+    "parent_cohort_sha256": "9674902a88fa0f0876e36bb100afbf1819011a3775e04706624420d7dff5a386",
+    "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+    "records": [
+      {"source":"redocred","language":"en","id":"WUIS","line_sha256":"b182f35a276163227c1e57e4fb9f52341e32c665c3477b1e68385c513128a0ea"},
+      {"source":"redocred","language":"en","id":"ABBA Live","line_sha256":"689eb404964f1e93c3455308a10aa190d9f4f4afb45ba9c45f080a36a828f7c7"},
+      {"source":"redocred","language":"en","id":"Lookin Ass","line_sha256":"bce8b158591553199ef436a82a81c57665dbdddc5c2e8dad6bc1981fddc13b01"},
+      {"source":"redocred","language":"en","id":"Tropic of Cancer (film)","line_sha256":"84b6a22bcbed81649c7a12b02a598d568811f5072e4ea66fdf75b22e9dff7da2"}
+    ],
+    "order": [[12,10,6],[6,10,12]],
+    "requested_pause_minutes": 10,
+    "cost_basis": "GUESS planning cap, not measured runtime: two balanced passes total224 denoiser document-calls, versus648 in the existing54x12 report; existing proposed54 extraction194.335s and mode249s imply roughly67s/86s if shape/cost transferred. Cold compilation, model loading and memory observation add unknown cost. Cap includes graceful save/restart; don't extend after seeing results. Build outside any GPU window, only after deployment/Main coordination. Four documents are a feasibility/timing probe, not enough for quality acceptance.",
+    "metrics": ["per-document final TP/FP/FN and microF1", "paired first/final F1", "fixed same complete gold-event identities assigned at first call, with first/final per-document logP", "synchronized extraction seconds excluding gold/readout diagnostics, warm/cold scopes and both order passes", "peak live/reserved device allocation and hostRSS, clearly unavailable if backend cannot provide a scope", "total160/unique/invalid proposal coverage, actual index/time inputs, supplied/revision/source invariants"],
+    "later_registration_requirements": ["Retain emitted and unjudged counts, endpoint exact/unannotated/word-cut diagnostics beside TP/FP/FN", "Assert exact fixed target event AND slot identities equal across budget arms", "Freeze exact same checkpoint bytes, source/evaluator/deployment pins, seed policy, synchronized timing and memory scopes before any model execution"],
+    "subsequent_standard_signature": {"metric":"extraction_seconds_per_document","direction":"down","min_effect":0},
+    "subsequent_standard_guardrails": [{"metric":"f1","direction":"not_down","tolerance":0},{"metric":"fixed_target_gold_log_p","direction":"not_down","tolerance":0}],
+    "interpretation": "Use runner.mjs/decide.mjs only after real signed logP/time support is implemented and reviewed, never encode signed values as nonnegative stages. No detected regression is not noninferiority/equality. Report frontier and uncertainty, not unique optimum. No arbitrary quality gate or automatic full-evaluation continuation follows from four documents. Freeze a larger cohort/checkpoint window prospectively if further measurement is worth the observed cost."
+  },
+  "more_than_twelve_option": {
+    "budget": "K16 versus continuedK12, with K10 optional in the same separately registered training-grid study",
+    "not_this_experiment": "No >12 distinct trained indices exist in K12; repeated indices are no-ops, not longer diffusion. No fractional/untrained time interpolation or renamedK16 checkpoint.",
+    "engineering_cost": "Separate grid16/solver/support transition admissions, K-scaled direct objective and dual-flow weights, own-prefix sampling/time conditioning, truthful checkpoint conversion/metadata, then one coordinated build and paired training/evaluation windows. Preserve the current single sampler and one current implementation.",
+    "training_cost": "Expected detached prefix calls per update/document are (K+1)/8-1/(4K): K10=1.35,K12=1.6041666667,K16=2.109375. Source/completion/matching/attached/auxiliary/I/O costs remain. Total training hours cannot be honestly priced before measured per-scope costs and a registered new-objective adaptation/swing window. Compare same input/cursor/LR and both arms across that window, not one endpoint or best baseline.",
+    "status": "Documented costed option only; no training, builds or pause authorization."
+  },
+  "review": {"status":"approved","notes":"Independent different-model prospective critic approved the committed local conformance command only, with no necessary preflight repairs. PASS permits implementing the small checkpoint measurement, not GPU execution, learned quality/cost, deployment or training. Later measurement requirements are retained above; full review in experiments/results/H038-critic-review.json."},
+  "decision": null
+}

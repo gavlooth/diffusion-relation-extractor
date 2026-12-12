@@ -1,0 +1,84 @@
+{
+  "id": "H055-labelling-model",
+  "created": "2026-11-22T04:00:00Z",
+  "revised": "2026-11-22T05:30:00Z, after the H055Critic review (verdict revise, no GPU tests). The decision fields are replaced by the critic's offline test (leave one document out, source-only against source-by-relation thinning); the GPU tiers are removed (a trained comparison needs its own later registration); the tier 0 and tier 1 results committed with the first registration (ce14185) are marked exploratory; the critic's factual points are checked one by one under critic_points_checked.",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/decide.mjs experiments/ledger/H055-labelling-model.json experiments/results/H055-thinning-control.json experiments/results/H055-thinning-treatment.json --test-index I (I = 0 SREDFM, 1 REDFM)",
+    "note": "Paired canonical-document 95% bootstrap of treatment (source by relation) minus control (source only), decide.mjs's zero-effect rule. The two metrics are completion-form per-document measurements (experiments/README.md)."
+  },
+  "owner_request": {
+    "date": "2026-11-22",
+    "meaning": "Not yet approved. Prepared while the owner is away, after run H053 (paused at step 8064) drove the stop chance per slot from 0.035 to 0.007-0.010 in 72 updates and every validation list to the 256-slot capacity (diagnosis: .agents/CountDiagnosis.md, branch run-hardening; plan A1.7 corrected in 2e93058). A new mechanism under the 2026-11-21 design freeze. This entry decides only the offline question below; building the mechanism or any trained comparison needs the owner's yes and a separate registration."
+  },
+  "owner_decision_required": "On partial documents, not labelling a fact would now train the model against that fact's existence and relation, even when the fact is true.",
+  "claim": "GUESS: the sources' labelling is a thinning of the complete list whose chance depends on the relation, so a chance per (source, relation), fitted on other documents, predicts which facts of a document's reference list the source labelled, given how many it labelled, better than one chance per source. If it does, a labelling factor in the partial-label event can be set from measured data; if it does not, relation-level factors are not supported on this reference and the mechanism would rest on one rate per source.",
+  "mechanism": "Proposed for later (not built, not decided here): the complete list x is latent; each fact is labelled with chance pi; the observed labels are the labelled facts in list order; checked negatives N stay exact exclusions. P(labels, N absent | x) = (number of order-preserving placements) * prod_matched pi * prod_unlabelled (1 - pi) * 1[x avoids N]. Summed over all label sequences this gives P(x avoids N), not 1; it is a normalised probability only of the full observation (labels and the negatives' outcome). Since no REDFM or SREDFM training document lacks a source label, the likelihood must be conditioned on L >= 1: divide by 1 - sum_x P(x, avoids N) prod_j (1 - pi_j), which depends on the circuit. Recursion: the A1.7 counters with the continue weight times pi on a slot matched to the next label and times (1 - pi) on an unlabelled positive slot, the stop unchanged; form A also drops the gap's exclusion of the next label (exact labelling model on every list), form B keeps it (exact unless a list repeats a labelled fact). Form A at small pi is NOT today's event (tier 0: 0.185 against 0.075 on the toy), so sources without a measured pi (KLUE, WebRED) must keep today's event explicitly, not form A with a tiny pi. Under Eq.(7) the factor belongs to c; with c revealed it enters condition and target, which conditions the other targets (it does not cancel); with c hidden it is scored. The model thins slots while sources label deduplicated entity facts (production_triplet.rs gold_identities: subject entity, object entity, label), so two slots holding one entity fact would be thinned twice; the build must thin entity facts or account for it.",
+  "critic_points_checked": {
+    "a": "Holds. The +0.85 tail push and the 24.3 -> 7.5 boundaries crossed were computed with form B, a scalar pi, a constant hazard and no negatives (labelling-enumeration.ts, constant-hazard section); the zero expected score used form A on self-generated observations including the empty one, no negatives. tier0.json gradient for case 0 at pi = 0.2 is -0.406 (today -0.509): better, still negative on that toy (capacity 5). The first registration's statement that the sign turns positive once pi exceeds about h times the boundaries crossed is a constant-hazard closed form, not shown for state-dependent stops.",
+    "b": "Holds. With fixed negatives the sum over label sequences is P(x avoids N). The first registration said 'it sums to 1 over all possible label sequences' next to the 1[avoids N] factor; corrected above.",
+    "c": "Holds. limits[0]: form A at pi -> 0 gives 0.18545, today's event 0.07453. The first registration said KLUE and WebRED 'keep pi -> 0 (today's event)', which is wrong for form A; corrected above.",
+    "d": "Holds as a design point for the build (gold identities are deduplicated entity facts, slots are not). It does not affect the offline test, which uses entity-level identities.",
+    "e": "Holds. The guardrail text said a pi too small (from an undercounted reference) pushes the stop up. An undercounted reference gives a pi too high, and a higher pi makes each unlabelled fact cost more, so the model infers too few facts and stops early. The GPU guardrails are removed from this entry; the sign is recorded for the later registration.",
+    "f": "Holds. 45 of 64 compared each relation's interval with the pooled point 0.0854 of the per-relation table, whose denominator includes weighted FALSE/UNSURE estimates and omits undecided open-list facts, not with the headline 0.182; interval against a point overstates heterogeneity. 'territory overlaps 0 of 1,081' has denominator 1,081.36: a weighted estimate with no observed source label, not a structural zero. The test below uses observed tuples only and shrinks every relation.",
+    "g": "Holds. The FullLabelling report states that no REDFM or SREDFM training document lacks a source positive; every checked document has L >= 1. The test conditions on L >= 1; the mechanism text above now does too.",
+    "h": "Holds in part. The first registration said the factors 'cancel' when c is revealed; they do not: in the conditional loss l(condition) - l(target) they condition the other hidden targets. Applying the observation once means exactly this conditional (revealed c) or the joint (hidden c); the build must not add it a second time elsewhere (first pass, soft mask or extraction)."
+  },
+  "exploratory_results": "Committed with the first registration (ce14185) before review, so exploratory, not prospective passes: experiments/results/H055-labelling-model-tier0.json (the recursion with label factors equals enumeration to 2.2e-15; limits; stop gradients, form B; expected scores, form A; the stop-pi ridge) and H055-labelling-model-tier1.json (source share of three reference standards: REDFM 0.27 / 0.17 / 0.15, SREDFM 0.18 / 0.083 / 0.072; relation table with weighted estimates). Summary: H055-labelling-model.md.",
+  "signature": [
+    {"metric": "completion:label_subset_log_p", "sources": ["sredfm"], "direction": "up", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "completion:label_count_nll", "sources": ["sredfm"], "direction": "not_up", "tolerance": 0}
+  ],
+  "pass_rule": "A test survives when the paired canonical-document 95% bootstrap interval of the mean held-out log P(labelled subset | reference list, L) excludes zero upward and the zero-truncated count NLL's interval does not exclude zero upward (decide.mjs). The measured noise is that interval itself (2,000 document resamples); min_effect and tolerance are 0 as experiments/README.md requires unless the owner sets an effect, so no self-chosen threshold is added. Changes to the critic's gates: (1) one test per source instead of one signature pooled over REDFM and SREDFM, because the later decision (relation-level factors or one rate) is per source and REDFM's 50 documents must not be carried by SREDFM's 180 or hide its effect; (2) the critic's 'registered shrinkage rule' is fixed here as the empirical-Bayes beta-binomial moment rule in thinning-loo.ts, fitted on the training folds only; (3) the broad-reference sensitivity uses UNSURE and FALSE decisions the adjudicator judged true as single tuples without the sampling weights, because the subset score needs individual tuples and unsampled decisions have no verdict; it is report-only, as the critic asked, and selects nothing.",
+  "no_effect": "No effect for a source if the subset score's interval includes zero: the relation does not predict which facts were labelled beyond their number, so relation-level factors are not supported on this reference. A failed count guardrail means relation-level rates predict how many facts were labelled worse than one rate.",
+  "confounders": [
+    "The reference list is the labeller's adjudicated TRUE facts plus the source's facts: a standard, not the complete truth; facts the labeller missed or left UNSURE are outside it.",
+    "Source facts are assumed true and are in the reference by construction; their precision was not adjudicated.",
+    "The adjudicator judged every labeller TRUE fact; unresolved ones are left out of the reference, not counted at a rate.",
+    "230 documents, 10 per language; many relations occur in few documents, so the shrinkage strength drives the treatment.",
+    "Labelling may also depend on entity linkage and position, which neither law models; a pass supports relation-specific observation weights on this reference, not independence, exhaustiveness or a trained count improvement.",
+    "Re-DocRED, KLUE and WebRED are not in the sample."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 5,
+      "command": "bun experiments/tools/h055/thinning-loo.ts CHECKED_DIR TASKS_JSON experiments/results (CHECKED_DIR = /home/heefoo/dre-scratch/full-labelling/checked, TASKS_JSON = /home/heefoo/dre-scratch/full-labelling/pool-tasks/tasks.json, run on the remote CPU from copies), then decide.mjs --test-index 0",
+      "purpose": "SREDFM (180 documents). Frozen inputs: the checked sample's record hashes, tasks, items and verdicts. Reference list: distinct source facts plus labeller TRUE facts individually judged true. Leave one document out; fit source-only and source-by-relation thinning on the other SREDFM documents conditioned on L >= 1; unseen relations get the source rate; no sampled zero is a structural zero. Score log P(J | X, L) (source only: uniform over size-L subsets) and the zero-truncated Poisson-binomial count NLL. Side file: language and document counts, leave-one-out influence, fitted rates, broad-reference sensitivity.",
+      "completion_laws": {"control": "source_only_thinning", "treatment": "source_by_relation_thinning_eb_shrinkage"},
+      "cohort_document_count": 230
+    },
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 1,
+      "command": "bun experiments/tools/decide.mjs experiments/ledger/H055-labelling-model.json experiments/results/H055-thinning-control.json experiments/results/H055-thinning-treatment.json --test-index 1",
+      "purpose": "REDFM (50 documents), the same reports and rule.",
+      "signature": [
+        {"metric": "completion:label_subset_log_p", "sources": ["redfm"], "direction": "up", "min_effect": 0}
+      ],
+      "guardrails": [
+        {"metric": "completion:label_count_nll", "sources": ["redfm"], "direction": "not_up", "tolerance": 0}
+      ],
+      "completion_laws": {"control": "source_only_thinning", "treatment": "source_by_relation_thinning_eb_shrinkage"},
+      "cohort_document_count": 230
+    }
+  ],
+  "later_registration": "A trained comparison (recovery from H053's snapshot or a fresh run) needs its own entry: primary, lower all-hidden count-distribution error on held-out audited documents against a continued H053 with the reference standard frozen and its sensitivity shown; guardrails, first and last call fixed and re-matched gold likelihood, labelled and confirmed-omitted recall by source, signed undercount (pi too high gives too few facts); diagnostics, gate mean, split stop gradients, frontier hazard, TP, distinct and unjudged outputs, low-pi relation mass, calls, time and memory. Matched forks share checkpoint, Adam moments, pending circuit flows, rate position, batch identities and order, corruption keys and uniforms; the 24 serial updates are not independent replicates.",
+  "alternative": {
+    "name": "Expected-count term after Effland & Collins (TACL 2021, Expected Entity Ratio)",
+    "needs": "A target ratio of facts per document measured on fully labelled documents, a weight and a margin, and the circuit's exact E[count] per partial document.",
+    "assumes": "That the complete count is predictable from language and length band and transfers from the reference documents; nothing about which facts got labelled.",
+    "compare": "The labelling model keeps the partial-document loss a probability of the observation (conditioned on L >= 1) and needs only measured rates; the expected-count term is added outside the likelihood with a weight and margin to set and leaves the event's outward drift in place. Both depend on the same undercounted reference. The present test decides whether relation-level rates are supported; if not, the choice between one rate per source and the expected-count term stays open."
+  },
+  "cost": "This test: CPU minutes on the remote. Nothing is built; no GPU.",
+  "review": {
+    "status": "revise",
+    "notes": "H055Critic 2026-11-22: revise; do not run the GPU tests; replace the decision fields with the leave-one-document-out thinning comparison; mark the committed offline results exploratory; owner decision sentence quoted above. This revision applies that; the critic's gates changed are listed under pass_rule."
+  },
+  "decision": null
+}

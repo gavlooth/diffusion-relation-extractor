@@ -1,0 +1,8 @@
+{
+  "label": "h134-switch-78fa6db2+wip",
+  "bundle": "/home/christos/dre-scratch/experiments/dense-label-validation/bundle-a",
+  "manifest": "11ce37d702ffcfe467b5d701b01a335e50e33eb529d04dcf59216e4852addc7f",
+  "library_tests": "/home/christos/dre-scratch/experiments/work/h134-pkg/bin/library-tests",
+  "library_tests_sha256": "c25bc9bda0f233870e01945c231e19f097a83cd5759365087d143a712d7a9356",
+  "items": "0:off 0:on 6:off 6:on"
+}

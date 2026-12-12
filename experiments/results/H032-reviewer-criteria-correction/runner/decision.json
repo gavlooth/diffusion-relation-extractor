@@ -1,0 +1,107 @@
+{
+  "id": "H032-reviewer-criteria-correction",
+  "test_index": 0,
+  "tier": 1,
+  "verdict": "KILLED",
+  "reasons": [
+    "signature[0] stage:positive_unsupported_conservative: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+  ],
+  "cohort_sha256": "b49bde43928e62d6b0218fae93e46f88ee8b40cca2d5e10716c9971143bb0b7e",
+  "n_documents": 60,
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 20261106,
+    "confidence": 0.95,
+    "unit": "canonical_document",
+    "interval": "percentile",
+    "zero_denominator": 0
+  },
+  "signature": [
+    {
+      "metric": "stage:positive_unsupported_conservative",
+      "sources": [
+        "klue",
+        "redfm",
+        "sredfm"
+      ],
+      "direction": "down",
+      "control": 0.1875,
+      "treatment": 0.22916666666666666,
+      "point_estimate": 0.04166666666666666,
+      "ci95": [
+        -0.0392156862745098,
+        0.12499999999999997
+      ],
+      "n_documents": 60,
+      "min_effect": 0,
+      "passed": false,
+      "reasons": [
+        "95% CI does not exclude zero in the predicted direction",
+        "predicted effect is below min_effect"
+      ]
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "stage:positive_supported",
+      "sources": [
+        "klue",
+        "redfm",
+        "sredfm"
+      ],
+      "direction": "not_down",
+      "control": 0.7708333333333334,
+      "treatment": 0.75,
+      "point_estimate": -0.02083333333333337,
+      "ci95": [
+        -0.11111111111111105,
+        0.06976744186046513
+      ],
+      "n_documents": 60,
+      "tolerance": 0,
+      "failed": false,
+      "reasons": []
+    },
+    {
+      "metric": "fp",
+      "sources": [
+        "klue",
+        "redfm",
+        "sredfm"
+      ],
+      "direction": "not_up",
+      "control": 2,
+      "treatment": 2,
+      "point_estimate": 0,
+      "ci95": [
+        0,
+        0
+      ],
+      "n_documents": 60,
+      "tolerance": 0,
+      "failed": false,
+      "reasons": []
+    }
+  ],
+  "entry_commit": "78e7801a0df0270aae24bb06f0240869b2749dfb",
+  "entry_sha256": "4e75212a142fa9a23c4f96d9c01077a9ebb3953f9e329eaa11ce4cdde1a60db5",
+  "report_inventory": {
+    "control": {
+      "sha256": "0b6432776ff31ae0cc1f4884d821c48a7cb8d4524e44c87ccfd3749c6328d871",
+      "evaluator_sha256": "12b53aeb2e23942db9dcd5f14fd2038f727538a384f6b05528b50343a01d9be3",
+      "model_sha256": "e33230db3dd7d2f0153debcbb9fabc3386faac005477571931af855d70c4ae9b",
+      "cohort_sha256": "b49bde43928e62d6b0218fae93e46f88ee8b40cca2d5e10716c9971143bb0b7e"
+    },
+    "treatment": {
+      "sha256": "8f44d9b35ee8e4612d44465f627b8b607bafd16f9c3cfc80e89eb06a6cd24534",
+      "evaluator_sha256": "12b53aeb2e23942db9dcd5f14fd2038f727538a384f6b05528b50343a01d9be3",
+      "model_sha256": "e33230db3dd7d2f0153debcbb9fabc3386faac005477571931af855d70c4ae9b",
+      "cohort_sha256": "b49bde43928e62d6b0218fae93e46f88ee8b40cca2d5e10716c9971143bb0b7e"
+    }
+  },
+  "reports": {
+    "control": "/home/christos/dre-scratch/experiments/H032-reviewer-criteria-correction/test-0/control/report.json",
+    "treatment": "/home/christos/dre-scratch/experiments/H032-reviewer-criteria-correction/test-0/treatment/report.json"
+  },
+  "decided_at": "2026-11-15T10:25:52.809Z"
+}

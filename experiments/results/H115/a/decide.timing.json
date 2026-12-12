@@ -1,0 +1,18 @@
+{
+  "command": [
+    "/home/christos/.bun/bin/bun",
+    "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/checkout/experiments/tools/decide.mjs",
+    "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/checkout/experiments/ledger/H115-count-residual-fitted-offline-not-in-joint-updates.json",
+    "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/runner-root/H115-count-residual-fitted-offline-not-in-joint-updates/test-0/control/report.json",
+    "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/runner-root/H115-count-residual-fitted-offline-not-in-joint-updates/test-0/treatment/report.json",
+    "--test-index",
+    "0"
+  ],
+  "gpu_environment": null,
+  "start": "2026-11-27T19:11:42.653Z",
+  "end": "2026-11-27T19:11:42.729Z",
+  "seconds": 0.076,
+  "code": 0,
+  "signal": null,
+  "killed": false
+}

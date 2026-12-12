@@ -1,0 +1,147 @@
+{
+ "verdict": "REAL",
+ "form": "pair score (t - a0 above 0; neither t - c nor c - a0 above 0 alone)",
+ "preconditions_hold": true,
+ "last_call": {
+  "control": {
+   "right": 54,
+   "wrong": 25,
+   "missed": 599,
+   "f1": 0.14754098360655737
+  },
+  "a0": {
+   "right": 54,
+   "wrong": 24,
+   "missed": 599,
+   "f1": 0.14774281805745554
+  },
+  "c": {
+   "right": 56,
+   "wrong": 25,
+   "missed": 597,
+   "f1": 0.15258855585831063
+  },
+  "t": {
+   "right": 63,
+   "wrong": 28,
+   "missed": 590,
+   "f1": 0.1693548387096774
+  },
+  "d": {
+   "right": 54,
+   "wrong": 26,
+   "missed": 599,
+   "f1": 0.14733969986357434
+  }
+ },
+ "intervals": {
+  "t-a0": {
+   "judged_f1_last_call": [
+    0.02161202065222187,
+    0.0026164696925847133,
+    0.039813268626620456
+   ],
+   "distinct_judged_right_facts_last_call_per_document": [
+    9,
+    1,
+    17
+   ],
+   "guardrail": [
+    -5,
+    -13,
+    2,
+    false
+   ]
+  },
+  "t-c": {
+   "judged_f1_last_call": [
+    0.016766282851366776,
+    -0.0027772526144794916,
+    0.03642662654431489
+   ],
+   "distinct_judged_right_facts_last_call_per_document": [
+    7,
+    -1,
+    15
+   ],
+   "guardrail": [
+    -4,
+    -12,
+    4,
+    false
+   ]
+  },
+  "c-a0": {
+   "judged_f1_last_call": [
+    0.004845737800855093,
+    -0.0003212409549290668,
+    0.011411913853118393
+   ],
+   "distinct_judged_right_facts_last_call_per_document": [
+    2,
+    0,
+    5
+   ],
+   "guardrail": [
+    -1,
+    -4,
+    2,
+    false
+   ]
+  },
+  "d-a0": {
+   "judged_f1_last_call": [
+    -0.00040311819388119674,
+    -0.01715793568443743,
+    0.013582434733362288
+   ],
+   "distinct_judged_right_facts_last_call_per_document": [
+    0,
+    -6,
+    6
+   ],
+   "guardrail": [
+    2,
+    -4,
+    9,
+    false
+   ]
+  },
+  "t-d": {
+   "judged_f1_last_call": [
+    0.022015138846103066,
+    0.009475624905424286,
+    0.03542530257227595
+   ],
+   "distinct_judged_right_facts_last_call_per_document": [
+    9,
+    4,
+    15
+   ],
+   "guardrail": [
+    -7,
+    -14,
+    0,
+    false
+   ]
+  },
+  "a0-control": {
+   "judged_f1_last_call": [
+    0.00020183445089816399,
+    -0.0004578058557804923,
+    0.0013554250364102463
+   ],
+   "distinct_judged_right_facts_last_call_per_document": [
+    0,
+    0,
+    0
+   ],
+   "guardrail": [
+    -1,
+    -6,
+    3,
+    false
+   ]
+  }
+ }
+}

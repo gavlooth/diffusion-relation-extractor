@@ -1,0 +1,65 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "items"
+  ],
+  "properties": {
+    "items": {
+      "type": "array",
+      "minItems": 12,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "item_id",
+          "verdict",
+          "reason",
+          "error_kind"
+        ],
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "enum": [
+              "item-000001",
+              "item-000002",
+              "item-000003",
+              "item-000004",
+              "item-000005",
+              "item-000006",
+              "item-000007",
+              "item-000008",
+              "item-000009",
+              "item-000010",
+              "item-000011",
+              "item-000012"
+            ]
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "supported",
+              "unsupported",
+              "uncertain"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "error_kind": {
+            "type": "string",
+            "enum": [
+              "wrong_relation",
+              "wrong_entity",
+              "no_statement",
+              "duplicate",
+              "not_applicable"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

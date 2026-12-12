@@ -1,0 +1,397 @@
+{
+ "updates": [
+  {
+   "label": "10459",
+   "head_runs": [
+    {
+     "seconds": 134.161873105,
+     "peak_committed_gb": 58.802139648,
+     "device_peak_mib": 56294,
+     "batch_hash": "3e5e8c23be2e",
+     "source": "/home/christos/dre-scratch/experiments/h135/update-2"
+    },
+    {
+     "seconds": 165.38996529,
+     "peak_committed_gb": 58.802139648,
+     "device_peak_mib": 56294,
+     "batch_hash": "3e5e8c23be2e",
+     "source": "/home/christos/dre-scratch/experiments/h135/update-4"
+    },
+    {
+     "batch": "10459",
+     "seconds": 106.256363255,
+     "peak_committed_gb": 58.802139648,
+     "source": "H133 head replay, h133-head-pkg, first update of a fresh process (dre-h133 experiments/results/H133/timing/replay-head-10459-10464.json)",
+     "prior": true
+    }
+   ],
+   "head_median_seconds": 134.161873105,
+   "head_range_seconds": [
+    106.256363255,
+    165.38996529
+   ],
+   "counts": {
+    "formations": 292,
+    "shape": {
+     "D": 24,
+     "Q": 74,
+     "V": 192
+    },
+    "formation_weight": 32.0562769801051,
+    "program_formations": 6,
+    "starts": {
+     "subject": 1358,
+     "object": 1085
+    },
+    "program_V": 193,
+    "soft_mask_passes": 33,
+    "draw_calls": 16,
+    "draws": 1970,
+    "draws_largest_call": 254,
+    "draw_classes": 192,
+    "call_pass_seconds": 3.419836366,
+    "call_passes": 16,
+    "profiled_seconds": 166.064570812
+   },
+   "added": {
+    "parts": {
+     "keyed_rows": 0.012056173434555662,
+     "soft_law": 1.0427152889999998,
+     "program_normalisers": 0.042430806,
+     "host_draws": 0.06959531460629922,
+     "pair_pass": 3.419836366
+    },
+    "seconds": 4.586633949040855,
+    "working_set_gb": 0.052428376
+   },
+   "predicted_seconds": 138.74850705404086,
+   "ratio": 1.0341873130039798,
+   "within_range": true,
+   "within_this_test_runs_only": true,
+   "head_peak_committed_gb": 58.802139648,
+   "predicted_peak_gb": 58.854568024,
+   "peak_ratio": 1.0008916066033284,
+   "fits_device": true
+  },
+  {
+   "label": "tokens",
+   "head_runs": [
+    {
+     "seconds": 158.610381885,
+     "peak_committed_gb": 79.926639104,
+     "device_peak_mib": 76406,
+     "batch_hash": "8cf07047d734",
+     "source": "/home/christos/dre-scratch/experiments/h135/update-3"
+    },
+    {
+     "seconds": 131.007738018,
+     "peak_committed_gb": 79.926638592,
+     "device_peak_mib": 76382,
+     "batch_hash": "8cf07047d734",
+     "source": "/home/christos/dre-scratch/experiments/h135/update-4"
+    }
+   ],
+   "head_median_seconds": 144.8090599515,
+   "head_range_seconds": [
+    131.007738018,
+    158.610381885
+   ],
+   "counts": {
+    "formations": 97,
+    "shape": {
+     "D": 2,
+     "Q": 242,
+     "V": 4073
+    },
+    "formation_weight": 22.5599173553719,
+    "program_formations": 2,
+    "starts": {
+     "subject": 247,
+     "object": 247
+    },
+    "program_V": 4073,
+    "soft_mask_passes": 16,
+    "draw_calls": 8,
+    "draws": 890,
+    "draws_largest_call": 390,
+    "draw_classes": 4073,
+    "call_pass_seconds": 3.6368056770000003,
+    "call_passes": 8,
+    "profiled_seconds": 133.810561701
+   },
+   "added": {
+    "parts": {
+     "keyed_rows": 0.059185491983471096,
+     "soft_law": 0.456464704,
+     "program_normalisers": 0.042020792,
+     "host_draws": 0.6646120093333334,
+     "pair_pass": 3.6368056770000003
+    },
+    "seconds": 4.859088674316805,
+    "working_set_gb": 0.065517376
+   },
+   "predicted_seconds": 149.6681486258168,
+   "ratio": 1.0335551427234195,
+   "within_range": true,
+   "within_this_test_runs_only": true,
+   "head_peak_committed_gb": 79.926639104,
+   "predicted_peak_gb": 79.99215648,
+   "peak_ratio": 1.0008197188914043,
+   "fits_device": true
+  },
+  {
+   "label": "facts256",
+   "head_runs": [
+    {
+     "seconds": 277.407223293,
+     "peak_committed_gb": 78.44666624,
+     "device_peak_mib": 74997,
+     "batch_hash": "257bd9a533de",
+     "source": "/home/christos/dre-scratch/experiments/h135/update-3"
+    },
+    {
+     "seconds": 261.760045811,
+     "peak_committed_gb": 78.44666624,
+     "device_peak_mib": 74997,
+     "batch_hash": "257bd9a533de",
+     "source": "/home/christos/dre-scratch/experiments/h135/update-4"
+    }
+   ],
+   "head_median_seconds": 269.58363455200004,
+   "head_range_seconds": [
+    261.760045811,
+    277.407223293
+   ],
+   "counts": {
+    "formations": 226,
+    "shape": {
+     "D": 8,
+     "Q": 255,
+     "V": 892
+    },
+    "formation_weight": 31.80096060845863,
+    "program_formations": 4,
+    "starts": {
+     "subject": 177,
+     "object": 179
+    },
+    "program_V": 892,
+    "soft_mask_passes": 30,
+    "draw_calls": 15,
+    "draws": 2312,
+    "draws_largest_call": 634,
+    "draw_classes": 892,
+    "call_pass_seconds": 5.218166236000001,
+    "call_passes": 15,
+    "profiled_seconds": 298.794435851
+   },
+   "added": {
+    "parts": {
+     "keyed_rows": 0.050350079319845205,
+     "soft_law": 1.00618284,
+     "program_normalisers": 0.022428792,
+     "host_draws": 0.37441085943217667,
+     "pair_pass": 5.218166236000001
+    },
+    "seconds": 6.6715388067520225,
+    "working_set_gb": 0.066917888
+   },
+   "predicted_seconds": 276.2551733587521,
+   "ratio": 1.0247475660673504,
+   "within_range": true,
+   "within_this_test_runs_only": true,
+   "head_peak_committed_gb": 78.44666624,
+   "predicted_peak_gb": 78.513584128,
+   "peak_ratio": 1.0008530367344775,
+   "fits_device": true
+  }
+ ],
+ "extractions": [
+  {
+   "label": "doc16",
+   "head_runs": [
+    {
+     "seconds": 37.594747546,
+     "calls": 13,
+     "source": "/home/christos/dre-scratch/experiments/h135/extraction-1"
+    },
+    {
+     "seconds": 38.838880308,
+     "calls": 13,
+     "source": "/home/christos/dre-scratch/experiments/h135/extraction-1"
+    },
+    {
+     "index": 0,
+     "seconds": 51.816685382,
+     "source": "H133 head extraction, h133-head-pkg",
+     "prior": true
+    },
+    {
+     "index": 0,
+     "seconds": 52.704335048,
+     "source": "H134 build, switch off",
+     "prior": true
+    }
+   ],
+   "head_median_seconds": 45.327782845,
+   "head_range_seconds": [
+    37.594747546,
+    52.704335048
+   ],
+   "counts": {
+    "formations": 243,
+    "shape": {
+     "D": 1,
+     "Q": 1024,
+     "V": 241
+    },
+    "formation_weight": 38.9921875,
+    "program_formations": 0,
+    "starts": {
+     "subject": 0,
+     "object": 0
+    },
+    "program_V": 0,
+    "soft_mask_passes": 24,
+    "draw_calls": 13,
+    "draws": 2960,
+    "draws_largest_call": 342,
+    "draw_classes": 241,
+    "call_pass_seconds": 3.0846187219999996,
+    "call_passes": 13,
+    "profiled_seconds": 54.798283647,
+    "calls": 13
+   },
+   "added": {
+    "parts": {
+     "keyed_rows": 0.03700194826562499,
+     "soft_law": 0.359257704,
+     "program_normalisers": 0,
+     "host_draws": 0.12915805941520467,
+     "pair_pass": 3.0846187219999996
+    },
+    "seconds": 3.610036433680829,
+    "working_set_gb": 0.017518592
+   },
+   "predicted_seconds": 48.937819278680834,
+   "ratio": 1.07964290788335,
+   "within_range": true,
+   "within_this_test_runs_only": false,
+   "head_peak_committed_gb": null,
+   "predicted_peak_gb": null,
+   "peak_ratio": null,
+   "fits_device": null
+  },
+  {
+   "label": "doc528",
+   "head_runs": [
+    {
+     "seconds": 39.492002859,
+     "calls": 15,
+     "source": "/home/christos/dre-scratch/experiments/h135/extraction-1"
+    },
+    {
+     "seconds": 39.116316939,
+     "calls": 15,
+     "source": "/home/christos/dre-scratch/experiments/h135/extraction-1"
+    },
+    {
+     "index": 6,
+     "seconds": 55.343534522,
+     "source": "H133 head extraction, h133-head-pkg",
+     "prior": true
+    },
+    {
+     "index": 6,
+     "seconds": 45.22474719,
+     "source": "H134 build, switch off",
+     "prior": true
+    }
+   ],
+   "head_median_seconds": 42.358375024500006,
+   "head_range_seconds": [
+    39.116316939,
+    55.343534522
+   ],
+   "counts": {
+    "formations": 291,
+    "shape": {
+     "D": 1,
+     "Q": 1024,
+     "V": 529
+    },
+    "formation_weight": 30.97265625,
+    "program_formations": 0,
+    "starts": {
+     "subject": 0,
+     "object": 0
+    },
+    "program_V": 0,
+    "soft_mask_passes": 28,
+    "draw_calls": 15,
+    "draws": 1556,
+    "draws_largest_call": 194,
+    "draw_classes": 529,
+    "call_pass_seconds": 2.665691859,
+    "call_passes": 15,
+    "profiled_seconds": 49.928490004,
+    "calls": 15
+   },
+   "added": {
+    "parts": {
+     "keyed_rows": 0.02731825448437499,
+     "soft_law": 0.49172454800000004,
+     "program_normalisers": 0,
+     "host_draws": 0.1514481669072165,
+     "pair_pass": 2.665691859
+    },
+    "seconds": 3.3361828283915913,
+    "working_set_gb": 0.023416832
+   },
+   "predicted_seconds": 45.6945578528916,
+   "ratio": 1.0787608784912535,
+   "within_range": true,
+   "within_this_test_runs_only": false,
+   "head_peak_committed_gb": null,
+   "predicted_peak_gb": null,
+   "peak_ratio": null,
+   "fits_device": null
+  }
+ ],
+ "worst_update_ratio": {
+  "batch": "10459",
+  "ratio": 1.0341873130039798
+ },
+ "worst_peak_ratio": {
+  "batch": "10459",
+  "ratio": 1.0008916066033284,
+  "predicted_peak_gb": 58.854568024
+ },
+ "rule_met": true,
+ "widths": {
+  "training": {
+   "documents": 11915447,
+   "kind": "mention_widths",
+   "labelled": 55136926,
+   "labelled_wider": 8010,
+   "mentions": 129550381,
+   "shards": 26,
+   "tokenizer": "/home/christos/dre-scratch/experiments/h135/widths-training/train/latest/tokenizer.json",
+   "wider": 64351,
+   "widest": 726,
+   "width": 28
+  },
+  "roster": {
+   "documents": 16,
+   "kind": "mention_widths",
+   "labelled": 331,
+   "labelled_wider": 0,
+   "mentions": 447,
+   "shards": 1,
+   "tokenizer": "/home/christos/dre-scratch/experiments/h135/widths-roster/train/latest/tokenizer.json",
+   "wider": 0,
+   "widest": 18,
+   "width": 28
+  }
+ }
+}

@@ -1,0 +1,248 @@
+{
+  "snapshots": {
+    "8064": [
+      {
+        "source": "redfm",
+        "id": "38646337-0",
+        "loss": [
+          4.874824523925781
+        ],
+        "stop_gate_bias_gradient_sum": -0.1594483908775146
+      },
+      {
+        "source": "redfm",
+        "id": "422214-2",
+        "loss": [
+          0.2067164033651352
+        ],
+        "stop_gate_bias_gradient_sum": -8.173708602399188e-06
+      },
+      {
+        "source": "redfm",
+        "id": "18329-0",
+        "loss": [
+          2.290982246398926
+        ],
+        "stop_gate_bias_gradient_sum": -0.07760916983352217
+      },
+      {
+        "source": "sredfm",
+        "id": "890480",
+        "loss": [
+          0.00012443879677448422
+        ],
+        "stop_gate_bias_gradient_sum": 0
+      },
+      {
+        "source": "sredfm",
+        "id": "677238",
+        "loss": [
+          3.888862133026123
+        ],
+        "stop_gate_bias_gradient_sum": -0.021478737477515608
+      },
+      {
+        "source": "sredfm",
+        "id": "593031",
+        "loss": [
+          12.211983680725098
+        ],
+        "stop_gate_bias_gradient_sum": -1.0501547422027215
+      },
+      {
+        "source": "klue",
+        "id": "klue-re-v1_train_27530",
+        "loss": [
+          6.389737129211426
+        ],
+        "stop_gate_bias_gradient_sum": -0.6295184767222963
+      },
+      {
+        "source": "klue",
+        "id": "klue-re-v1_train_26558",
+        "loss": [
+          0.00009178694017464295
+        ],
+        "stop_gate_bias_gradient_sum": 0
+      },
+      {
+        "source": "klue",
+        "id": "klue-re-v1_train_19819",
+        "loss": [
+          0.8376242518424988
+        ],
+        "stop_gate_bias_gradient_sum": 0.028619299271667842
+      },
+      {
+        "source": "webred",
+        "id": "train:21528",
+        "loss": [
+          1.1486541032791138
+        ],
+        "stop_gate_bias_gradient_sum": 0.043337621726095676
+      },
+      {
+        "source": "webred",
+        "id": "train:79667",
+        "loss": [
+          0.00030524839530698955
+        ],
+        "stop_gate_bias_gradient_sum": 0
+      },
+      {
+        "source": "webred",
+        "id": "train:60211",
+        "loss": [
+          0.7311270833015442
+        ],
+        "stop_gate_bias_gradient_sum": 0.0910251648092526
+      },
+      {
+        "source": "redocred",
+        "id": "Mandalselva",
+        "loss": [
+          3.4555552005767822
+        ],
+        "stop_gate_bias_gradient_sum": -0.0017846807017010136
+      },
+      {
+        "source": "redocred",
+        "id": "Act of Independence of Lithuania",
+        "loss": [
+          3.1606709957122803
+        ],
+        "stop_gate_bias_gradient_sum": -0.009773954560898801
+      },
+      {
+        "source": "redocred",
+        "id": "George Harrison Shull",
+        "loss": [
+          2.6100480556488037
+        ],
+        "stop_gate_bias_gradient_sum": -0.003981534236110917
+      }
+    ],
+    "8088": [
+      {
+        "source": "redfm",
+        "id": "38646337-0",
+        "loss": [
+          0.3584347069263458
+        ],
+        "stop_gate_bias_gradient_sum": -1.1910861439590192e-05
+      },
+      {
+        "source": "redfm",
+        "id": "422214-2",
+        "loss": [
+          1.4208729267120361
+        ],
+        "stop_gate_bias_gradient_sum": 0.009370839781979612
+      },
+      {
+        "source": "redfm",
+        "id": "18329-0",
+        "loss": [
+          2.0485007762908936
+        ],
+        "stop_gate_bias_gradient_sum": -0.030997931344430185
+      },
+      {
+        "source": "sredfm",
+        "id": "890480",
+        "loss": [
+          0.10058441013097763
+        ],
+        "stop_gate_bias_gradient_sum": -5.485880554090272e-05
+      },
+      {
+        "source": "sredfm",
+        "id": "677238",
+        "loss": [
+          3.5366547107696533
+        ],
+        "stop_gate_bias_gradient_sum": -0.007888499628279533
+      },
+      {
+        "source": "sredfm",
+        "id": "593031",
+        "loss": [
+          6.1911540031433105
+        ],
+        "stop_gate_bias_gradient_sum": -0.008183314257962593
+      },
+      {
+        "source": "klue",
+        "id": "klue-re-v1_train_27530",
+        "loss": [
+          0.4651734530925751
+        ],
+        "stop_gate_bias_gradient_sum": -0.007591892724008176
+      },
+      {
+        "source": "klue",
+        "id": "klue-re-v1_train_26558",
+        "loss": [
+          0.00032824851223267615
+        ],
+        "stop_gate_bias_gradient_sum": 0
+      },
+      {
+        "source": "klue",
+        "id": "klue-re-v1_train_19819",
+        "loss": [
+          0.599765956401825
+        ],
+        "stop_gate_bias_gradient_sum": -8.583252608218572e-05
+      },
+      {
+        "source": "webred",
+        "id": "train:21528",
+        "loss": [
+          0.6996386647224426
+        ],
+        "stop_gate_bias_gradient_sum": -0.001476675401028693
+      },
+      {
+        "source": "webred",
+        "id": "train:79667",
+        "loss": [
+          0.0409088172018528
+        ],
+        "stop_gate_bias_gradient_sum": -0.020223730458383216
+      },
+      {
+        "source": "webred",
+        "id": "train:60211",
+        "loss": [
+          2.3855552673339844
+        ],
+        "stop_gate_bias_gradient_sum": 0.0006408735067680027
+      },
+      {
+        "source": "redocred",
+        "id": "Mandalselva",
+        "loss": [
+          2.111076831817627
+        ],
+        "stop_gate_bias_gradient_sum": 0.0016425488495883656
+      },
+      {
+        "source": "redocred",
+        "id": "Act of Independence of Lithuania",
+        "loss": [
+          3.1305415630340576
+        ],
+        "stop_gate_bias_gradient_sum": 0.00034703359722243476
+      },
+      {
+        "source": "redocred",
+        "id": "George Harrison Shull",
+        "loss": [
+          1.870877742767334
+        ],
+        "stop_gate_bias_gradient_sum": 0.004940534709049871
+      }
+    ]
+  }
+}

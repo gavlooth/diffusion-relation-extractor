@@ -1,0 +1,78 @@
+{
+  "id": "H031-three-extraction-steps",
+  "test_index": 0,
+  "tier": 2,
+  "verdict": "KILLED",
+  "reasons": [
+    "signature[0] fp: 95% CI does not exclude zero in the predicted direction"
+  ],
+  "cohort_sha256": "69e203e82723f531206b4b72f636297750b05f96dc6bbc6886fae48431d34a73",
+  "n_documents": 53,
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 20261106,
+    "confidence": 0.95,
+    "unit": "canonical_document",
+    "interval": "percentile",
+    "zero_denominator": 0
+  },
+  "signature": [
+    {
+      "metric": "fp",
+      "sources": [],
+      "direction": "down",
+      "control": 40,
+      "treatment": 37,
+      "point_estimate": -3,
+      "ci95": [
+        -9,
+        0
+      ],
+      "n_documents": 53,
+      "min_effect": 0,
+      "passed": false,
+      "reasons": [
+        "95% CI does not exclude zero in the predicted direction"
+      ]
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "f1",
+      "sources": [],
+      "direction": "not_down",
+      "control": 0.5303370786516854,
+      "treatment": 0.5339366515837104,
+      "point_estimate": 0.0035995729320249525,
+      "ci95": [
+        -0.01885988060645604,
+        0.026031986058914054
+      ],
+      "n_documents": 53,
+      "tolerance": 0.051752707850268816,
+      "failed": false,
+      "reasons": []
+    }
+  ],
+  "entry_commit": "0038a34ba06eae55cba7f40defa487cead46041e",
+  "entry_sha256": "d54906ad19fb5bcb889969ac495b210a47e23a584df6e440c9cc2a324e571de9",
+  "report_inventory": {
+    "control": {
+      "sha256": "13cf009a5269159d7a5fe72ca9f74c9c73221410a186c97377b8c596336b5f51",
+      "evaluator_sha256": "fbf5d3fd2e4d768228b94637b2b2e9aa97e4f3d4595f0e9ab5b86b699d51c99f",
+      "model_sha256": "f679803a96caad91c495876e4b407adc793b0d3dc3a7d81e2f6e03f7c4ec2871",
+      "cohort_sha256": "69e203e82723f531206b4b72f636297750b05f96dc6bbc6886fae48431d34a73"
+    },
+    "treatment": {
+      "sha256": "bc2f8ce97a431cee888bd32b3c28714901f0a672073af5587bd73f089f146ef8",
+      "evaluator_sha256": "e4f62906c36f74415602c7eb92d7697d63666cc905a9fbc7de2819b47bc9cea6",
+      "model_sha256": "f679803a96caad91c495876e4b407adc793b0d3dc3a7d81e2f6e03f7c4ec2871",
+      "cohort_sha256": "69e203e82723f531206b4b72f636297750b05f96dc6bbc6886fae48431d34a73"
+    }
+  },
+  "reports": {
+    "control": "/home/christos/dre-scratch/experiments/H031-three-extraction-steps/test-0/control/report.json",
+    "treatment": "/home/christos/dre-scratch/experiments/H031-three-extraction-steps/test-0/treatment/report.json"
+  },
+  "decided_at": "2026-11-15T15:46:00.404Z"
+}

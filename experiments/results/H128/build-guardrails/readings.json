@@ -1,0 +1,303 @@
+{
+ "kind": "decision",
+ "entry": "H128-pair-term-keeps-the-end-transition",
+ "test": 3,
+ "status": "NOT_MEASURED",
+ "pin": {
+  "snapshot": 9726,
+  "manifest": "9303b4ec9c19d8677b350644d8eea4b0ada7db654704b9f665abe390ab259f8c",
+  "v20_manifest": "fcf8e593d55b005bdc6c6bb11d9f4cfa457dab6398e4050daba5eb7772a7a592",
+  "roster": [
+   16,
+   4,
+   17,
+   18,
+   2,
+   5,
+   3,
+   29,
+   14,
+   6
+  ],
+  "run_dir": "/home/christos/dre-scratch/experiments/slot-born-run-1",
+  "rule": "roster order; a document starts while the time left is at least the longest v20 document time measured so far (240 s before the first); stop at the first that does not",
+  "binaries": "98ee2b8d13a28a0ba4c50e79a23ea459aa569425f3a2fc37d745c514798febe3  library-tests\nd249d32adebbe27b01f889e0a91e285479caf75bb692a49816861b0c876dc586  prod_train\n405e57294cf78e86a60fb52f8643441a4a639796d64930bef87d53a9d5cd7181  convert_bundle\n",
+  "sources": "h128 pair-term-keeps-the-end-transition edd8777d49440152f3044dc24fe1e832b922b425\n"
+ },
+ "bootstrap": {
+  "resamples": 2000,
+  "seed": 20261106,
+  "confidence": 0.95,
+  "unit": "canonical_document",
+  "order": "ascending canonical key"
+ },
+ "documents_scored": [
+  16
+ ],
+ "documents_not_scored": [
+  {
+   "index": 4,
+   "started": false,
+   "exit": null,
+   "wall_seconds": null
+  },
+  {
+   "index": 17,
+   "started": false,
+   "exit": null,
+   "wall_seconds": null
+  },
+  {
+   "index": 18,
+   "started": false,
+   "exit": null,
+   "wall_seconds": null
+  },
+  {
+   "index": 2,
+   "started": false,
+   "exit": null,
+   "wall_seconds": null
+  },
+  {
+   "index": 5,
+   "started": false,
+   "exit": null,
+   "wall_seconds": null
+  },
+  {
+   "index": 3,
+   "started": false,
+   "exit": null,
+   "wall_seconds": null
+  },
+  {
+   "index": 29,
+   "started": false,
+   "exit": null,
+   "wall_seconds": null
+  },
+  {
+   "index": 14,
+   "started": false,
+   "exit": null,
+   "wall_seconds": null
+  },
+  {
+   "index": 6,
+   "started": false,
+   "exit": null,
+   "wall_seconds": null
+  }
+ ],
+ "control_manifest_matches": true,
+ "guardrails": null,
+ "aggregates": {
+  "control_v18": {
+   "first": {
+    "right": 1,
+    "wrong": 0,
+    "missed": 45,
+    "returned": 3,
+    "unjudged": 2,
+    "judged_f1": 0.0425531914893617
+   },
+   "last": {
+    "right": 3,
+    "wrong": 0,
+    "missed": 43,
+    "returned": 13,
+    "unjudged": 10,
+    "judged_f1": 0.12244897959183673
+   },
+   "distinct_returns": 36,
+   "terminal_fact_slots": 111,
+   "spans": 222,
+   "exact_spans": 79,
+   "both_exact_slots": 16,
+   "cross_mention_spans": 142,
+   "reversed_or_half_none_spans": 35,
+   "calls": 13,
+   "seconds": 29.488793427
+  },
+  "treatment_v20": {
+   "first": {
+    "right": 0,
+    "wrong": 1,
+    "missed": 46,
+    "returned": 1,
+    "unjudged": 0,
+    "judged_f1": 0
+   },
+   "last": {
+    "right": 4,
+    "wrong": 2,
+    "missed": 42,
+    "returned": 14,
+    "unjudged": 7,
+    "judged_f1": 0.15384615384615385
+   },
+   "distinct_returns": 30,
+   "terminal_fact_slots": 104,
+   "spans": 208,
+   "exact_spans": 157,
+   "both_exact_slots": 53,
+   "cross_mention_spans": 25,
+   "reversed_or_half_none_spans": 0,
+   "calls": 13,
+   "seconds": 557.750098306
+  }
+ },
+ "documents": [
+  {
+   "index": 16,
+   "control": {
+    "index": 16,
+    "key": "[\"redocred\",\"en\",\"Nicky Ladanowski\",\"c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede\"]",
+    "id": "Nicky Ladanowski",
+    "manifest": "9303b4ec9c19d8677b350644d8eea4b0ada7db654704b9f665abe390ab259f8c",
+    "labelled_facts": 46,
+    "calls": 13,
+    "seconds": 29.488793427,
+    "first": {
+     "right": 1,
+     "wrong": 0,
+     "missed": 45,
+     "returned": 3,
+     "unjudged": 2
+    },
+    "last": {
+     "right": 3,
+     "wrong": 0,
+     "missed": 43,
+     "returned": 13,
+     "unjudged": 10
+    },
+    "unjudged_share_last": 0.7692307692307693,
+    "d9": {
+     "first": {
+      "call": 1,
+      "fixed_nll": 7.859217094818207,
+      "fixed_assigned": 1,
+      "rematched_nll": 7.859217094818207,
+      "rematched_assigned": 1,
+      "cost_matched_nll": 7.86466925185984,
+      "cost_matched_assigned": 1
+     },
+     "settled": [
+      {
+       "call": 8,
+       "fixed_nll": 16.96699669690461,
+       "fixed_assigned": 34,
+       "rematched_nll": 16.96699669690461,
+       "rematched_assigned": 34,
+       "cost_matched_nll": 12.022848486638782,
+       "cost_matched_assigned": 34
+      },
+      {
+       "call": 13,
+       "fixed_nll": 22.688345389676225,
+       "fixed_assigned": 34,
+       "rematched_nll": 23.167839377986756,
+       "rematched_assigned": 34,
+       "cost_matched_nll": 13.942392433490028,
+       "cost_matched_assigned": 34
+      }
+     ],
+     "last": {
+      "call": 13,
+      "fixed_nll": 25.855197215870948,
+      "fixed_assigned": 1,
+      "rematched_nll": 23.167839377986756,
+      "rematched_assigned": 34,
+      "cost_matched_nll": 13.942392433490028,
+      "cost_matched_assigned": 34
+     }
+    },
+    "terminal_fact_slots": 111,
+    "distinct_returns": 36,
+    "spans": 222,
+    "exact_spans": 79,
+    "both_exact_slots": 16,
+    "cross_mention_spans": 142,
+    "reversed_or_half_none_spans": 35,
+    "terminal_distinct_judged_right_facts": 3
+   },
+   "treatment": {
+    "index": 16,
+    "key": "[\"redocred\",\"en\",\"Nicky Ladanowski\",\"c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede\"]",
+    "id": "Nicky Ladanowski",
+    "manifest": "fcf8e593d55b005bdc6c6bb11d9f4cfa457dab6398e4050daba5eb7772a7a592",
+    "labelled_facts": 46,
+    "calls": 13,
+    "seconds": 557.750098306,
+    "first": {
+     "right": 0,
+     "wrong": 1,
+     "missed": 46,
+     "returned": 1,
+     "unjudged": 0
+    },
+    "last": {
+     "right": 4,
+     "wrong": 2,
+     "missed": 42,
+     "returned": 14,
+     "unjudged": 7
+    },
+    "unjudged_share_last": 0.5,
+    "d9": {
+     "first": {
+      "call": 1,
+      "fixed_nll": 7.926442046832197,
+      "fixed_assigned": 1,
+      "rematched_nll": 7.926442046832197,
+      "rematched_assigned": 1,
+      "cost_matched_nll": 6.858080391568616,
+      "cost_matched_assigned": 1
+     },
+     "settled": [
+      {
+       "call": 8,
+       "fixed_nll": 13.04732589203304,
+       "fixed_assigned": 33,
+       "rematched_nll": 13.04732589203304,
+       "rematched_assigned": 33,
+       "cost_matched_nll": 9.83944254664774,
+       "cost_matched_assigned": 33
+      },
+      {
+       "call": 13,
+       "fixed_nll": 13.423647421687091,
+       "fixed_assigned": 33,
+       "rematched_nll": 14.857002764075768,
+       "rematched_assigned": 33,
+       "cost_matched_nll": 10.0050722358132,
+       "cost_matched_assigned": 33
+      }
+     ],
+     "last": {
+      "call": 13,
+      "fixed_nll": 19.588851217806585,
+      "fixed_assigned": 1,
+      "rematched_nll": 14.857002764075768,
+      "rematched_assigned": 33,
+      "cost_matched_nll": 10.0050722358132,
+      "cost_matched_assigned": 33
+     }
+    },
+    "terminal_fact_slots": 104,
+    "distinct_returns": 30,
+    "spans": 208,
+    "exact_spans": 157,
+    "both_exact_slots": 53,
+    "cross_mention_spans": 25,
+    "reversed_or_half_none_spans": 0,
+    "terminal_distinct_judged_right_facts": 4,
+    "device_peak_mib": 39341,
+    "wall_seconds": 583
+   }
+  }
+ ],
+ "v20_device_peak_mib": 39341
+}

@@ -1,0 +1,392 @@
+[
+  {
+    "id": "H023-self-evidence-feedback",
+    "test_index": 0,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] fixed_target_gold_log_p: 95% CI does not exclude zero in the predicted direction"
+    ],
+    "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445",
+    "n_documents": 53,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -5.306086434044093,
+        "treatment": -5.256529388624773,
+        "point_estimate": 0.049557045419319934,
+        "ci95": [
+          -0.1543521607472717,
+          0.25039146882123015
+        ],
+        "n_documents": 51,
+        "step": 4,
+        "treatment_step": 4,
+        "aggregation": "sum training_joint_log_p / fixed gold targets",
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction"
+        ]
+      }
+    ],
+    "guardrails": [],
+    "entry_commit": "6cc69774bef0087090684340c0b42f5cff66d193",
+    "entry_sha256": "a6a53f0aa966cf1492568529b6d6d0bf01b632230718eb086a197b6d49544b4f",
+    "report_inventory": {
+      "control": {
+        "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+      },
+      "treatment": {
+        "sha256": "7dbf039fcf499101b358bac0d29b0fba86ae10c22cc2ab0fe737e9cbab23a3c6",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json",
+      "treatment": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-depth2.json"
+    },
+    "decided_at": "2026-11-14T11:36:38.820Z"
+  },
+  {
+    "id": "H023-self-evidence-feedback",
+    "test_index": 1,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] fixed_target_gold_log_p: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+    ],
+    "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f",
+    "n_documents": 40,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -4.961759529147132,
+        "treatment": -5.000631451308301,
+        "point_estimate": -0.03887192216116908,
+        "ci95": [
+          -0.16026125241757258,
+          0.07442641309189757
+        ],
+        "n_documents": 39,
+        "step": 4,
+        "treatment_step": 4,
+        "aggregation": "sum training_joint_log_p / fixed gold targets",
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect"
+        ]
+      }
+    ],
+    "guardrails": [],
+    "entry_commit": "6cc69774bef0087090684340c0b42f5cff66d193",
+    "entry_sha256": "a6a53f0aa966cf1492568529b6d6d0bf01b632230718eb086a197b6d49544b4f",
+    "report_inventory": {
+      "control": {
+        "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+      },
+      "treatment": {
+        "sha256": "815b30f2622bc62e59ec3947a91ebe90995f4e9cc504df6083d772ae0bff62a2",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json",
+      "treatment": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-depth2.json"
+    },
+    "decided_at": "2026-11-14T11:36:39.191Z"
+  },
+  {
+    "id": "H023-self-evidence-feedback",
+    "test_index": 2,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] fixed_target_gold_log_p: 95% CI does not exclude zero in the predicted direction"
+    ],
+    "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445",
+    "n_documents": 53,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -5.306086434044093,
+        "treatment": -5.276430521582218,
+        "point_estimate": 0.029655912461874934,
+        "ci95": [
+          -0.17539954244829598,
+          0.2340087243890397
+        ],
+        "n_documents": 51,
+        "step": 4,
+        "treatment_step": 4,
+        "aggregation": "sum training_joint_log_p / fixed gold targets",
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction"
+        ]
+      }
+    ],
+    "guardrails": [],
+    "entry_commit": "6cc69774bef0087090684340c0b42f5cff66d193",
+    "entry_sha256": "a6a53f0aa966cf1492568529b6d6d0bf01b632230718eb086a197b6d49544b4f",
+    "report_inventory": {
+      "control": {
+        "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+      },
+      "treatment": {
+        "sha256": "a77170a67d66b5a399399d37417d1d337f140084adbddf08fee8ca49c1c2ad23",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json",
+      "treatment": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-depth1.json"
+    },
+    "decided_at": "2026-11-14T11:36:39.463Z"
+  },
+  {
+    "id": "H023-self-evidence-feedback",
+    "test_index": 3,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] fixed_target_gold_log_p: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+    ],
+    "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f",
+    "n_documents": 40,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -4.961759529147132,
+        "treatment": -5.04512452094873,
+        "point_estimate": -0.08336499180159773,
+        "ci95": [
+          -0.20595557906087783,
+          0.029955332691795993
+        ],
+        "n_documents": 39,
+        "step": 4,
+        "treatment_step": 4,
+        "aggregation": "sum training_joint_log_p / fixed gold targets",
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect"
+        ]
+      }
+    ],
+    "guardrails": [],
+    "entry_commit": "6cc69774bef0087090684340c0b42f5cff66d193",
+    "entry_sha256": "a6a53f0aa966cf1492568529b6d6d0bf01b632230718eb086a197b6d49544b4f",
+    "report_inventory": {
+      "control": {
+        "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+      },
+      "treatment": {
+        "sha256": "51a1bcb8f2c8ebe735ad09db48bc1413ad6b78aa16a9ac40af7584c168599929",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json",
+      "treatment": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-depth1.json"
+    },
+    "decided_at": "2026-11-14T11:36:39.810Z"
+  },
+  {
+    "id": "H023-self-evidence-feedback",
+    "test_index": 4,
+    "tier": 2,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445",
+    "n_documents": 53,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -5.306086434044093,
+        "treatment": -5.018110340655836,
+        "point_estimate": 0.2879760933882567,
+        "ci95": [
+          0.07892623275706434,
+          0.5336291904406778
+        ],
+        "n_documents": 51,
+        "step": 4,
+        "treatment_step": 1,
+        "aggregation": "sum training_joint_log_p / fixed gold targets",
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [],
+    "entry_commit": "ad0c38c3440b0d090680bb4a12639ce23deb57ff",
+    "entry_sha256": "b47193cd2644dbdef82fa28fe20feb5b446d64455df963baa657d46c26f3accd",
+    "report_inventory": {
+      "control": {
+        "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+      },
+      "treatment": {
+        "sha256": "2f34db73e47b54e6559210562354351d37a8617c8fe4b9b8ed30e2c7ce4405f1",
+        "evaluator_sha256": "1a07afa046c3fea059ea17d5694c163a973ff399217218e0e137fa47959237ec",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H023-self-evidence-feedback/test-4/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H023-self-evidence-feedback/test-4/treatment/report.json"
+    },
+    "decided_at": "2026-11-14T12:22:20.759Z"
+  },
+  {
+    "id": "H023-self-evidence-feedback",
+    "test_index": 5,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] fixed_target_gold_log_p: 95% CI does not exclude zero in the predicted direction"
+    ],
+    "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f",
+    "n_documents": 40,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -4.961759529147132,
+        "treatment": -4.893729735137855,
+        "point_estimate": 0.06802979400927711,
+        "ci95": [
+          -0.024904024900874844,
+          0.1589790828309372
+        ],
+        "n_documents": 39,
+        "step": 4,
+        "treatment_step": 1,
+        "aggregation": "sum training_joint_log_p / fixed gold targets",
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction"
+        ]
+      }
+    ],
+    "guardrails": [],
+    "entry_commit": "ad0c38c3440b0d090680bb4a12639ce23deb57ff",
+    "entry_sha256": "b47193cd2644dbdef82fa28fe20feb5b446d64455df963baa657d46c26f3accd",
+    "report_inventory": {
+      "control": {
+        "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+      },
+      "treatment": {
+        "sha256": "ec898e5008bfd93c3c1cfe3308c53774b8b0714c90e2cf1d545ad4c2c16a0684",
+        "evaluator_sha256": "1a07afa046c3fea059ea17d5694c163a973ff399217218e0e137fa47959237ec",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H023-self-evidence-feedback/test-5/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H023-self-evidence-feedback/test-5/treatment/report.json"
+    },
+    "decided_at": "2026-11-14T12:25:19.690Z"
+  }
+]

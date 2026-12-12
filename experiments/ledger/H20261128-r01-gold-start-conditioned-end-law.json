@@ -1,0 +1,85 @@
+{
+  "id": "H20261128-r01-gold-start-conditioned-end-law",
+  "created": "2026-11-28T17:19:48Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "claim": "On a fixed validation circuit, conditioning a selected subject endpoint law on the gold raw subject start increases the probability of the same gold raw subject end event while that end remains hidden. This is an endpoint-law diagnostic only, not extraction quality or deployment evidence.",
+  "mechanism": "The Rust gold-likelihood diagnostic selects gold events assigned to a fixed slot where subject start and end are hidden, then makes paired exact circuit queries with the same relation, slot, remaining field evidence, and condition. Control leaves subject start hidden; treatment conditions subject start on aliases of the event's gold raw start. Subject end stays hidden in both arms. The saved first-call circuit state and fixed gold event are shared; the diagnostic runs once for the primary measurement, not for the settled rerun. The gold raw subject end probability and rank percentile are read from each normalized endpoint law.",
+  "signature": [
+    {
+      "metric": "gold_subject_end_probability_change",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "no_effect": "An increase means only that the gold-start-conditioned circuit query assigns more probability to the same hidden gold subject-end event on this pinned two-document cohort. Rank percentile and log-probability deltas are reported readings, not verdict conditions. An inconclusive or negative result is not an F1, architecture, or deployment verdict.",
+  "confounders": [
+    "Only gold events assigned to fixed slots with both subject endpoints hidden and the gold start inside legal support are eligible; skipped-target counts and reasons are reported.",
+    "The two-document cohort is deliberately small and cannot support population-level generalization. Document bootstrap uncertainty covers only these sampled documents, not seeds, checkpoints, or circuit stochasticity.",
+    "Multiple eligible gold events within a document are averaged within that document so they do not become independent bootstrap units.",
+    "The treatment is a diagnostic intervention on one hidden field. It is not the model's ordinary extraction trajectory and does not demonstrate better relation extraction."
+  ],
+  "decision_rule": {
+    "command": "bun experiments/tools/r01-gold-start-end-score.mjs ENTRY TEST REPORTS_DIR",
+    "survives": "Both pinned documents have eligible targets and the lower bound of the single equal-document paired bootstrap 95% interval for treatment-minus-control gold subject-end event probability is above zero. This means only a positive conditional endpoint-law change on this cohort.",
+    "killed": "Both pinned documents have eligible targets and the upper bound of the single equal-document paired bootstrap 95% interval is below zero. This means only a negative conditional endpoint-law change on this cohort.",
+    "inconclusive": "A verified document has no eligible targets, or the single interval includes zero. Invalid capture identity, incomplete queried pairs, or unreconciled target accounting is NOT_EVALUABLE instead; no extraction-quality or deployment inference follows."
+  },
+  "inputs": {
+    "host": "dgx-christos",
+    "rust_commit": "d2e3c491cc0c544cf1f73e13d9fc2dd2b4fe899d",
+    "capture_script": "/home/christos/dre-scratch/experiments/H20261128-r01-gold-start-conditioned-end-law/source/experiments/tools/r01-gold-start-end-capture.sh",
+    "scorer_script": "/home/christos/dre-scratch/experiments/H20261128-r01-gold-start-conditioned-end-law/source/experiments/tools/r01-gold-start-end-score.mjs",
+    "checkpoint": {
+      "path": "/home/christos/dre-scratch/experiments/slot-born-run-1/snapshots/8286",
+      "manifest_sha256": "7374df53c0b88991b43e9113a155fbcda356e5622243e6db0c6e173c082211a7",
+      "model_sha256": "7efe7adff30ee93b2fda9666b93e29ed08e3b359cdaf62300fa019ac2feea5d4"
+    },
+    "cohort": {
+      "path": "experiments/ledger/H20261128-r01-gold-start-conditioned-end-law.cohort.json",
+      "manifest_sha256": "41907ee0e0affa310c11333e1d2784e12ddaf43c2ff06926db63a6528fb3d8b6",
+      "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+      "records": [
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Nicky Ladanowski",
+          "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+          "line_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede"
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Association of Australian Artistes",
+          "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+          "line_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2"
+        }
+      ]
+    },
+    "capture": {
+      "command": "bash /home/christos/dre-scratch/experiments/H20261128-r01-gold-start-conditioned-end-law/source/experiments/tools/r01-gold-start-end-capture.sh",
+      "private_root": "/home/christos/dre-scratch/experiments/H20261128-r01-gold-start-conditioned-end-law",
+      "report": "/home/christos/dre-scratch/experiments/H20261128-r01-gold-start-conditioned-end-law/acquisition-8286/eval/report.json",
+      "capture_metadata": "/home/christos/dre-scratch/experiments/H20261128-r01-gold-start-conditioned-end-law/acquisition-8286/capture.json",
+      "time_limit_seconds": 1150,
+      "daily_pause_limit_minutes": 20,
+      "eval_modes_command": "eval_modes --split validation --gold-likelihood on --modes proposed --cohort experiments/ledger/H20261128-r01-gold-start-conditioned-end-law.cohort.json --documents 2 --max-slots 256 --max-calls 320 --max-padded-tokens 8192 --threads 1 --bootstrap 2000 --bootstrap-seed 20261121"
+    }
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 20,
+      "cost_basis": "One acquisition only. A single 1150-second deadline covers private build, fixed-checkpoint inference, offline scoring and cleanup; scoring/cleanup time is reserved before inference. The shared runner lock is held only for inference, and the script refuses acquisition if the rolling 20-minute GPU-pause budget cannot cover it. The scorer reads saved JSON only; no training probe or F1 comparison is run.",
+      "command": "bun experiments/tools/r01-gold-start-end-score.mjs ENTRY TEST REPORTS_DIR",
+      "purpose": "Score marginal probability and descriptive rank movement for the same hidden gold raw subject end with and without gold-start evidence. Require exact model/cohort identity, the registered Rust build commit, the complete queried pair for every scored target, and reconciliation of all fixed gold facts. Rank/log probability are descriptive; no end-specificity, extraction-quality or deployment conclusion follows."
+    }
+  ],
+  "review": {
+    "status": "revise",
+    "notes": "Independent falsification-critic review returned REVISE; no GPU capture authorized. The critic's 62-character line-hash finding was correct; the raw source line was rehashed and the missing final c2 restored. Requested scorer accounting and exact detached Rust build identity checks were added; capture now applies the rolling daily pause budget before inference, enforces one deadline through scoring, and propagates NOT_EVALUABLE/operational failures. The reviewer has not approved the revised artifact."
+  },
+  "decision": null
+}

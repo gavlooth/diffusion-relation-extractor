@@ -1,0 +1,28 @@
+{
+  "entry": "H135-start-first-soft-end",
+  "test": 1,
+  "build": "start-first-soft-end 477dd086, package work/h135-built-pkg",
+  "source_bundle": "dense-label-validation/bundle-a (10458) converted by convert_bundle keyed-end to h135/bundle-10458-keyed (tail offset [0, 0], 637 other model tensors identical)",
+  "rule": "decision_rule.note: every batch and both documents within the head's range over its fresh-process runs, the peak within the device limit; the task's stop rule: stop and report if a measured update leaves the head's fresh-run range on any batch",
+  "batches": {
+    "10459": {
+      "head_fresh_runs_seconds": [106.3, 165.4], "head_median_seconds": 134.2, "tests0_predicted_seconds": 138.7, "head_peak_gb": 58.80,
+      "built_seconds": [205.776530617, 201.07108551], "built_peak_committed_gb": 58.641747456,
+      "built_over_head_median": 1.516, "within_head_range": false
+    },
+    "tokens": {
+      "head_fresh_runs_seconds": [131.0, 158.6], "head_median_seconds": 144.8, "tests0_predicted_seconds": 149.7, "head_peak_gb": 79.93,
+      "built_seconds": [228.149537161, 228.261799333], "built_peak_committed_gb": 79.346445824,
+      "built_over_head_median": 1.576, "within_head_range": false
+    },
+    "facts256": {
+      "head_fresh_runs_seconds": [261.8, 277.4], "head_median_seconds": 269.6, "tests0_predicted_seconds": 276.3,
+      "built_seconds": null, "note": "not started: the launch's time left (383 s) did not cover 1.3 times the longest run; not run after the stop rule fired"
+    }
+  },
+  "first_attempt": "update-1 (83b890fa) stopped on 10459 and tokens at the byte diagnostic's refused event (fixed in 477dd086); no seconds",
+  "keyed_end_byte_normaliser_seconds": null,
+  "keyed_end_byte_normaliser_note": "its own line needs a profiled (counts) run; not run after the stop rule fired",
+  "verdict": "STOP: measured seconds per update leave the head's fresh-run range on 10459 (201-206 s against at most 165.4 s) and tokens (228 s against at most 158.6 s), about 1.5 times the head's median against tests[0]'s predicted 1.03; peak memory is within the head's on both",
+  "extraction_documents": "doc16 and doc528 not run after the stop rule fired"
+}

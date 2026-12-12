@@ -1,0 +1,1065 @@
+{
+ "checks": [],
+ "pooled": {
+  "head_right": 54,
+  "kept": 28,
+  "lost": {
+   "pooled_at_last_call_not_selected": 9,
+   "same_pair_other_relation": 5,
+   "generated_earlier_not_at_last_call": 8,
+   "never_generated": 4
+  },
+  "built_wrong": 40,
+  "head_wrong": 25,
+  "wrong_kinds": {
+   "also_wrong_on_head": 17,
+   "new": 21,
+   "head_emitted_it_unscorable": 2
+  }
+ },
+ "slots": {
+  "head": {
+   "positive": 2046,
+   "distinct": 1106,
+   "duplicates": 940,
+   "duplicates_exact_spans": 734,
+   "trajectories": 64
+  },
+  "built": {
+   "positive": 2020,
+   "distinct": 826,
+   "duplicates": 1194,
+   "duplicates_exact_spans": 1043,
+   "trajectories": 64
+  }
+ },
+ "remasks": {
+  "head": {
+   "fields": 6481,
+   "pairs": 417
+  },
+  "built": {
+   "fields": 6307,
+   "pairs": 1849
+  }
+ },
+ "calls": {
+  "head": {
+   "calls": 242
+  },
+  "built": {
+   "calls": 249
+  }
+ },
+ "scorable": {
+  "head": {
+   "emitted": 217,
+   "judged": 84,
+   "unjudged": 133
+  },
+  "built": {
+   "emitted": 211,
+   "judged": 100,
+   "unjudged": 111
+  }
+ },
+ "components_by_difference": [
+  {
+   "name": "extract_refinement",
+   "head": 364.670740436,
+   "built": 750.730213076,
+   "difference": 386.05947264
+  },
+  {
+   "name": "extract_soft_mask",
+   "head": 117.62594609300002,
+   "built": 235.764227733,
+   "difference": 118.13828163999999
+  },
+  {
+   "name": "extract_call_scores",
+   "head": 46.374574412,
+   "built": 146.85785458,
+   "difference": 100.48328016800001
+  },
+  {
+   "name": "extract_call_dependence",
+   "head": 65.008325927,
+   "built": 133.216891001,
+   "difference": 68.20856507399999
+  },
+  {
+   "name": "extract_call_draw",
+   "head": 66.299610893,
+   "built": 115.872422097,
+   "difference": 49.572811204000004
+  },
+  {
+   "name": "extract_call_pass",
+   "head": 29.317884530999997,
+   "built": 50.42077337199999,
+   "difference": 21.102888840999995
+  },
+  {
+   "name": "extract_preopening_pass",
+   "head": 87.489508341,
+   "built": 108.15798797899998,
+   "difference": 20.66847963799998
+  },
+  {
+   "name": "triplet_network",
+   "head": 38.888166062,
+   "built": 57.442099889999994,
+   "difference": 18.55393382799999
+  },
+  {
+   "name": "triplet_own_posterior",
+   "head": 72.95584984199999,
+   "built": 91.08075247400001,
+   "difference": 18.124902632000016
+  },
+  {
+   "name": "extract_content_pass",
+   "head": 27.155169576000002,
+   "built": 45.190425823,
+   "difference": 18.035256246999996
+  },
+  {
+   "name": "keyed_end_byte_normaliser",
+   "head": 0,
+   "built": 10.607982419000002,
+   "difference": 10.607982419000002
+  },
+  {
+   "name": "extract_encode",
+   "head": 14.954528935,
+   "built": 22.202597437,
+   "difference": 7.248068502000001
+  },
+  {
+   "name": "extract_gold_measurement",
+   "head": 94.504164836,
+   "built": 100.65249744,
+   "difference": 6.148332604000004
+  },
+  {
+   "name": "triplet_count_laws",
+   "head": 2.092583632,
+   "built": 4.029612659000001,
+   "difference": 1.9370290270000012
+  },
+  {
+   "name": "extract_batch_source",
+   "head": 3.46758628,
+   "built": 5.244011423,
+   "difference": 1.776425143
+  },
+  {
+   "name": "extract_slot_frame",
+   "head": 0.735791533,
+   "built": 1.033469044,
+   "difference": 0.29767751100000006
+  },
+  {
+   "name": "graph_attention_update",
+   "head": 1.659152555,
+   "built": 1.9057830949999996,
+   "difference": 0.24663053999999973
+  },
+  {
+   "name": "extract_legal_readout",
+   "head": 2.785082948000001,
+   "built": 1.792912371,
+   "difference": -0.9921705770000009
+  },
+  {
+   "name": "extract_preopening_soft_mask",
+   "head": 5.543774879000001,
+   "built": 0.632716473,
+   "difference": -4.911058406
+  }
+ ],
+ "per_document": [
+  {
+   "id": "Willi Schneider (skeleton racer)",
+   "head_right": 5,
+   "kept": 2,
+   "lost": {
+    "pooled_at_last_call_not_selected": 1,
+    "same_pair_other_relation": 1,
+    "generated_earlier_not_at_last_call": 1
+   },
+   "built_wrong": 8,
+   "head_wrong": 5,
+   "wrong_kinds": {
+    "also_wrong_on_head": 2,
+    "new": 5,
+    "head_emitted_it_unscorable": 1
+   },
+   "slots": {
+    "head": {
+     "positive": 169,
+     "distinct": 110,
+     "duplicates": 59,
+     "duplicates_exact_spans": 51,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 162,
+     "distinct": 95,
+     "duplicates": 67,
+     "duplicates_exact_spans": 63,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 583,
+     "pairs": 29
+    },
+    "built": {
+     "fields": 502,
+     "pairs": 162
+    }
+   },
+   "calls": {
+    "head": 16,
+    "built": 16
+   },
+   "scorable": {
+    "head": {
+     "emitted": 21,
+     "judged": 10,
+     "unjudged": 11
+    },
+    "built": {
+     "emitted": 27,
+     "judged": 10,
+     "unjudged": 17
+    }
+   }
+  },
+  {
+   "id": "Ross Alger",
+   "head_right": 8,
+   "kept": 3,
+   "lost": {
+    "pooled_at_last_call_not_selected": 1,
+    "never_generated": 1,
+    "generated_earlier_not_at_last_call": 1,
+    "same_pair_other_relation": 2
+   },
+   "built_wrong": 5,
+   "head_wrong": 2,
+   "wrong_kinds": {
+    "new": 3,
+    "also_wrong_on_head": 2
+   },
+   "slots": {
+    "head": {
+     "positive": 151,
+     "distinct": 70,
+     "duplicates": 81,
+     "duplicates_exact_spans": 73,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 159,
+     "distinct": 40,
+     "duplicates": 119,
+     "duplicates_exact_spans": 119,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 548,
+     "pairs": 32
+    },
+    "built": {
+     "fields": 615,
+     "pairs": 160
+    }
+   },
+   "calls": {
+    "head": 17,
+    "built": 19
+   },
+   "scorable": {
+    "head": {
+     "emitted": 16,
+     "judged": 10,
+     "unjudged": 6
+    },
+    "built": {
+     "emitted": 10,
+     "judged": 9,
+     "unjudged": 1
+    }
+   }
+  },
+  {
+   "id": "Ramey Idriss",
+   "head_right": 1,
+   "kept": 1,
+   "lost": {},
+   "built_wrong": 3,
+   "head_wrong": 2,
+   "wrong_kinds": {
+    "new": 1,
+    "also_wrong_on_head": 2
+   },
+   "slots": {
+    "head": {
+     "positive": 132,
+     "distinct": 92,
+     "duplicates": 40,
+     "duplicates_exact_spans": 35,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 131,
+     "distinct": 75,
+     "duplicates": 56,
+     "duplicates_exact_spans": 56,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 388,
+     "pairs": 21
+    },
+    "built": {
+     "fields": 390,
+     "pairs": 142
+    }
+   },
+   "calls": {
+    "head": 13,
+    "built": 13
+   },
+   "scorable": {
+    "head": {
+     "emitted": 16,
+     "judged": 3,
+     "unjudged": 13
+    },
+    "built": {
+     "emitted": 18,
+     "judged": 5,
+     "unjudged": 13
+    }
+   }
+  },
+  {
+   "id": "Mess of Blues (Jeff Healey album)",
+   "head_right": 5,
+   "kept": 1,
+   "lost": {
+    "pooled_at_last_call_not_selected": 1,
+    "generated_earlier_not_at_last_call": 3
+   },
+   "built_wrong": 1,
+   "head_wrong": 2,
+   "wrong_kinds": {
+    "also_wrong_on_head": 1
+   },
+   "slots": {
+    "head": {
+     "positive": 104,
+     "distinct": 78,
+     "duplicates": 26,
+     "duplicates_exact_spans": 24,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 102,
+     "distinct": 67,
+     "duplicates": 35,
+     "duplicates_exact_spans": 28,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 278,
+     "pairs": 10
+    },
+    "built": {
+     "fields": 328,
+     "pairs": 89
+    }
+   },
+   "calls": {
+    "head": 19,
+    "built": 15
+   },
+   "scorable": {
+    "head": {
+     "emitted": 27,
+     "judged": 8,
+     "unjudged": 19
+    },
+    "built": {
+     "emitted": 14,
+     "judged": 3,
+     "unjudged": 11
+    }
+   }
+  },
+  {
+   "id": "Song of Freedom",
+   "head_right": 0,
+   "kept": 0,
+   "lost": {},
+   "built_wrong": 0,
+   "head_wrong": 1,
+   "wrong_kinds": {},
+   "slots": {
+    "head": {
+     "positive": 85,
+     "distinct": 69,
+     "duplicates": 16,
+     "duplicates_exact_spans": 2,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 93,
+     "distinct": 71,
+     "duplicates": 22,
+     "duplicates_exact_spans": 3,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 278,
+     "pairs": 4
+    },
+    "built": {
+     "fields": 391,
+     "pairs": 104
+    }
+   },
+   "calls": {
+    "head": 15,
+    "built": 14
+   },
+   "scorable": {
+    "head": {
+     "emitted": 11,
+     "judged": 1,
+     "unjudged": 10
+    },
+    "built": {
+     "emitted": 18,
+     "judged": 0,
+     "unjudged": 18
+    }
+   }
+  },
+  {
+   "id": "ELAM (Latin American School of Medicine) Cuba",
+   "head_right": 0,
+   "kept": 0,
+   "lost": {},
+   "built_wrong": 0,
+   "head_wrong": 0,
+   "wrong_kinds": {},
+   "slots": {
+    "head": {
+     "positive": 119,
+     "distinct": 67,
+     "duplicates": 52,
+     "duplicates_exact_spans": 4,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 127,
+     "distinct": 49,
+     "duplicates": 78,
+     "duplicates_exact_spans": 12,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 310,
+     "pairs": 19
+    },
+    "built": {
+     "fields": 366,
+     "pairs": 85
+    }
+   },
+   "calls": {
+    "head": 14,
+    "built": 16
+   },
+   "scorable": {
+    "head": {
+     "emitted": 12,
+     "judged": 0,
+     "unjudged": 12
+    },
+    "built": {
+     "emitted": 10,
+     "judged": 0,
+     "unjudged": 10
+    }
+   }
+  },
+  {
+   "id": "ROKETSAN",
+   "head_right": 2,
+   "kept": 2,
+   "lost": {},
+   "built_wrong": 3,
+   "head_wrong": 2,
+   "wrong_kinds": {
+    "new": 1,
+    "also_wrong_on_head": 2
+   },
+   "slots": {
+    "head": {
+     "positive": 106,
+     "distinct": 85,
+     "duplicates": 21,
+     "duplicates_exact_spans": 15,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 100,
+     "distinct": 43,
+     "duplicates": 57,
+     "duplicates_exact_spans": 55,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 242,
+     "pairs": 20
+    },
+    "built": {
+     "fields": 187,
+     "pairs": 49
+    }
+   },
+   "calls": {
+    "head": 14,
+    "built": 12
+   },
+   "scorable": {
+    "head": {
+     "emitted": 14,
+     "judged": 4,
+     "unjudged": 10
+    },
+    "built": {
+     "emitted": 11,
+     "judged": 7,
+     "unjudged": 4
+    }
+   }
+  },
+  {
+   "id": "Soccer Academy",
+   "head_right": 1,
+   "kept": 1,
+   "lost": {},
+   "built_wrong": 4,
+   "head_wrong": 0,
+   "wrong_kinds": {
+    "new": 4
+   },
+   "slots": {
+    "head": {
+     "positive": 56,
+     "distinct": 39,
+     "duplicates": 17,
+     "duplicates_exact_spans": 7,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 52,
+     "distinct": 21,
+     "duplicates": 31,
+     "duplicates_exact_spans": 31,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 153,
+     "pairs": 7
+    },
+    "built": {
+     "fields": 136,
+     "pairs": 29
+    }
+   },
+   "calls": {
+    "head": 12,
+    "built": 14
+   },
+   "scorable": {
+    "head": {
+     "emitted": 5,
+     "judged": 1,
+     "unjudged": 4
+    },
+    "built": {
+     "emitted": 7,
+     "judged": 5,
+     "unjudged": 2
+    }
+   }
+  },
+  {
+   "id": "The Sacramento Bee",
+   "head_right": 8,
+   "kept": 4,
+   "lost": {
+    "same_pair_other_relation": 1,
+    "pooled_at_last_call_not_selected": 3
+   },
+   "built_wrong": 0,
+   "head_wrong": 0,
+   "wrong_kinds": {},
+   "slots": {
+    "head": {
+     "positive": 172,
+     "distinct": 74,
+     "duplicates": 98,
+     "duplicates_exact_spans": 84,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 169,
+     "distinct": 51,
+     "duplicates": 118,
+     "duplicates_exact_spans": 117,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 647,
+     "pairs": 61
+    },
+    "built": {
+     "fields": 560,
+     "pairs": 208
+    }
+   },
+   "calls": {
+    "head": 15,
+    "built": 18
+   },
+   "scorable": {
+    "head": {
+     "emitted": 15,
+     "judged": 11,
+     "unjudged": 4
+    },
+    "built": {
+     "emitted": 15,
+     "judged": 14,
+     "unjudged": 1
+    }
+   }
+  },
+  {
+   "id": "Cambodia–Vietnam Friendship Monument",
+   "head_right": 3,
+   "kept": 3,
+   "lost": {},
+   "built_wrong": 5,
+   "head_wrong": 4,
+   "wrong_kinds": {
+    "new": 3,
+    "also_wrong_on_head": 2
+   },
+   "slots": {
+    "head": {
+     "positive": 130,
+     "distinct": 67,
+     "duplicates": 63,
+     "duplicates_exact_spans": 59,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 137,
+     "distinct": 54,
+     "duplicates": 83,
+     "duplicates_exact_spans": 82,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 361,
+     "pairs": 35
+    },
+    "built": {
+     "fields": 418,
+     "pairs": 119
+    }
+   },
+   "calls": {
+    "head": 13,
+    "built": 17
+   },
+   "scorable": {
+    "head": {
+     "emitted": 11,
+     "judged": 5,
+     "unjudged": 6
+    },
+    "built": {
+     "emitted": 15,
+     "judged": 7,
+     "unjudged": 8
+    }
+   }
+  },
+  {
+   "id": "Mola di Bari",
+   "head_right": 2,
+   "kept": 1,
+   "lost": {
+    "pooled_at_last_call_not_selected": 1
+   },
+   "built_wrong": 3,
+   "head_wrong": 3,
+   "wrong_kinds": {
+    "new": 1,
+    "also_wrong_on_head": 2
+   },
+   "slots": {
+    "head": {
+     "positive": 142,
+     "distinct": 53,
+     "duplicates": 89,
+     "duplicates_exact_spans": 74,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 154,
+     "distinct": 37,
+     "duplicates": 117,
+     "duplicates_exact_spans": 117,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 549,
+     "pairs": 34
+    },
+    "built": {
+     "fields": 466,
+     "pairs": 116
+    }
+   },
+   "calls": {
+    "head": 14,
+    "built": 15
+   },
+   "scorable": {
+    "head": {
+     "emitted": 11,
+     "judged": 5,
+     "unjudged": 6
+    },
+    "built": {
+     "emitted": 10,
+     "judged": 8,
+     "unjudged": 2
+    }
+   }
+  },
+  {
+   "id": "Paul Desmarais Jr.",
+   "head_right": 3,
+   "kept": 2,
+   "lost": {
+    "never_generated": 1
+   },
+   "built_wrong": 2,
+   "head_wrong": 0,
+   "wrong_kinds": {
+    "head_emitted_it_unscorable": 1,
+    "new": 1
+   },
+   "slots": {
+    "head": {
+     "positive": 126,
+     "distinct": 66,
+     "duplicates": 60,
+     "duplicates_exact_spans": 51,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 126,
+     "distinct": 70,
+     "duplicates": 56,
+     "duplicates_exact_spans": 56,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 451,
+     "pairs": 35
+    },
+    "built": {
+     "fields": 317,
+     "pairs": 109
+    }
+   },
+   "calls": {
+    "head": 13,
+    "built": 14
+   },
+   "scorable": {
+    "head": {
+     "emitted": 9,
+     "judged": 3,
+     "unjudged": 6
+    },
+    "built": {
+     "emitted": 17,
+     "judged": 11,
+     "unjudged": 6
+    }
+   }
+  },
+  {
+   "id": "Westmere, New York",
+   "head_right": 6,
+   "kept": 3,
+   "lost": {
+    "generated_earlier_not_at_last_call": 2,
+    "never_generated": 1
+   },
+   "built_wrong": 1,
+   "head_wrong": 0,
+   "wrong_kinds": {
+    "new": 1
+   },
+   "slots": {
+    "head": {
+     "positive": 107,
+     "distinct": 57,
+     "duplicates": 50,
+     "duplicates_exact_spans": 42,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 92,
+     "distinct": 37,
+     "duplicates": 55,
+     "duplicates_exact_spans": 52,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 373,
+     "pairs": 32
+    },
+    "built": {
+     "fields": 335,
+     "pairs": 99
+    }
+   },
+   "calls": {
+    "head": 24,
+    "built": 24
+   },
+   "scorable": {
+    "head": {
+     "emitted": 13,
+     "judged": 7,
+     "unjudged": 6
+    },
+    "built": {
+     "emitted": 9,
+     "judged": 5,
+     "unjudged": 4
+    }
+   }
+  },
+  {
+   "id": "Edward Rowan Finnegan",
+   "head_right": 3,
+   "kept": 1,
+   "lost": {
+    "never_generated": 1,
+    "pooled_at_last_call_not_selected": 1
+   },
+   "built_wrong": 3,
+   "head_wrong": 2,
+   "wrong_kinds": {
+    "new": 1,
+    "also_wrong_on_head": 2
+   },
+   "slots": {
+    "head": {
+     "positive": 141,
+     "distinct": 70,
+     "duplicates": 71,
+     "duplicates_exact_spans": 37,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 117,
+     "distinct": 38,
+     "duplicates": 79,
+     "duplicates_exact_spans": 50,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 415,
+     "pairs": 23
+    },
+    "built": {
+     "fields": 269,
+     "pairs": 75
+    }
+   },
+   "calls": {
+    "head": 15,
+    "built": 13
+   },
+   "scorable": {
+    "head": {
+     "emitted": 13,
+     "judged": 6,
+     "unjudged": 7
+    },
+    "built": {
+     "emitted": 10,
+     "judged": 6,
+     "unjudged": 4
+    }
+   }
+  },
+  {
+   "id": "Eivind Bolle",
+   "head_right": 2,
+   "kept": 0,
+   "lost": {
+    "same_pair_other_relation": 1,
+    "pooled_at_last_call_not_selected": 1
+   },
+   "built_wrong": 1,
+   "head_wrong": 1,
+   "wrong_kinds": {
+    "also_wrong_on_head": 1
+   },
+   "slots": {
+    "head": {
+     "positive": 174,
+     "distinct": 60,
+     "duplicates": 114,
+     "duplicates_exact_spans": 110,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 166,
+     "distinct": 32,
+     "duplicates": 134,
+     "duplicates_exact_spans": 132,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 577,
+     "pairs": 45
+    },
+    "built": {
+     "fields": 692,
+     "pairs": 191
+    }
+   },
+   "calls": {
+    "head": 16,
+    "built": 15
+   },
+   "scorable": {
+    "head": {
+     "emitted": 13,
+     "judged": 3,
+     "unjudged": 10
+    },
+    "built": {
+     "emitted": 7,
+     "judged": 1,
+     "unjudged": 6
+    }
+   }
+  },
+  {
+   "id": "Foix (river)",
+   "head_right": 5,
+   "kept": 4,
+   "lost": {
+    "generated_earlier_not_at_last_call": 1
+   },
+   "built_wrong": 1,
+   "head_wrong": 1,
+   "wrong_kinds": {
+    "also_wrong_on_head": 1
+   },
+   "slots": {
+    "head": {
+     "positive": 132,
+     "distinct": 49,
+     "duplicates": 83,
+     "duplicates_exact_spans": 66,
+     "trajectories": 4
+    },
+    "built": {
+     "positive": 133,
+     "distinct": 46,
+     "duplicates": 87,
+     "duplicates_exact_spans": 70,
+     "trajectories": 4
+    }
+   },
+   "remasks": {
+    "head": {
+     "fields": 328,
+     "pairs": 10
+    },
+    "built": {
+     "fields": 335,
+     "pairs": 112
+    }
+   },
+   "calls": {
+    "head": 12,
+    "built": 14
+   },
+   "scorable": {
+    "head": {
+     "emitted": 10,
+     "judged": 7,
+     "unjudged": 3
+    },
+    "built": {
+     "emitted": 13,
+     "judged": 9,
+     "unjudged": 4
+    }
+   }
+  }
+ ]
+}

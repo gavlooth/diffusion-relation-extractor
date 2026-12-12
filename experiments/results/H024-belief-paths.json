@@ -1,0 +1,262 @@
+[
+  {
+    "id": "H024-belief-paths",
+    "test_index": 0,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] fixed_target_gold_log_p: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+    ],
+    "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445",
+    "n_documents": 53,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -5.306086434044093,
+        "treatment": -5.359057692866059,
+        "point_estimate": -0.05297125882196596,
+        "ci95": [
+          -0.18534862945988523,
+          0.1212431746809826
+        ],
+        "n_documents": 51,
+        "step": 4,
+        "treatment_step": 4,
+        "aggregation": "sum training_joint_log_p / fixed gold targets",
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect"
+        ]
+      }
+    ],
+    "guardrails": [],
+    "entry_commit": "d9a71b310d1c25eb9ead9dad118fdb0fbf35777a",
+    "entry_sha256": "6b6bd256afc6eb72240d93f2023fa5083ff88d021eccea97ceeb27f6031c5b81",
+    "report_inventory": {
+      "control": {
+        "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+      },
+      "treatment": {
+        "sha256": "1f1c55e0dffb95716dc0ac9805c8a446dfa1c40b6b75e19e01ff4ac5ed4a4b68",
+        "evaluator_sha256": "93bec5503af3bba276286bedd3057a7617ba9df627542bf181d91e5dbca92ec5",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-0/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-0/treatment/report.json"
+    },
+    "decided_at": "2026-11-14T14:09:54.839Z"
+  },
+  {
+    "id": "H024-belief-paths",
+    "test_index": 1,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] fixed_target_gold_log_p: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+    ],
+    "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f",
+    "n_documents": 40,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -4.961759529147132,
+        "treatment": -5.119874580009245,
+        "point_estimate": -0.1581150508621132,
+        "ci95": [
+          -0.22872974337901764,
+          -0.08434370388724279
+        ],
+        "n_documents": 39,
+        "step": 4,
+        "treatment_step": 4,
+        "aggregation": "sum training_joint_log_p / fixed gold targets",
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect"
+        ]
+      }
+    ],
+    "guardrails": [],
+    "entry_commit": "9f419fa1c47082cd5dfc2efddecdd59dd9652a55",
+    "entry_sha256": "6bff73dba6a0737a2542dd5c8d487542ddda9f3c8e26e0b3b810536776b8a30f",
+    "report_inventory": {
+      "control": {
+        "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+      },
+      "treatment": {
+        "sha256": "7be175416ee08cbe7c0a6831c7361949c700b03536ad7a993b992816f9cabc7b",
+        "evaluator_sha256": "93bec5503af3bba276286bedd3057a7617ba9df627542bf181d91e5dbca92ec5",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-1/control/report.json",
+      "treatment": "/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/recovered-q-redocred.json"
+    },
+    "decided_at": "2026-11-14T14:28:15.587Z"
+  },
+  {
+    "id": "H024-belief-paths",
+    "test_index": 2,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] fixed_target_gold_log_p: 95% CI does not exclude zero in the predicted direction"
+    ],
+    "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445",
+    "n_documents": 53,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -5.306086434044093,
+        "treatment": -5.303284925733164,
+        "point_estimate": 0.0028015083109291794,
+        "ci95": [
+          -0.016217009121456072,
+          0.01653400402539089
+        ],
+        "n_documents": 51,
+        "step": 4,
+        "treatment_step": 4,
+        "aggregation": "sum training_joint_log_p / fixed gold targets",
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction"
+        ]
+      }
+    ],
+    "guardrails": [],
+    "entry_commit": "9f419fa1c47082cd5dfc2efddecdd59dd9652a55",
+    "entry_sha256": "6bff73dba6a0737a2542dd5c8d487542ddda9f3c8e26e0b3b810536776b8a30f",
+    "report_inventory": {
+      "control": {
+        "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+      },
+      "treatment": {
+        "sha256": "c4f7515618657c854815ef6e5a84e848f898153cc6e447d9dff2fb5bc7766623",
+        "evaluator_sha256": "728eb26f52f4e5a39f765af4a4f5e9f61d11112d21230ad123518302ede7e331",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/treatment/report.json"
+    },
+    "decided_at": "2026-11-14T14:34:11.735Z"
+  },
+  {
+    "id": "H024-belief-paths",
+    "test_index": 3,
+    "tier": 2,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f",
+    "n_documents": 40,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -4.961759529147132,
+        "treatment": -4.833816043652184,
+        "point_estimate": 0.12794348549494838,
+        "ci95": [
+          0.10450551073469565,
+          0.15187870468142886
+        ],
+        "n_documents": 39,
+        "step": 4,
+        "treatment_step": 4,
+        "aggregation": "sum training_joint_log_p / fixed gold targets",
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [],
+    "entry_commit": "9f419fa1c47082cd5dfc2efddecdd59dd9652a55",
+    "entry_sha256": "6bff73dba6a0737a2542dd5c8d487542ddda9f3c8e26e0b3b810536776b8a30f",
+    "report_inventory": {
+      "control": {
+        "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+      },
+      "treatment": {
+        "sha256": "8e5fa3001162d3f9018630ade7c7cd00cec62975043e70a71a933b33d6021b3f",
+        "evaluator_sha256": "728eb26f52f4e5a39f765af4a4f5e9f61d11112d21230ad123518302ede7e331",
+        "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+        "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/treatment/report.json"
+    },
+    "decided_at": "2026-11-14T14:44:40.854Z"
+  }
+]

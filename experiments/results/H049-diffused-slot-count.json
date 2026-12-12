@@ -1,0 +1,84 @@
+{
+  "0": {
+    "id": "H049-diffused-slot-count",
+    "test_index": 0,
+    "tier": 3,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] f1: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect",
+      "guardrails[0] recall: adverse effect exceeds tolerance and 95% CI excludes zero"
+    ],
+    "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+    "n_documents": 53,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "f1",
+        "sources": [],
+        "direction": "up",
+        "control": 0.24592592592592594,
+        "treatment": 0.11217948717948718,
+        "point_estimate": -0.13374643874643877,
+        "ci95": [
+          -0.18871614376439666,
+          -0.08427782057478164
+        ],
+        "n_documents": 53,
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect"
+        ]
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "recall",
+        "sources": [],
+        "direction": "not_down",
+        "control": 0.1445993031358885,
+        "treatment": 0.06097560975609756,
+        "point_estimate": -0.08362369337979095,
+        "ci95": [
+          -0.12195243902439025,
+          -0.051249237804878056
+        ],
+        "n_documents": 53,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      }
+    ],
+    "entry_commit": "4ecf5d8a307a1863c64b814187d8553af33dbe50",
+    "entry_sha256": "c614e14581c2847e3893920117b8396edf50e419e506809f720968b710b93606",
+    "report_inventory": {
+      "control": {
+        "sha256": "e39e80e3a36853f3038c44293e39fdb7180d562caa82bc764ccdd119688429e3",
+        "evaluator_sha256": "0f071bb61e08aa9b79de0acdb4028134a8e8b31a429585ec614fa3b879081384",
+        "model_sha256": "faa24bf11fe160d686bd058b9bc1912d42f354a9f455f890ca8649a23e5deb0f",
+        "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f"
+      },
+      "treatment": {
+        "sha256": "4758ae5426d09924ac38b0de7d1ef9ac35965b45c323dae584ddb4b4e68b4533",
+        "evaluator_sha256": "47f34c37922a45066efe86f52cca95c784957e4db41281bf853af5b5e244691c",
+        "model_sha256": "e0873f5152bad3acb79cd647a67e2e76a75b36b470183d5186f900304742cb2f",
+        "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H049-diffused-slot-count/test-0/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H049-diffused-slot-count/test-0/treatment/report.json"
+    },
+    "decided_at": "2026-11-18T21:47:06.090Z"
+  }
+}

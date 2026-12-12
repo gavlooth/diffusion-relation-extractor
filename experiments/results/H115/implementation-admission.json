@@ -1,0 +1,224 @@
+{
+  "format": "dre-h115-implementation-admission-1",
+  "entry_commit": "3be8e25ea053a85e50c6a27d01aa05bf93942297",
+  "implementation_commit": "16f08c57b596b5df364a4352c1e8391467c941dc",
+  "paired_tools_commit": "4bc86e508c1c388babb5638b67af2c790b8eaf17",
+  "implementation_status": "NOT_ADMITTED",
+  "meaning": "Seven of the eight required Rust checks passed on the unchanged implementation. The trusted/partial both-branches objective check failed with a fusion worker Option::unwrap(None) panic during pre-opening EMPTY-marginal materialization. Required production binaries were not built. Implementation admission failed; this is not a scientific effect verdict, and no paired quality look or live cutover is authorized.",
+  "finished_javascript_checks": [
+    {"command": "bun test experiments/tools/h115/paired.test.mjs experiments/tools/h115/saved-states.test.mjs", "passed": 20, "failed": 0, "milliseconds": 58},
+    {"command": "bun test experiments/tools/h115/paired.test.mjs", "passed": 8, "failed": 0, "milliseconds": 48},
+    {"command": "bun test experiments/tools/h115/paired.test.mjs -t 'native logs'", "passed": 1, "filtered_out": 7, "failed": 0, "milliseconds": 47},
+    {"command": "bun test experiments/tools/h115/paired.test.mjs", "source_commit": "4bc86e508c1c388babb5638b67af2c790b8eaf17", "passed": 9, "failed": 0, "milliseconds": 61}
+  ],
+  "remote_holds": [
+    {
+      "boundary_step": 8214,
+      "source_commit": "5b991b237cacd4607c748f8c54af33b6c315f4ca",
+      "started": "2026-11-27T20:33:22Z",
+      "finished": "2026-11-27T20:36:42Z",
+      "seconds": 200,
+      "exit_code": 124,
+      "inner_term_seconds": 200,
+      "inner_kill_grace_seconds": 60,
+      "outer_seconds": 285,
+      "source": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/src",
+      "target": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/target",
+      "build_settings": ["-j", "6", "--release", "--offline", "--features", "cuda"],
+      "result": "Dependency compilation only; timeout before either requested binary was published or any Rust test executed. [INFERENCE] Recompilation likely follows the changed absolute vendor paths; compiler fingerprints were not inspected. No compiler error was observed.",
+      "build_log": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/build-bins.log",
+      "build_log_sha256": "3672bd8eb861ae42889a3f84c932928e2dcee144a69dae41ce0ef68777a356e6",
+      "rust_checks_executed": 0,
+      "binary_pins_published": false
+    },
+    {
+      "boundary_step": 8238,
+      "source_commit": "16f08c57b596b5df364a4352c1e8391467c941dc",
+      "started": "2026-11-27T21:37:01Z",
+      "finished": "2026-11-27T21:40:21Z",
+      "seconds": 200,
+      "exit_code": 124,
+      "inner_term_seconds": 200,
+      "inner_kill_grace_seconds": 60,
+      "outer_seconds": 285,
+      "source": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/src",
+      "target": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/target",
+      "build_settings": ["-j", "6", "--release", "--offline", "--features", "cuda"],
+      "result": "Dependency compilation only; timeout before any Rust check executed or a binary pin was published. The saved stderr reached burn-tensor, beyond the 8214 log's final burn-wgpu compilation line. Cargo emitted fresh completed burn-cpu and burn-cubecl-fusion artifacts; the last completed artifact was burn_cubecl_fusion. No compiler error was observed.",
+      "last_completed_dependency": "burn_cubecl_fusion",
+      "last_completed_artifact": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/target/release/deps/libburn_cubecl_fusion-00133774e1c253ed.rlib",
+      "build_log": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/build-tests-8238.stderr",
+      "build_log_sha256": "7fe622a67e14f6aadb215497f2950c3f673dc44eeaaaf215d8ac665d14ca8326",
+      "cargo_json_log": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/build-tests-8238.jsonl",
+      "cargo_json_log_sha256": "8ea5db91f316f106a3a077f958a1306fc10f8d1141048d3510215e8baca221c3",
+      "rust_checks_executed": 0,
+      "binary_pins_published": false
+    },
+    {
+      "boundary_step": 8250,
+      "source_commit": "16f08c57b596b5df364a4352c1e8391467c941dc",
+      "started": "2026-11-27T22:15:26Z",
+      "finished": "2026-11-27T22:18:46Z",
+      "seconds": 200,
+      "exit_code": 124,
+      "inner_term_seconds": 200,
+      "inner_kill_grace_seconds": 60,
+      "outer_seconds": 285,
+      "source": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/src",
+      "target": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/target",
+      "build_settings": ["-j", "6", "--release", "--offline", "--features", "cuda"],
+      "result": "Dependency compilation only; timeout before any Rust check executed or a binary pin was published. Cargo completed burn-tensor, burn-nn, burn-optim, burn-store, dre_core and dre_kron_hola; the final stderr lines were compiling dre-lngram, dre-attention, dre-wavelet and dre-ohc. The saved Cargo diagnostics contain 203 warnings and no error diagnostics.",
+      "last_completed_dependency": "dre_kron_hola",
+      "last_completed_artifact": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/target/release/deps/libdre_kron_hola-af5320422f63377d.rlib",
+      "build_log": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/build-tests-8250.stderr",
+      "build_log_sha256": "3f595b4ea437cc06efbc9ca34ffe7194a78fb3544888c5582f3e80c484771a7d",
+      "cargo_json_log": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/build-tests-8250.jsonl",
+      "cargo_json_log_sha256": "864e43ef2ddb21bbe4dc06ed4da5f89771b61606369c98af19e89825b79bf610",
+      "compiler_warnings": 203,
+      "compiler_errors": 0,
+      "rust_checks_executed": 0,
+      "binary_pins_published": false
+    },
+    {
+      "boundary_step": 8262,
+      "source_commit": "16f08c57b596b5df364a4352c1e8391467c941dc",
+      "started": "2026-11-27T22:41:05Z",
+      "finished": "2026-11-27T22:44:25Z",
+      "seconds": 200,
+      "exit_code": 124,
+      "inner_term_seconds": 200,
+      "inner_kill_grace_seconds": 60,
+      "outer_seconds": 285,
+      "source": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/src",
+      "target": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/target",
+      "build_settings": ["-j", "6", "--release", "--offline", "--features", "cuda"],
+      "result": "Library-test compilation completed successfully in the reported 2m 43s. Three tests passed before the v18 preservation/migration check was interrupted by the 200s deadline; the other four checks did not start. No count_fit or prod_train binary was built or published.",
+      "compiler_elapsed_reported": "2m 43s",
+      "last_compiled_target": "diffusion_relation_extractor",
+      "last_completed_artifact": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/target/release/deps/diffusion_relation_extractor-53ff4e127bafe4b5",
+      "build_log": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/build-tests-8262.stderr",
+      "build_log_sha256": "72637ea52ef6190ef543795a9f6bc0b2079b6c4943cf6ccc587905c981532033",
+      "cargo_json_log": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/build-tests-8262.jsonl",
+      "cargo_json_log_sha256": "57a4e59c7674c08ec157d6e1224aab808e5257ac81426b7c1811e1683572c2e5",
+      "checks_log": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/checks-8262.log",
+      "checks_log_sha256": "8c2bceeca3ca9d56062a85244a4b5212a8ad57b9c13132294890778e81ae7a8e",
+      "compiler_warnings": 287,
+      "compiler_errors": 0,
+      "rust_checks_executed": 4,
+      "rust_checks_completed": 3,
+      "rust_checks_passed": [
+        "train::checkpoint_conversion::tests::count_group_is_frozen_with_stale_adam_across_updates_and_resume_cpu",
+        "train::checkpoint_conversion::tests::v15_bundle_converts_to_the_count_inputs_form_and_resumes",
+        "train::checkpoint_conversion::tests::v17_bundle_is_refused_and_count_fit_reset_converts_it_cpu"
+      ],
+      "rust_checks_interrupted": [
+        "train::checkpoint_conversion::tests::v18_count_reset_preserves_noncount_state_and_objective_migration_is_identity_only_cpu"
+      ],
+      "rust_checks_not_started": [
+        "slot_born_trusted_vs_partial_consumer_cpu",
+        "objective_runs_both_branches_on_trusted_and_partial_documents_cpu",
+        "parameter_groups_partition_the_model_and_skip_the_clip_cpu",
+        "count_network_at_zero_output_is_the_prior_cpu"
+      ],
+      "binary_pins_published": true,
+      "published_binary_pins": {
+        "library-tests": "12a52d81578cdec3620a5cd0e5f2f5a3318bca915fb6efd25532377b697e7960"
+      },
+      "production_binary_pins_published": false
+    },
+    {
+      "boundary_step": 8274,
+      "source_commit": "16f08c57b596b5df364a4352c1e8391467c941dc",
+      "started": "2026-11-27T23:05:49Z",
+      "finished": "2026-11-27T23:07:42Z",
+      "seconds": 113,
+      "exit_code": 101,
+      "inner_term_seconds": 200,
+      "inner_kill_grace_seconds": 60,
+      "outer_seconds": 285,
+      "source": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/src",
+      "target": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/build/target",
+      "build_settings": ["-j", "6", "--release", "--offline", "--features", "cuda"],
+      "reused_library_test_sha256": "12a52d81578cdec3620a5cd0e5f2f5a3318bca915fb6efd25532377b697e7960",
+      "result": "The interrupted v18 preservation/migration check passed first. Of the four outstanding checks, three passed and the trusted/partial both-branches objective check failed. None of the three checks passed at 8262 was rerun. The test failure prevented the production-binary build; no further hold is queued.",
+      "v18_check_seconds": 20.18,
+      "outstanding_checks_seconds": 92.34,
+      "v18_checks_log": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/check-v18-8274.log",
+      "v18_checks_log_sha256": "44f50bcb7a8ce0b98cfa194f8b46c9e909ce307de7cd7c2af3ceef29f1ee2399",
+      "outstanding_checks_log": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/build/check-outstanding-8274.log",
+      "outstanding_checks_log_sha256": "f2927d88b6773a8703edd215da2fd20aab5e67c711c7d2dc49a5dc8666f6df3d",
+      "rust_checks_executed": 5,
+      "rust_checks_completed": 5,
+      "rust_checks_passed": [
+        "train::checkpoint_conversion::tests::v18_count_reset_preserves_noncount_state_and_objective_migration_is_identity_only_cpu",
+        "train::count_fit::tests::count_network_at_zero_output_is_the_prior_cpu",
+        "train::production_loop::parameter_group_tests::parameter_groups_partition_the_model_and_skip_the_clip_cpu",
+        "train::production_loop::source_training::triplet::tests::slot_born_trusted_vs_partial_consumer_cpu"
+      ],
+      "rust_checks_failed": [
+        "train::production_loop::source_training::triplet::tests::objective_runs_both_branches_on_trusted_and_partial_documents_cpu"
+      ],
+      "failure": {
+        "surface": "crates/dre-relations/src/triplet_head.rs:397",
+        "path": ["count_law_inputs_at", "missing_count_laws", "step_with_count_inputs", "rollout"],
+        "message": "fusion server failed to run a task: CallError(task panicked on device runner thread: called Option::unwrap() on a None value)",
+        "exact_worker_panic_site_available": false,
+        "static_diff_base": "53ef50d9c7d43dd7e56bd7e9388352e4f08cd16a",
+        "static_findings": [
+          "The EMPTY-marginal inner().to_data() materialization is unchanged in the implementation diff.",
+          "Within count_law_inputs_at, that materialization precedes the newly detached pooled document/slot inputs.",
+          "The saved stack ends in rollout before the objective fixture's new absent-count-gradient assertions; it does not identify the exact failing worker operation or which rollout call queued it.",
+          "The fixture uses Device::cpu().autodiff() with circuit_states=32 and gate_groups=32; its numerical settings were not changed by H115.",
+          "These facts do not establish that the failure pre-existed H115 or is independent of its graph changes."
+        ],
+        "root_cause": "NOT_LOCALIZED_FROM_SAVED_WORKER_BACKTRACE",
+        "fix_applied": false
+      },
+      "production_binary_pins_published": false
+    }
+  ],
+  "paired_tool_sha256": {
+    "paired.mjs": "6435a5aaff27a1e5afa0dbe0807285042edf01db38377abba8e80e7ffdd7eb03",
+    "saved-states.mjs": "d6380457c97c472b864dd69bfc795cc71ab170f318b0b767c2d5973db485e9fa",
+    "table-size.mjs": "5ecad68b31503d89e4f31c5dce0f1e90d47f7570bb4a094ea6b7ea8da50aa88d",
+    "decide.mjs": "35b938ab1f68334bc9646a810897b885d2661c9a100192cc82880c406bd52009"
+  },
+  "saved_state_verdict": {
+    "verdict_of_record": "experiments/results/H115/a/decision.json",
+    "unchanged_rescore": "experiments/results/H115/a/decision.rescored-3be8e25e.json",
+    "verdict": "SURVIVES",
+    "control_sha256": "e5302b18fda2423c2b09f76605838edaebea87357922f051c8b0c1787727e22c",
+    "treatment_sha256": "dd2960ecfe41eb099ca75025e3aaa6f50e932917deb7260e1809fd80dac2af2a"
+  },
+  "paired_look": {
+    "status": "NOT_EVALUABLE",
+    "effect_verdict": null,
+    "sole_snapshot_step": 8286,
+    "confirmed_stop_receipt": {
+      "source": "read-only bg_17 filesystem and service watcher; this watcher performs no stop action",
+      "observed_at": "2026-11-27T23:41:07.378Z",
+      "authoritative_receipt": {
+        "path": "ssh://dgx-christos/home/christos/dre-scratch/experiments/runwatch3-stop-rehearsal/frozen-8286-receipt.json",
+        "sha256": "60d3be0c502db4a8fa7dc7ca45a58312b8b11b643c7d30e7831f3daebe998857",
+        "stop_utc": "2026-11-27T23:41:06.832Z",
+        "validation_summary_sha256": "ce830dabddd54b468c1105672278f842ccc20daa90adf0322657945c1a88dd84"
+      },
+      "naming_commit": "3be8e25ea053a85e50c6a27d01aa05bf93942297",
+      "step": 8286,
+      "unit_state": "inactive",
+      "latest_step": 8286,
+      "latest_manifest_sha256": "7374df53c0b88991b43e9113a155fbcda356e5622243e6db0c6e173c082211a7",
+      "control": {
+        "bundle": "/home/christos/dre-scratch/experiments/slot-born-run-1/snapshots/8286",
+        "manifest_sha256": "7374df53c0b88991b43e9113a155fbcda356e5622243e6db0c6e173c082211a7",
+        "model_sha256": "7efe7adff30ee93b2fda9666b93e29ed08e3b359cdaf62300fa019ac2feea5d4",
+        "config_sha256": "5c030df961e6ba79f8f2a5ecade9a1f2247715236557f90c699752d37783350b"
+      },
+      "completed_12_document_tables": [8094, 8142, 8190, 8238, 8286],
+      "binary_pins_from_live_record": "b32787144caea62f492c424e06796fc17e0b6c21ae9507e07255eb3400f2fa04  prod_train\ndbc1aa3b0f7cb3c4d858f710f107ffa75ab2846773b69c25a34001ce5d112c55  eval_modes\nfa58336ab07f44a9d81cc35ae524deca9bc47138479dab297f279bacd66c69ff  library-tests\nsource 53ef50d9c7d43dd7e56bd7e9388352e4f08cd16a\n",
+      "size_arithmetic_after_stop": false
+    },
+    "reason": "The final authorized pre-stop check failed implementation admission, and the required count_fit/prod_train binaries were not built. No paired inference, report scoring, reset or cutover occurred. The sole named 8286 stop is unchanged; no replacement snapshot or borrowed stop time is permitted. This operational non-evaluability is not a scientific effect verdict; test-(a)'s original SURVIVES verdict remains unchanged."
+  },
+  "live_cutover": false
+}

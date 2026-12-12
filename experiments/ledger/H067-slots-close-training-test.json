@@ -1,0 +1,98 @@
+{
+  "id": "H067-slots-close-training-test",
+  "created": "2026-11-24T12:00:00Z",
+  "status": "withdrawn",
+  "withdrawn": "2026-11-24, before anything was built or run; no verdict. The owner objected to the number of moving parts and fixed sizes (fixed slot list, stop law, canvas, closed value); replaced by slots created during the diffusion calls (design B, branch slots-born, docs/slots_born_design.md and H068).",
+  "pipeline": "dedicated",
+  "owner_request": {
+    "date": "2026-11-24",
+    "words": "\"ok rework the version to merge the list to canvas, and have auto close the slots, do some thinking and add astra\" (2026-11-24); \"make any rate that exists learnable\" (2026-11-23, relayed by Main, H062 owner_request); then, relayed by Main on 2026-11-24, the instruction to build the smallest training test of a per-slot open/closed output on branch slots-close-test, not merged into run-hardening without the owner's recorded yes.",
+    "scope": "Build on slots-close-test from run-hardening 3ad8346 (block canvas included); checks against enumeration on CPU and GPU; a dry run from a copy of faithful-run-2 snapshot 8064. The 48-update run starts only after a critic review passes."
+  },
+  "claim": "GUESS: if a slot may be closed anywhere (closed is an ordinary per-slot value; the list is the open slots) and partly labelled documents are scored with the labelling process (labelled facts x rate, unlabelled open facts x (1 - rate), closed slots x 1, divided by P(at least one label)), then training from 8064 shortens the drawn lists from about 256 toward the strict counts without losing the labelled facts the 8064 content already holds.",
+  "mechanism": "(1) Closed anywhere. At each slot boundary the existing stop node no longer enters an absorbing END: its stop child becomes a closed child that emits EMPTY with null endpoints at that slot and carries the chain state unchanged to the next boundary; its continue child enters the slot's relation field through W as today. The weights are the existing intrinsic stop weights s(z), s0 and the per-slot stop log-gates of the gate head (Eq.(10)/(11) form), now read as closing weights. Each slot then sums to one and the joint stays exactly normalised with exact conditional queries (toy 1, Q1: conditionals with closed slots in the middle match enumeration to 9e-16). The number of facts is the number of open slots. Switch: one setting chooses between today's absorbing stop and closed anywhere; nothing else is configurable. (2) Partly labelled documents (REDFM, SREDFM): H056's form A on the counter recursion of chain_partial.rs, with closed slots as gap slots of weight 1: a slot matched to the next labelled fact carries the rate pi_r, an unlabelled open slot carries (1 - pi_r), a closed slot 1; the event is divided by P(V) - P(V, L = 0) (at least one label; H056's corrected denominator). Exhaustive documents (Re-DocRED, known-count) use the same recursion with every rate 1, so their facts may sit in any open slots in order with the rest closed. (3) Rates: one per SREDFM relation (165, default for others) and one for REDFM, learnable (owner 2026-11-23), initialised at H056's pinned fit-half chances (data/labelling/H056-fit-half-rates.json on labelling-model/faithful-run-4, sha256 6e33959c69d8917ad1cfb2d8e1efa501f5d6e60bd90249a160a7661eb5d31144; strict reference). Their drift is logged every update (toy 3: a learned rate is pinned only weakly, and only through the exhaustive documents). (4) Reverse process and extraction: a revealed closed slot is an ordinary revealed field and no longer implies that every later slot is closed; it can be re-masked and reopened like any field inside the active block. (5) Block canvas: whether the canvas's open edge stays exact when the list no longer ends at one edge is checked against enumeration; if it is not exact, this test runs on the full canvas and says so.",
+  "cheaper_tier_that_survived": "CPU toys on branch slots-close (experiments/slots_close_toy/, preregistered before running): toy 1 (5592a10, c0cda4a): the closed-anywhere chain is normalised and its conditionals match enumeration; toy 2 (f09e5de, dfe00bc): with 10 slots and 40 facts, scoring partly labelled documents with 'contains the labelled facts' runs away toward all open (same as today's stop), the 13:1 mix with exhaustive documents balances at 2.05 x the true list length, and the likelihood with the labelling process balances at the truth (0.99 x) and tolerates a rate wrong by 2x (1.14 x and 0.71 x); toy 3 (6104281, 877858c): with frozen content whose correct facts sit late, closing anywhere lists 61.5% of the true facts with 5.0 open slots against 19.9% with 7.8 for one cut-off; with a free content law the rate is pinned only through exhaustive documents; one rate for facts labelled at different rates over-produces the often-labelled kind. Illustration on the four saved 8064 decodes (H066 withdrawn, experiments/results/H066-decode-witness-8064.txt on slots-close): 9 of 12 correct facts sat beyond the true length.",
+  "contract_check": {
+    "D1": "Unchanged: only annotation fields change; closed emits EMPTY and null endpoints.",
+    "D2": "Closed is a soft, revisable value like any field; the 2026-11-20 completed-block deviation (approved) also freezes closed slots of completed blocks.",
+    "D3": "Unchanged: the closed state enters the network through the relation field's soft input (EMPTY value) and the circuit through the same evidence.",
+    "D4": "CHANGED on partly labelled documents: they are trained with the labelling process, against unlabelled facts at a learned rate. Needs the owner's yes to: \"On partial documents, not labelling a fact would now train the model against that fact's existence and relation, even when the fact is true.\" (H055; approved 2026-11-22, 'agreed on both', then dropped 2026-11-23, 'drop the labelling penalty that was tried'). This entry stays on slots-close-test and is not merged into run-hardening without the owner's recorded yes.",
+    "D5": "A slot can close and reopen across calls; revealed closed no longer ends the list.",
+    "D6": "Same state interface in training and extraction; the closing weights are the same in both.",
+    "D7": "Unchanged: slots read the other slots' states, closed ones included.",
+    "D8": "Open or closed is decided by the circuit (an ordinary value), not by a separate scorer.",
+    "D9": "Every reading reports first call beside last call on the same documents.",
+    "D10": "Seconds per update, reading and table time and peak memory are reported."
+  },
+  "owner_decision_required": "D4, before any run on this branch is used for a decision outside it and before any merge into run-hardening: \"On partial documents, not labelling a fact would now train the model against that fact's existence and relation, even when the fact is true.\"",
+  "fixed_documents": {
+    "cheap_reading": "H063's 24: of the 89 documents of H056 manifest count_supplied_entities (sha256 95bbebc202f4784207439bc59ebd8d1111bb725dc9fdf6d7ab35128dfc52f90b), the 24 with the lowest record_sha256 (list sha256 a7d2dfdc1e5667ef9e6541a1928dcd417f667831c17fca685e8a84e17b5f500c); redfm 6, sredfm 18; strict counts from that manifest.",
+    "table": "H063's four validation documents of the native54 cohort: 16 and 17 (Re-DocRED, exhaustive), 4 (REDFM) and 18 (SREDFM); same settings as faithful-run-2's 8064 decode (M = 8, gamma = 0.1, proposed entities, one trajectory)."
+  },
+  "signature": [
+    {"metric": "completion:count_rps_strict", "sources": ["redfm", "sredfm"], "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "completion:count_rps_strict", "sources": ["redfm"], "direction": "not_up", "tolerance": 0},
+    {"metric": "completion:count_rps_strict", "sources": ["sredfm"], "direction": "not_up", "tolerance": 0},
+    {"metric": "completion:log10_label_probability", "sources": ["redfm", "sredfm"], "direction": "not_down", "tolerance": 0}
+  ],
+  "no_effect": "decide.mjs, test 0, against the 8064 reading: the open-slot count law does not move toward the strict count (RPS interval not below zero) — the runaway or no movement; or the chain-alone log10 P(labelled facts) falls beyond its paired noise — the lists shorten by losing the labelled facts, as with the count node (H063: -0.36 [-0.57, -0.15]). Test 1: last-call true positives on the four documents below 8064's 12 beyond the paired interval. Any of these stops the run at the reading where it happens; a stop is reported as a stop, not as a revert.",
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 15,
+      "completion_laws": {"control": "all_hidden_closed_anywhere_8064", "treatment": "all_hidden_closed_anywhere"},
+      "cohort_document_count": 24,
+      "differs": ["model"],
+      "command": "Cheap reading at 8064 (converted, closing switched on, closing weights as saved) and at each piece end, on the frozen snapshot of that step: all-hidden, temperature 1, no supplied entities, the chain alone, the 24 fixed documents. Per document: the free law of the number of open slots (one forward pass with a count dimension), its RPS against the strict count (count_rps_strict = sum over c = 0..Q of (F(c) - 1[c >= R])^2, H062's definition), and log10 P(labelled facts appear among the open slots in source order and the checked negatives are absent), without rates (label_probability, H063's quantity on the new chain). dre-completion-diagnostic-1 reports, occurrence the step, one replicate; decide.mjs test 0 against the 8064 reading.",
+      "purpose": "Signature: lists shorten toward the strict counts. Guardrail: the labelled facts are not lost."
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 70,
+      "differs": ["model", "evaluator"],
+      "signature": [],
+      "guardrails": [
+        {"metric": "tp", "direction": "not_down", "tolerance": 0}
+      ],
+      "command": "Four-document table at the first piece end, at the terminal reading and at any reversal: the four fixed documents decoded with the new extraction, first call beside last call (D9): F1, true positives (pooled and on the exhaustive pair), recall, drawn open slots, label shortfall max(L - open slots, 0), fixed-target and re-matched gold log-probability, time and peak memory (D10). Control: faithful-run-2's original 8064 four-document report (true positives 8 first call, 12 last call). Projected with scripts/h063_native_table.ts ported from count-node; decide.mjs test 1 on last-call tp.",
+      "purpose": "Guardrail: last-call true positives not below 8064's 12."
+    }
+  ],
+  "run": {
+    "start": "A COPY of faithful-run-2's snapshot 8064 into /home/christos/dre-scratch/experiments/slots-close-test; faithful-run-2, -3, -4, count-node-run-1 and encoder-pretrain are never touched.",
+    "dry_run": "From another copy of 8064: three updates, the cheap reading, a four-document table, stop, resume one update; then stop and report. The 48-update run waits for the critic.",
+    "pieces": "Absolute stop steps 8076, 8088, 8100, 8112 (48 updates), each followed by the cheap reading and decide.mjs test 0 against 8064 and against the previous reading. The four-document table at 8076, at 8112 and at any reversal. Stop at the first failed guardrail or a non-finite objective, gradient or flow; publish everything read until then.",
+    "logged_per_update": "Rates: REDFM rate, SREDFM default rate and the 10 SREDFM relations with the most labelled facts, each beside its initial value; mean number of open slots drawn on partly labelled and on exhaustive documents; mean closing weight; the P(V, L = 0)/P(V) ratio (largest per batch) because its cancellation broke H060's flows at 8099."
+  },
+  "stop_machinery_deleted_after_a_surviving_result": "In the change that follows a surviving result, with the switch: the absorbing END state and its forced tail in the chain kernels (forward, backward, sampling, marginals, flows); the stopped_by and continues_through evidence fields and every reader of them (field_state.rs, reverse.rs, extract.rs, production_triplet.rs, chain_queries.rs); the stopping-time count law and its queries; StopShift and the stop pushes; END-at-L targets of exhaustive documents; the canvas end's 'continues past the edge' case if the check shows it is no longer needed; the stop-gate band and stop-gate means in the trainer's pause rule and logs (renamed to closing); the enumeration oracle's absorbing-END path and the tests that exercise only it.",
+  "confounders": [
+    "The 8064 content was trained under the drift to 256 slots; the test measures whether training moves content and length together, not the content alone.",
+    "Strict counts are the strict reference (source facts plus adjudicator-confirmed additions), short of the true counts; Re-DocRED is short by about 27% (Re2-DocRED).",
+    "Rates are learnable but pinned only weakly (toy 3); a drift that shortens lists by raising rates would show as rates moving up while open slots fall; it is logged, not prevented.",
+    "Single-label documents have no interior optimum for a per-document fit of the conditioned event (H060 count model); the population optimum is at the truth (toys 2 and 3). The network sees each document, so which applies is measured, not assumed.",
+    "The conditioning term log(P(V) - P(V, L = 0)) can cancel in f32 as P(L = 0 | V) approaches 1 (H060's 8099 flow failure, not reproduced); it is computed in log space and its largest ratio is logged.",
+    "The table's control is faithful-run-2's original decode, with the absorbing stop and 256 drawn slots; the evaluator differs (declared)."
+  ],
+  "cost": "MEASURED: H053 updates 62 to 692 s, mean 267 s (faithful-run-2/run/metrics.jsonl, 7993-8064); H061's 12 updates 2,411 s; H063's cheap reading 766 s; H063's four-document table 3,751 s at 8076 and faithful-run-2's 256-slot decode of the same four documents 7,000 s. ASSUMED: 48 updates x 267 s = 3.6 h (0.8 to 9.2 h at the measured extremes), 5 cheap readings about 1.1 h, 2 or 3 tables 2 to 3 h: about 7 to 8 GPU hours; dry run about 1.5 h; build, enumeration checks and host and GPU tests about 5 h (as H063's estimate).",
+  "decision_rule": {
+    "command": "bun experiments/tools/decide.mjs experiments/ledger/H067-slots-close-training-test.json CONTROL.json TREATMENT.json --test-index I",
+    "note": "Paired canonical-document 95% bootstrap, 2,000 resamples, min_effect and tolerance 0 (experiments/README.md). completion:count_rps_strict and completion:log10_label_probability are H062's and H063's metric names, added to parseMetric in the build."
+  },
+  "decision": null,
+  "review": {
+    "status": "pending",
+    "notes": "Registered before any code. Critic requested by Main."
+  },
+  "sources_read": [
+    "docs/references/soft_diffusion.md (D1-D10, approved deviations)",
+    "experiments/README.md",
+    "dre-count-node experiments/ledger/H063-count-node-training.json, experiments/results/H063-count-node-training.md, H062-tier1.md",
+    "dre-labelling-model experiments/ledger/H056-labelling-recovery.json, experiments/results/H055-labelling-model.md",
+    "dre-faithful-run-3 experiments/results/H060-diagnosis.md",
+    "slots-close experiments/slots_close_toy/ preregistrations and outputs, experiments/results/H066-decode-witness-8064.txt"
+  ]
+}

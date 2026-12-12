@@ -1,0 +1,521 @@
+{
+  "id": "H008-assigned-gold-retained-false-ranking",
+  "created": "2026-11-08T23:54:16.173Z",
+  "status": "registered",
+  "registration": {
+    "state": "CriticH008b approved the implemented loss and fresh-pair runner. Executables, options and admission evidence are frozen below; this pre-result pin revision must be committed before execution.",
+    "destination": "experiments/ledger/H008-assigned-gold-retained-false-ranking.json",
+    "scope": "Run test0 exactly as registered and test1 only after test0 SURVIVES. No later training, production replacement or service operation is authorized.",
+    "before_execution": "Require this entry's committed pin revision, unchanged frozen hashes, approved review and passing runner preflight. No H008 treatment quality result exists at pin time."
+  },
+  "claim": "On the old pointer-head architecture, adding a direct assigned-gold-versus-retained-known-false slot-ranking loss improves native-54 F1 after exactly 26 updates from checkpoint 1823, compared with a fresh control trained for the same 26 updates without this term. Unknown candidates are not negative targets. A training-control gain alone does not authorize replacing checkpoint 1823.",
+  "mechanism": "At the existing final-round scorer-loss boundary, reuse final scorer matching, retained-pool scores, validity and source_false_masks. In an assigned slot, compare retained aliases of its assigned gold fact with every legal, score-valid retained known-false fact in that same slot using mean softplus(rival_score - gold_score). Do not score an extra proposal, inject gold into recurrence, change source truth, use evaluator labels, change EMPTY losses, or change decoding. Preserve all existing losses and their weights; add this document-normalized term with weight candidate_score_loss_weight, currently 0.1. Both arms retain native joint training with freeze_encoder=false; no scorer-only or encoder-freezing change is bundled into H008.",
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "tp",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "pair_coverage",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "endpoint_exact_share",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "f1",
+      "sources": [
+        "redfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "f1",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:beaten_by_empty",
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "precision",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "recall",
+      "sources": [
+        "redfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "sources": [
+        "redfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "recall",
+      "sources": [
+        "sredfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "sources": [
+        "sredfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:pair_not_in_pool",
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:relation_not_in_pool",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "evidence": {
+    "path": "/home/christos/dre-scratch/experiments/evidence/selection-1823/",
+    "files": [
+      "report.md",
+      "losses.json",
+      "captures/",
+      "hypothesis-evidence.json",
+      "scorer-objective.md",
+      "provenance.json",
+      "run.json",
+      "instrumented-evaluation.raw.json",
+      "analyze-captures.mjs"
+    ],
+    "observations": [
+      "Native-54 has 287 gold facts and 178 reachable facts. It extracts 92, loses 83 to another fact and 3 to EMPTY; document selection removes no independently winning gold and rescues 17 facts.",
+      "The 83 rival losses partition into 37 production-known-false rivals (25 ReDocRED), 43 unknown (41 SREDFM) and 3 other-gold rivals. Known-false is the production target policy, not a claim of independent human adjudication or prior exposure to that validation tuple.",
+      "Mechanisms: 22 same-pair wrong relations, 21 boundary variants, 21 different annotated entities and 19 unmapped/disjoint endpoints. Lost gold median scorer rank is 7, versus 2 for matched controls; the circuit prefers the rival in 53 of 83 cases.",
+      "Deleting all training-known-false candidates at fixed captured scores yields only 20 independent-slot recoveries. This is an annotation-dependent diagnostic, not an inference filter, final-decoder gain or forecast for H008.",
+      "The diagnostic evaluation covers 39 exposures / 38 unique records, not the full native-54 cohort. The 83 losses include a duplicated exposure and correspond to 81 unique document/gold-fact losses."
+    ],
+    "historical_objective": {
+      "source": "f6f24d7515e56d4489d1ad0a040fd096adc0f20e:src/train/production_triplet.rs",
+      "candidate_score_loss": "Lines 527-542: mean over assigned gold targets per document of softplus(own_EMPTY - gold_alias_log_mean_exp), then divided by logical_documents. pooled_score uses logsumexp minus log(alias_count).",
+      "false_score_loss": "Lines 732-749: softplus(known_false - own_EMPTY); take separate per-document means for real-entity false rows and other false rows, then mean over the nonempty groups.",
+      "pool_score_loss": "Lines 775-802: source_false_masks and score_valid select retained false rows; false_score_loss is accumulated per document and divided by logical_documents. The historical function also contains H004 unknown-winner supervision, which is absent from the required restored baseline.",
+      "final_composition": "Historical lines 1097-1122 multiply candidate_score_loss + known_false pool loss by candidate_score_loss_weight and separately add H004's 0.25-weighted unknown term. The old-arch-selection baseline MUST remove H004 in both arms. Its restored file has candidate_score_loss at 526-541, false_score_loss at 724-741, pool_score_loss at 743-755 and the clean composition at 1050-1073.",
+      "interpretation": "Gold > EMPTY > known-false is already encouraged indirectly. H008 tests whether a direct relative-margin gradient on actual same-slot rivals is more useful than the existing separately averaged terms; it does not claim there was no indirect ranking supervision."
+    },
+    "h004": {
+      "entry": "experiments/ledger/H004-unknown-winner-scorer.json",
+      "result": "Killed after 25 paired updates from 1921: SREDFM and REDFM recall did not improve; span_recall fell by -0.026 [-0.039,-0.014] and -0.036 [-0.061,-0.014], respectively. ReDocRED was unchanged.",
+      "consequence": "Do not revive unknown-winner suppression or relabel unknowns as false. H008 excludes unknowns from both direct pairs and any normalizer."
+    },
+    "capture_provenance": "Confirmed from read-only evidence: run.json invokes the old instrumented evaluator with --bundle diagnosis-20261105/checkpoint-1823 and DRE_SELECTION_CAPTURE_DIR pointing to this captures directory. provenance.json and both instrumented-evaluation reports identify model e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7 and the old retained-pool policy. analyze-captures.mjs derives losses.json from those captures and compares existing-native216.json, which has the same1823 model hash. There are38 capture files and83 loss rows, all beaten_by_other_fact. Capture files do not individually embed model hashes; the run/provenance/report chain supplies the binding.",
+    "report_provenance_caution": "selection-1823/native54-reference.json is a misleadingly named extra input: it carries the native-54 cohort identities but its evaluation is conditional run2-1849 (model SHA256 66ae2d2f66e381163cf9fac6f8d052f7ec12dd8487acb6b77658bbb019598ed4), NOT checkpoint1823. It is not the capture model or the input from which losses.json is computed. Neither it nor instrumented-evaluation.json is an H008 comparison arm."
+  },
+  "treatment": {
+    "round": "Only the terminal round where the current candidate_score_loss and pool_score_loss are evaluated.",
+    "assignment": "Reuse the existing final scorer_assignment without a new matching rule. Selection of targets, retained aliases and masks is discrete; preserve all current detach boundaries.",
+    "gold": "For each assigned target/query, intersect that target's existing legal positive aliases with score-valid retained facts owned by that query. Let G be those aliases and g = logsumexp(scores in G) - log(|G|), using the existing alias-pooling convention. An assignment with no retained gold alias contributes connected zero; never insert a supervised-only alias into the proposal pool.",
+    "rivals": "K contains every retained legal Fact row in the same original owner/query that passes both existing source_false_masks.known_false and score_valid. EMPTY, padding, invalid/illegal rows, all positive aliases, other gold facts and source-unknown targets (including ambiguous aliases left unknown by the existing policy) are excluded. Preserve the existing source truth policy rather than adding an independent target classifier or evaluator-derived mask.",
+    "loss": "For an assigned slot with nonempty G and K: l_slot = sum over k in K of softplus(s_k - g) / |K|, beta=1, zero extra margin and no temperature. Otherwise l_slot is connected zero. L_rank = sum over logical documents d of [sum over every final assigned gold target/query in d of l_slot / max(1, number of assigned gold targets in d)] / max(1, logical_documents). Include zero-contribution assignments and documents in these denominators. Do not average only over eligible documents or pool all pairs across the batch.",
+    "weight": "Treatment adds candidate_score_loss_weight * L_rank, hence 0.1 * L_rank at source settings; control adds zero. Existing candidate_score_loss and pool_score_loss are unchanged. Weight, normalization and N are fixed before results; no sweep or adaptive hard-negative count.",
+    "why_pairwise": "Pairwise softplus gives the requested gold/rival relative-margin gradient, naturally emphasizes close or outranking rivals, reuses the current loss convention and permits explicit averaging independent of retained-pool cardinality. A known-false-only listwise loss is a reasonable different formulation but changes the loss scale with competitor count. It is not also tested here.",
+    "unknown_policy": "Unknowns do not enter the loss, including normalizer mass. In a gold-target listwise cross-entropy an attached unknown logit has derivative p_unknown > 0, so minimizing it pushes that unknown down even if called only normalizer mass. That would impose the unsupported relative negative pressure excluded after H004. Shared parameters may still change unknown scores indirectly; report that effect, do not call it direct unknown supervision.",
+    "gradient_scope": "Gold and known-false scores stay attached. The term follows the existing final scorer and feature gradient paths, including shared encoder/slot/pair/relation paths where currently attached. No new circuit-logP gradient path or detach rule, trainable-parameter restriction, scorer architecture or inference policy is introduced.",
+    "control_build": "Build both old-architecture trainers from one reviewed source inventory, differing only in the compile-time multiplier of this new term: 0 for control and 1 for treatment. Do not introduce a resume-options difference or change candidate_score_loss_weight to implement the control. Record both build identities and the exact source difference."
+  },
+  "cheapest_tiers": {
+    "tier_1": "Skipped as a survival gate. The captures have full retained pools, scalar energies/logP, labels and endpoint/relation metadata, but not the scorer input tensors or attached feature gradients. Leave-document-out fitting can falsify a restricted scalar reranker, not whether a new loss improves the existing learned scorer and shared representations. A negative scalar fit cannot kill H008 and a positive one cannot admit it. No such fit was run for this draft; an annotation-oracle deletion is not a treatment.",
+    "tier_2": "Skipped: the proposed change is training-only and has no fixed-checkpoint inference variant. Testing unchanged weights cannot measure it.",
+    "first_behavior_test": "Tier 3, after the integration and provenance admission checks. Skipped tiers require critic agreement, not invented SURVIVES decisions."
+  },
+  "checkpoint": {
+    "source": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1823",
+    "source_commit": "f6f24d7515e56d4489d1ad0a040fd096adc0f20e",
+    "architecture_branch": "old-arch-selection, with H004 removed; H006 and the conditional-span architecture remain absent",
+    "source_manifest_sha256": "05d5b92a15c67d7612def1154d165896ab285098a26b9584393f3e94bf9a2c49",
+    "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7",
+    "optimizer_sha256_from_manifest": "9d5347a6647d4d8fc883e56ffc3cd3891351be72088ec6ad35d5fbb460142eea",
+    "resume_sha256": "072bcaf423878cd73fd17ea61420c3807341055935fe532976f51ed40e6e6484",
+    "next_step": 1823,
+    "consumed_tokens": 14719795,
+    "seed": 20261015,
+    "copy_policy": "Both arms start fresh from the same immutable source bundle, preserving learned weights, all saved Adam state/clocks, complete loader and pending records, full-width RNG, consumed tokens and the native learning-rate schedule. Do not reuse any historical control or H004/H006/H007 probe. Never modify the source checkpoint or production directories.",
+    "inherited_recovery": "The source loader already records one recovery batch at historical step 698 and no skipped documents. Preserve that identical inherited history; zero recovery means ZERO NEW split, retry-replay or exclusion events during either H008 arm. Do not clear history to claim an empty recovery record."
+  },
+  "schedule": {
+    "updates_per_arm": 26,
+    "source_next_step": 1823,
+    "target_next_step": 1849,
+    "reason": "A fixed 26-update window is the existing short-probe scale on which scorer/selection changes were visible. It bounds the cost of a first loss test while giving both arms identical adaptation opportunity. It is not a convergence claim or a power guarantee. No checkpoint picking, extension, alternate seed or weight change after seeing F1.",
+    "settings": "Keep native1823 settings: seed20261015, FP32, freeze_encoder=false, draws16, ten rounds, batch_documents128, batch_tokens8192, accumulation1, workers6, row_tokens512, row_slots2048, max_padded_tokens8192, max_padded_slots8192, slot_chunk2048, radius24, validation_per_shard2 and eval_interval24. Preserve total_steps10000, saved optimizer configuration and warmup212; do not import H006's later 1000-update cosine-tail schedule. Only managed output/tokenizer/recovery paths may be relocated.",
+    "physical_conditions": "Run sequentially on the same GPU, with identical trainer working-directory runtime policy, 80,000,000,000-byte allocation ceiling (the default) in BOTH arms, 27,000,000,000-byte reserve, CUDA driver-cache identity/size, precision and packing limits. Both trainers must actually support that ceiling. Record effective environments, available-memory admission and each update's logical documents, tokens, physical plans/microbatch counts, and the allocator high-water peak as logged by the trainer (a process-lifetime maximum, not reset per update; the per-update increase of that maximum is the recoverable per-update evidence). No arm-specific memory cap, splitter, cache setting or recovery is allowed.",
+    "failure_policy": "No guarded continuation or automatic recovery is registered. A memory/recovery event, skipped batch/document, unequal physical plan, final-state mismatch, failure to complete26 updates or target overshoot invalidates the pair; it is not a quality kill or permission to salvage one arm. Any revised execution conditions need a pre-result amendment and both fresh arms."
+  },
+  "costs": {
+    "metrics_path": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/run/metrics.jsonl",
+    "metrics_sha256_at_read": "256c306315c0cd0b94a28bf62403d8ab74c004e019b91357bc211a954a48cb4b",
+    "method": "Read-only Bun analysis of kind=step records and their seconds field, filtering physical_microbatches=2. step is the saved step number; optimizer_step is a boolean, not a counter.",
+    "measured_two_microbatch_updates_through_1823": {
+      "count": 449,
+      "step_range": [
+        948,
+        1822
+      ],
+      "mean_seconds": 100.9882317784098,
+      "median_seconds": 96.403632259,
+      "p90_seconds": 133.554929619
+    },
+    "measured_two_microbatch_updates_full_file": {
+      "count": 676,
+      "mean_seconds": 102.6244175649305,
+      "median_seconds": 98.080427738
+    },
+    "planning_seconds_per_two_microbatch_update": [
+      100,
+      120
+    ],
+    "training_minutes_for_two_arms_26_updates": [
+      86.6666666667,
+      104
+    ],
+    "two_native54_evaluations_minutes_estimate": 20,
+    "nominal_tier3_minutes": [
+      106.6666666667,
+      124
+    ],
+    "important_limit": "These are per-two-microbatch estimates, not a promise that the resumed loader emits only two microbatches. The52 historical updates1772..1823 averaged160.8688825714423s over all physical batch sizes, implying about159.4min for52 updates plus20min evaluation. seconds excludes validation, checkpoint writes and diagnostic readbacks. Do not reduce N or packing to hit the estimate.",
+    "tier3_budget_minutes": 200,
+    "tier4_minutes_estimate": 80,
+    "other_costs": "Builds and integration admission are separate, unmeasured costs. Record added loss wall time and peak memory. No intended extra inference computation, parameters, pool capacity or decoding cost; that is a design property, not a measured speed result."
+  },
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 200,
+      "requires_survival": [],
+      "differs": [
+        "model"
+      ],
+      "control": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1823",
+        "bundle_manifest_sha256": "05d5b92a15c67d7612def1154d165896ab285098a26b9584393f3e94bf9a2c49",
+        "prod_train": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/bin/prod_train-control",
+        "prod_train_sha256": "ec7d2e5f353a5e8075a950fdf5cbd380a6641fc68824f0b43ae9565a148a8d93",
+        "options": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/options-1823.json",
+        "updates": 26,
+        "option_overrides": {},
+        "eval": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/evaluator-357df4af/eval_modes",
+        "eval_args": [
+          "--draws",
+          "16"
+        ],
+        "documents": 54,
+        "train_memory_limit_bytes": 80000000000,
+        "eval_memory_limit_bytes": 16000000000
+      },
+      "treatment": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1823",
+        "bundle_manifest_sha256": "05d5b92a15c67d7612def1154d165896ab285098a26b9584393f3e94bf9a2c49",
+        "prod_train": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/bin/prod_train-treatment",
+        "prod_train_sha256": "d43076587a15dcd421b07ac165150d7ef6e2bfb3b663e52b874e3fd0209cdc9e",
+        "options": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/options-1823.json",
+        "updates": 26,
+        "paired_resume": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/paired-control-1849/resume.json",
+        "option_overrides": {},
+        "eval": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/evaluator-357df4af/eval_modes",
+        "eval_args": [
+          "--draws",
+          "16"
+        ],
+        "documents": 54,
+        "train_memory_limit_bytes": 80000000000,
+        "eval_memory_limit_bytes": 16000000000
+      },
+      "report_identities": {
+        "control": {
+          "evaluator_sha256": "4fcdd6cb75e613473a8326b7bb709bc837e8c177c38953492c150477552cfb9d",
+          "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+          "candidate_selection_policy": "gpu_retained_tuple_pool_semantic_relation_final_mlp_v4",
+          "posterior_policy_sha256": "9e8e8391271948763e1ce40fabbd0fb23a605392959aabb284b00b498782c380"
+        },
+        "treatment": {
+          "evaluator_sha256": "4fcdd6cb75e613473a8326b7bb709bc837e8c177c38953492c150477552cfb9d",
+          "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+          "candidate_selection_policy": "gpu_retained_tuple_pool_semantic_relation_final_mlp_v4",
+          "posterior_policy_sha256": "9e8e8391271948763e1ce40fabbd0fb23a605392959aabb284b00b498782c380"
+        }
+      },
+      "purpose": "The primary fresh paired training comparison: F1 treatment minus newly trained control on the identical native-54 document multiset. Require a95% interval wholly above0 and no clear guardrail regression, computed only by decide.mjs. This is not treatment versus an old saved training control or against1823's fixed weights.",
+      "preconditions": [
+        "Resolve all draft_admission items; commit and independently approve the exact entry before execution. No historical control, resumed H006 probe or action-cache reuse may substitute for either fresh H008 training arm.",
+        "Pin both trainer hashes, source/build inventories, options bytes and the single evaluator SHA256 before running; add evaluator_sha256 to both report_identities. Verify unchanged posterior-policy derivation equals the pinned original digest; no blanket settings/model-policy exception.",
+        "Pass the integration suite on disposable1823 copies for the clean old baseline and the proposed treatment, including the real saved-Adam overfit test and scorer/circuit-consistency gate, plus settings parity, memory and killed-experiment checks. These are admission, not H008 survival evidence.",
+        "Admit shared-scorer identity: retained gold/rival scores must be the same production scores used for selection; show the new loss is connected, unknown/other-gold/EMPTY rows contribute no direct ranking term, empty eligibility is finite connected zero and document/rival normalization matches this registration. Do not change loss design to make admission pass.",
+        "Freeze a complete immutable source snapshot; initialize both arms from its identical model/optimizer/loader/RNG/options, not an evaluator-only model copy. Preserve inherited recovery history and require zero new recovery/exclusion in either arm.",
+        "Require both endpoints to be exactly next_step1849 and26 updates. Before treatment evaluation and before any decision, enforce full paired_resume equality including full-width loader RNG/cursor/pending state, consumed tokens, packing, seed, recorded settings and the actual native learning-rate schedule; compare per-update physical plans and recovery journals as well.",
+        "Publish the fresh control endpoint at paired-control-1849 with immutable payload/manifest provenance, tied to this entry and its control action. Publish the exact matched treatment endpoint at saved-treatment-1849 with the same provenance rules. These paths are planned artifacts, not existing controls.",
+        "Use one identical old-architecture evaluator with endpoint diagnostics for both arms, proposed mode, draws16, radius24, native54, bootstrap200 and one thread. Record nonempty evaluator/model/cohort/posterior identities and bind each report's model hash to its actual final bundle.",
+        "Use caller-owned paused-service execution, one GPU process at a time and the registered budget. No production file, binary, options or service change belongs to this experiment.",
+        "During the already-required integration admission, expose actual final scorer assignments, retained assigned-gold aliases, same-owner known-false rivals, excluded rows and direct score gradients. Demonstrate the exact nonempty and connected-zero cases, including zero direct gradients to unknown, other-gold and EMPTY score inputs. A diagnostic gold-holder slot is not evidence of assignment eligibility. Do not introduce a new GPU experiment or infer global absence of opportunities from eight integration documents."
+      ],
+      "interpretation": "This is a conditional utility screen of the specified weight-0.1 loss after 26 native updates, not a necessary test of all retained-rival ranking mechanisms. F1 survival does not establish gold recovery or causal ranking improvement; a precision-only gain must be identified as such. A kill applies only to this formulation, dose and horizon. Document-bootstrap intervals condition on the two realized trained endpoints and do not measure between-run training variance or establish numerical determinism. Use decide.mjs's 2000 canonical-document resamples for decisions, distinct from evaluator bootstrap settings.",
+      "diagnostics": [
+        "For each training update and source, report all assigned targets, assignments retaining gold, assignments with both retained gold and known-false rivals, rival-count distributions, zero-eligibility documents and unweighted ranking loss. Preserve registered denominators; these diagnostics cannot select weight, update count or checkpoints.",
+        "From the same endpoint evaluations, retain per-document changed emitted tuples with source-target and evaluator-scored status. Report scored TP/FP changes separately from total and unscored output changes, identifying removed scored false tuples and newly emitted unscored tuples without treating slot identity as stable across models.",
+        "Report native-54 contributions of each ReDocRED document separately, alongside all source guards. Do not interpret the two-document ReDocRED bootstrap as broad source replication.",
+        "Report decreases in scored FP without increased TP as precision-only utility, not recovery of the 37 diagnosed losses. Annotation-unknown outputs remain unknown; neither fewer outputs nor stable endpoint shares establishes semantic precision."
+      ]
+    },
+    {
+      "tier": 4,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 80,
+      "requires_survival": [
+        0
+      ],
+      "differs": [
+        "model"
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1823",
+        "eval": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/evaluator-357df4af/eval_modes",
+        "args": [
+          "--draws",
+          "16"
+        ],
+        "documents": 216,
+        "eval_memory_limit_bytes": 16000000000
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/saved-treatment-1849",
+        "model_from_test": {
+          "test": 0,
+          "arm": "treatment"
+        },
+        "eval": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/evaluator-357df4af/eval_modes",
+        "args": [
+          "--draws",
+          "16"
+        ],
+        "documents": 216,
+        "eval_memory_limit_bytes": 16000000000
+      },
+      "report_identities": {
+        "control": {
+          "evaluator_sha256": "4fcdd6cb75e613473a8326b7bb709bc837e8c177c38953492c150477552cfb9d",
+          "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7",
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb",
+          "candidate_selection_policy": "gpu_retained_tuple_pool_semantic_relation_final_mlp_v4",
+          "posterior_policy_sha256": "9e8e8391271948763e1ce40fabbd0fb23a605392959aabb284b00b498782c380"
+        },
+        "treatment": {
+          "evaluator_sha256": "4fcdd6cb75e613473a8326b7bb709bc837e8c177c38953492c150477552cfb9d",
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb",
+          "candidate_selection_policy": "gpu_retained_tuple_pool_semantic_relation_final_mlp_v4",
+          "posterior_policy_sha256": "9e8e8391271948763e1ce40fabbd0fb23a605392959aabb284b00b498782c380"
+        }
+      },
+      "purpose": "Production-baseline gate only after tier3 survives: paired native-216 F1 of the same saved treatment1849 versus actual checkpoint1823. Both are freshly evaluated by the identical frozen evaluator so endpoint guardrails are available. No further training or checkpoint choice.",
+      "preconditions": [
+        "Require persisted SURVIVES for test0 under the same committed entry/content and unchanged report bytes/identities. A nominal F1 increase, diagnostic improvement or integration pass is not survival.",
+        "Bind saved-treatment-1849 model and manifest to test0's exact surviving treatment via model_from_test; pin the same evaluator SHA256 in both tier4 report_identities before execution.",
+        "Keep all shared evaluation settings identical and retain every entry guardrail. Do not fill missing historical1823 endpoint counts with invented data or substitute its native-v3 report for the fresh control evaluation.",
+        "A real paired F1 gain over1823 with no guardrail failure is required before any replacement decision. Passing tier3 against a deteriorated fresh control is insufficient."
+      ],
+      "diagnostics": [
+        "Repeat the test0 output-accounting diagnostics on the already-registered native216 evaluations, with per-document and per-source contributions and all inherited guardrails.",
+        "Distinguish gain over checkpoint1823 from attribution to the added loss: this comparison also includes 26 training updates. It is the production-baseline gate, not a replacement for the fresh-control comparison or an independent replication."
+      ]
+    }
+  ],
+  "draft_admission": {
+    "planned_paths": "H008 bin/options, paired-control-1849 and saved-treatment-1849 paths name future immutable experiment artifacts. They have not been created or claimed to exist by this draft. Unknown trainer/evaluator hashes are deliberately omitted, never invented.",
+    "fresh_pair_runner_gap": "Current runner.mjs preflight eagerly reads every action.paired_resume before either arm runs and creates randomized probe-* directories. Therefore the registered prospective fresh-control path cannot work with the current runner as written. Before execution the owner must add/review deferred binding to this same test's fresh control action, immutable endpoint publication and a full paired-state gate BEFORE treatment evaluation/decision, with no reuse of an old control. Until then this draft is not runnable; simply omitting paired_resume or hand-writing a future control resume is not an acceptable workaround.",
+    "native_schedule_runner_gap": "The native1823 resume has total_steps10000 and no learning_rate_decay field; its trainer computes optimizer.learning_rate_at(step,total_steps). Current assertPairedResume instead requires learning_rate_decay to exist. Admission must compare the actual native optimizer configuration, total_steps and realized rate sequence, or an explicitly recorded semantics-preserving representation used identically in both arms. Do not introduce a new decay schedule or relax missing state to equality without checking it.",
+    "physical_recovery_gate": "Final cursor equality alone does not prove matched physical training: preserve inherited allocation recovery, compare every update's physical plan and enforce zero new recovery/exclusions in both arms before quality evaluation. The currently inspected paired_resume equality excludes allocation_recovery; it cannot stand in for this separate gate.",
+    "entry_revision_rule": "Resolve these tool/build admission requirements and pin known executable identities in documented pre-result revisions. Keep the hypothesis, data, loss, dose, N and decision gates fixed. Independent review must approve the resulting runnable entry before any probe."
+  },
+  "diagnostics": {
+    "required": [
+      "Report stage:beaten_by_other_fact, including per-source counts, as a diagnostic rather than a success criterion or guardrail. Fewer fact losses can merely move failures to EMPTY or out of the pool.",
+      "Publish per-document and per-source TP/FP/FN, scored precision/recall/F1, span_recall, pair_coverage, endpoint_exact_share, all loss-stage counts, output/unscored counts and endpoint-unannotated/word-cut shares. REDFM and ReDocRED F1 guards are separate, not a pooled human-source guard.",
+      "Report ranking loss before weighting (mean pairwise softplus of rival minus gold, per update and source), assigned target count, retained-gold eligible slots, known-false pair count and zero-eligibility documents. The mean unweighted softplus is the margin summary: it falls as gold-over-rival margins grow. These explain whether the registered term had opportunities; they do not select N or weight.",
+      "Report gold scorer ranks and other-fact/EMPTY partitions on unchanged evaluation pools if captured; do not treat post-training pool drift as fixed-pool causal attribution."
+    ],
+    "bootstrap": "Use decide.mjs's paired document bootstrap and native summed-count ratios. Native54 has54 exposures but53 unique hashes; preserve the document multiset and report that dependence rather than claiming54 independent documents. Do not change the bootstrap unit after results.",
+    "tier4_limit": "Native216 has216 exposures /213 unique hashes and includes native54; it is the larger production gate, not an untouched independent test set."
+  },
+  "confounders": [
+    "The diagnosis was inspected before registration and concentrates on loss cases. Evaluation must use the entire frozen native cohort, not only39 captured exposures or selected sources.",
+    "Only37 of83 closest rivals are production-known-false and25 of those are ReDocRED. The43 unknown and3 other-gold cases are not direct targets. H008 does not promise recovery of all83 or the diagnosis's broader unknown-ranking forecast.",
+    "Known-false training policy and scored evaluation truth differ:22 of37 known-false rivals are evaluator-unscored. Precision can improve by moving outputs off annotated endpoints; TP/span/pair/endpoint and source guards prevent calling that automatically useful.",
+    "Native joint training permits learned pool/feature drift in both arms. Identical source state, updates and physical conditions isolate adding the loss as the intervention, not a pure scorer-only causal explanation. No new encoder freeze is part of this test.",
+    "The extra loss changes gradient scale and clipping and may alter matching or proposals through shared learned parameters. These are consequences of this registered dose, not permission to retune other losses. Equal numeric weights do not imply equal gradient norms.",
+    "Existing gold/false-versus-EMPTY terms already imply the desired ordering when perfectly satisfied. Direct ranking may be redundant, may conflict with other slot allocations, or may not generalize within26 updates.",
+    "A fresh training control may itself degrade from1823. A gain over that control is not necessarily a gain over the production checkpoint; the gated native216 comparison against1823 remains mandatory.",
+    "Source recovery history, native schedule representation and available-memory differences can silently change training despite equal final steps. The explicit physical and resume admission gates are required, not optional diagnostics."
+  ],
+  "decision_rule": {
+    "command": "bun experiments/tools/decide.mjs ENTRY CONTROL_REPORT TREATMENT_REPORT --test-index INDEX (the runner captures stdout as the result)",
+    "survival": "Test0 survives only when the paired native54 F1 treatment-minus-fresh-control95% interval is wholly above0 and no registered guardrail shows a clear adverse move. All min_effect and tolerance values are0. Only decide.mjs supplies the verdict; diagnostics cannot override a kill.",
+    "production": "Run test1 only after test0 survives. Replace1823 only for a real paired native216 F1 gain over1823 with all guardrails intact and measured gain worth incremental training/engineering cost. No H008 survival or deployment claim exists in this draft.",
+    "kill": "A valid test0 kill rejects this known-false-only, pairwise-softplus, weight0.1, document-normalized, native-joint,26-update loss from1823. It does not prove that every ranking objective, unknown-label policy, schedule or scorer is impossible. Do not extend the run or switch to listwise/unknown suppression after seeing the result; a new mechanism requires a new entry. A test1 kill means no1823 replacement even if the fresh-control screen passed.",
+    "invalid_execution": "Admission, identity, equal-update, physical-plan or recovery failures produce no quality verdict and no admission to tier4. They do not count as evidence for or against the loss."
+  },
+  "review": {
+    "status": "approved",
+    "rounds": [
+      {
+        "verdict": "revise",
+        "record": "CriticH008: unknown exclusion correct; signature F1 kept as utility screen; separate partial-source guards; assignment-exposure evidence in integration admission; output-accounting diagnostics; runner fresh-pair admission must be implemented and reviewed before execution."
+      },
+      {
+        "verdict": "approved",
+        "record": "CriticH008b: loss matches the registered specification (34ab4843, ec0c7aac, 54333a3f, ead2b4ae); zero direct gradients to EMPTY, unknown, other-gold, illegal and invalid rows tested; zero-multiplier control valid (non-finite values rejected; finite control term contributes zero before clipping); fresh-pair admission fail-closed; 80 GB matches the compiled ceiling; exposure real on the integration documents (no ReDocRED there). Executable pinning still required before execution."
+      }
+    ],
+    "notes": "Approved for execution after binary hashes are pinned in a committed revision."
+  },
+  "decision": null,
+  "executable_pins": {
+    "frozen_at": "2026-11-09T01:50:55.687Z",
+    "source_commit": "e3a6cdc0a2b6a8ec2a3afaba1667dab70c6112ed",
+    "source_commit_binding": "The trainer/library-test build remains bound to e3a6cdc0: all 1000 committed Rust, Cargo, vendor and runtime-configuration inventory entries matched its reviewed treatment inventory. Historical inventory tree IDs include pre-commit documentation; they are not claimed to be the final commit tree. The evaluator-only successor has its separate source commit and inventory below.",
+    "original_build_directory": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/h008-source",
+    "frozen_directory": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking",
+    "immutability": "Verified exclusive copies; executable files and bin directory mode0555, options/evidence files mode0444 and evidence directories mode0555. Runner outputs are separate writable destinations.",
+    "binaries": {
+      "prod_train-control": "ec7d2e5f353a5e8075a950fdf5cbd380a6641fc68824f0b43ae9565a148a8d93",
+      "prod_train-treatment": "d43076587a15dcd421b07ac165150d7ef6e2bfb3b663e52b874e3fd0209cdc9e",
+      "eval_modes": "4fcdd6cb75e613473a8326b7bb709bc837e8c177c38953492c150477552cfb9d",
+      "library-tests": "f01a57b5dc95be54a7c39952192877469ef9a0cdc390caa03ab0800d6cfc79b9"
+    },
+    "evaluator": {
+      "frozen_at": "2026-11-09T02:36:05.473Z",
+      "path": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/evaluator-357df4af/eval_modes",
+      "sha256": "4fcdd6cb75e613473a8326b7bb709bc837e8c177c38953492c150477552cfb9d",
+      "source_commit": "357df4af2b958e281494cc25f9f440d42ae9bf69",
+      "source_inventory": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/evaluator-357df4af/source-inventory.json",
+      "source_inventory_sha256": "28f2a293f2dafe4a0b5671241435c9fd7156a43fe765ae9d13e4752cca7ca878",
+      "admission_comparison": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/evaluator-357df4af/endpoint-native54-comparison.json",
+      "admission_comparison_sha256": "2be79e4aa9a1950a97d56ab7798fc5ea4a6b17036839d08b0337f85a325cf978",
+      "admission_report": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/evaluator-357df4af/endpoint-native54.json",
+      "admission_report_sha256": "f843f49f5560583ccf06e6dd8f9e7a909da7c110b89290d2ec73eebc0b95a5da",
+      "admission_result": "Native54 checkpoint1823 existing count/document fields unchanged; tuple credits exactly92 TP/118 FP, no tuple issues. Export adds per-document public emitted byte-span/predicate tuples, production source-target status and evaluator matches/credit without changing scoring or decoding.",
+      "trainer_inventory_unchanged": "357df4af re-exports the existing source_fact_target helper through production_query.rs/production_loop.rs only for evaluator diagnostics; it changes no training behavior. Both exact e3a6cdc0 trainer binaries, their hashes, source inventories and all training settings remain pinned without rebuilding.",
+      "immutability": "Exclusive verified copy; evaluator file and directory mode0555, source/admission evidence files mode0444. Original frozen evaluator remains historical evidence, not an execution action."
+    },
+    "source_inventories": {
+      "path": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/provenance/source-inventories.json",
+      "sha256": "14f72bf4fe0e50e3c73a8d612747c965798b199140cc522c60bd1e6a521672f2",
+      "control_tree": "fb7ba82ef90d36a01b5b2c0cb2da59fe37aa41b4",
+      "treatment_tree": "d3935ca6b7a1c3e4b4d4b5d932bccfa6cd3e9f39",
+      "only_difference": "src/train/production_triplet.rs: const ASSIGNED_GOLD_RANKING_MULTIPLIER: f64 = 0.0; for control versus 1.0 for treatment."
+    },
+    "options": {
+      "path": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/options-1823.json",
+      "sha256": "c58b9adaaa3812eb37aa4d0befea8990545c18a5d2d2f6727e4d35b31ed80d5b"
+    },
+    "admission": {
+      "baseline_source_commit": "2614b7e6b5f128be2d557f0c618bee5943d67723",
+      "baseline_scope": "Full clean-old-baseline integration before the H008 loss/exposure additions; not a claim that the later zero-multiplier control binary ran this suite.",
+      "baseline_directory": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/admission-baseline",
+      "baseline_verification_sha256": "c488e1257348aee9905fb446ed3247294599584d9ad7b318c30ea2be7eeee2a0",
+      "baseline_results_sha256": "a3dd3edd25abba52648f1fb0132b8e69ba6f9cf8683c79b2d2be7f9ee50ac2cf",
+      "baseline_metrics_sha256": "211d72e8ed93261b3927c6d09ccd4b4cc04521b032802339ace76745a66ba68e",
+      "treatment_results": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/provenance/integration-treatment-results.json",
+      "treatment_results_sha256": "3120fdbaa5c702a3fac96c69fde53c59acc60fec80432544625e36b0b2933895",
+      "treatment_metrics": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/provenance/integration-treatment-metrics.json",
+      "treatment_metrics_sha256": "0a32af0e22cd693ddec5f1f227465d6a7884bbc54649527054928a096cbb01cd",
+      "unit_results": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/provenance/unit-results.json",
+      "unit_results_sha256": "acdc2501cffcdc7e97acbe5e031f2da015476479195a8c2a9a7793369219d8fe",
+      "runtime_settings": "/home/christos/dre-scratch/experiments/H008-assigned-gold-retained-false-ranking/provenance/verification-settings.json"
+    },
+    "draft_admission_resolution": "Reviewed source e3a6cdc0 implements deferred fresh-control publication, full-width native paired-state/schedule equality, exact per-update physical-plan admission and zero-new-recovery gates. CriticH008b approved these before this pin revision. Historical draft_admission text is retained as the audit record, not an outstanding runner workaround."
+  },
+  "revisions": [
+    {
+      "at": "2026-11-09T00:00:00Z",
+      "before_any_treatment_result": true,
+      "changes": [
+        "Initial uncommitted H008 draft on restored pointer-head architecture; choose pairwise known-false-only ranking, existing0.1 weight and26 fresh updates per arm.",
+        "Skip an invalid scalar-reranker falsifier, require integration admission and record actual historical cost evidence.",
+        "Register prospective fresh-control pairing, zero new recovery, separate REDFM/ReDocRED guards and gated native216-versus1823 production comparison; disclose current runner admission gaps."
+      ],
+      "reason": "Requested design draft only; no implementation, probe, result, approval or registration commit."
+    },
+    {
+      "before_any_result": true,
+      "change": "Applied CriticH008 required edits verbatim (signature, guardrails, test0 interpretation, preconditions, diagnostics; test1 diagnostics)."
+    },
+    {
+      "before_any_result": true,
+      "change": "Training allocation limit 90 GB -> 80 GB (default) in both arms (3 occurrences).",
+      "reason": "The 90 GB value was inherited from H006, where it worked around allocator page retention. Commit 2614b7e6 releases unused pages after each optimizer step: on checkpoint 1823 committed memory is 2.5 GB between updates with a ~39 GB update peak, so the default limit has ample headroom and needs no vendor ceiling change."
+    },
+    {
+      "at": "2026-11-09T01:50:55.687Z",
+      "before_any_result": true,
+      "change": "Freeze and verify all executable SHA256 identities, options bytes, reviewed source inventories and existing baseline/treatment admission evidence; pin trainer and evaluator identities in both registered tests.",
+      "reason": "Pre-result executable/provenance admission only. No hypothesis, measurement, cohort, objective, weight, update count, memory setting or decision gate changes; no H008 probe or quality evaluation has run."
+    },
+    {
+      "at": "2026-11-09T02:36:05.473Z",
+      "before_any_treatment_result": true,
+      "change": "Replace only evaluator execution paths/hash/source identity with frozen tuple-export evaluator357df4af after count-preserving native54 admission. Preserve original dry-run evidence and all trainer/options/source pins.",
+      "reason": "Required registered emitted-tuple/source-target/evaluator-scored output accounting was unavailable in the first frozen evaluator. This diagnostics-only export and helper re-export do not change the hypothesis, training behavior, measurement semantics, cohort, objective, dose, update count, memory or decision gates. No H008 training arm or treatment quality result exists."
+    },
+    {
+      "before_any_result": true,
+      "measurement_change": false,
+      "change": "diagnostics.required[2]: margin percentiles on training data replaced by the already-logged mean unweighted pairwise softplus per update and source.",
+      "reason": "Pinned trainers (e3a6cdc0) log counts and the mean unweighted softplus, not raw margins. Rebuilding and re-pinning trainers only to add margin percentiles would not change the decision; the diagnostic only explains exposure."
+    },
+    {
+      "before_any_result": true,
+      "measurement_change": false,
+      "change": "schedule.physical_conditions: per-update peak allocation replaced by the trainer-logged process-lifetime high-water peak; decision_rule.command corrected to the real decide.mjs interface (--test-index; stdout captured by the runner).",
+      "reason": "Literal mismatches with the pinned trainers and decide.mjs found by the pre-run audit; neither changes the decision rule or any gate."
+    }
+  ]
+}

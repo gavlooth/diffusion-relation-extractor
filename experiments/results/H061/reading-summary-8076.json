@@ -1,0 +1,162 @@
+{
+ "step": 8076,
+ "documents": [
+  {
+   "id": "689985-0",
+   "source": "redfm",
+   "labelled": 2,
+   "labelled_over_pi": 8.9,
+   "free_mean_8064": 95.6,
+   "free_mean_8076": 37.3,
+   "seconds": 25.9
+  },
+  {
+   "id": "987366",
+   "source": "sredfm",
+   "labelled": 6,
+   "labelled_over_pi": 30.6,
+   "free_mean_8064": 104.8,
+   "free_mean_8076": 27.1,
+   "seconds": 12.8
+  },
+  {
+   "id": "Association of Australian Artistes",
+   "source": "redocred",
+   "labelled": 12,
+   "labelled_over_pi": 12,
+   "free_mean_8064": 82.6,
+   "free_mean_8076": 21.6,
+   "seconds": 11.7
+  },
+  {
+   "id": "Nicky Ladanowski",
+   "source": "redocred",
+   "labelled": 46,
+   "labelled_over_pi": 46,
+   "free_mean_8064": 79.3,
+   "free_mean_8076": 21.3,
+   "seconds": 19.2
+  }
+ ],
+ "mean_free_list": 26.8,
+ "full_table": "run (mean free list under 60)",
+ "stop_gate": {
+  "h053_8053_8064": [
+   -1.177,
+   -1.253,
+   -1.26,
+   -1.33,
+   -1.305,
+   -1.322,
+   -1.33,
+   -1.34,
+   -1.32,
+   -1.36,
+   -1.384,
+   -1.375
+  ],
+  "run3_8065_8076": [
+   -1.367,
+   -1.273,
+   -1.334,
+   -1.119,
+   -1.347,
+   -1.3,
+   -1.112,
+   -1.191,
+   -1.136,
+   -1,
+   -0.651,
+   -0.825
+  ],
+  "run4": [
+   -1.361,
+   -1.301,
+   -1.332,
+   -1.279,
+   -1.35,
+   -1.296,
+   -1.149,
+   -1.19,
+   -1.149,
+   -0.992,
+   -0.798,
+   -0.83
+  ]
+ },
+ "steps": [
+  {
+   "step": 8065,
+   "loss": 2.273,
+   "stop_gate_mean": -1.361,
+   "seconds": 105
+  },
+  {
+   "step": 8066,
+   "loss": 3.087,
+   "stop_gate_mean": -1.301,
+   "seconds": 146
+  },
+  {
+   "step": 8067,
+   "loss": 2.316,
+   "stop_gate_mean": -1.332,
+   "seconds": 106
+  },
+  {
+   "step": 8068,
+   "loss": 2.398,
+   "stop_gate_mean": -1.279,
+   "seconds": 115
+  },
+  {
+   "step": 8069,
+   "loss": 1.788,
+   "stop_gate_mean": -1.35,
+   "seconds": 423
+  },
+  {
+   "step": 8070,
+   "loss": 1.892,
+   "stop_gate_mean": -1.296,
+   "seconds": 240
+  },
+  {
+   "step": 8071,
+   "loss": 3.112,
+   "stop_gate_mean": -1.149,
+   "seconds": 90
+  },
+  {
+   "step": 8072,
+   "loss": 2.436,
+   "stop_gate_mean": -1.19,
+   "seconds": 102
+  },
+  {
+   "step": 8073,
+   "loss": 1.228,
+   "stop_gate_mean": -1.149,
+   "seconds": 638
+  },
+  {
+   "step": 8074,
+   "loss": 2.424,
+   "stop_gate_mean": -0.992,
+   "seconds": 65
+  },
+  {
+   "step": 8075,
+   "loss": 2.554,
+   "stop_gate_mean": -0.798,
+   "seconds": 71
+  },
+  {
+   "step": 8076,
+   "loss": 2.046,
+   "stop_gate_mean": -0.83,
+   "seconds": 126
+  }
+ ],
+ "events": []
+}

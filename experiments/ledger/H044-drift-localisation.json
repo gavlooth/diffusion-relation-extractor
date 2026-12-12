@@ -1,0 +1,1399 @@
+{
+  "id": "H044-drift-localisation",
+  "created": "2026-11-18T06:09:53Z",
+  "status": "approved",
+  "claim": "GUESS: the unlabelled-slot EMPTY collapse between 7992 and 8160 sits mainly in the intrinsic circuit tables (initial_log_weights and transition_log_weights, 4,160 floats) rather than in the neural parameters, and a single Eq. 9 update of those tables at 7992 already lowers EMPTY share while the clipped neural AdamW step does not. Diagnostic localisation only; no mechanism, training run or deployment follows from it.",
+  "mechanism": "Plan steps 2 and 2b (.agents/collapse-fix-plan-20261118.md; diagnosis .agents/astra-collapse-diagnosis-20261118.md). Intrinsic tables are updated by exact Eq. 9 dual flow (alpha 0.05, base-chain reach, no momentum) from flows that sum over slots and microbatches and scale with the objective (sensitivity factors 3.2 per initial and 51.2 per transition entry at uniform K64), and the neural step is unaffected by those magnitudes because AdamW normalizes it and the global clip bounds it; at 8051 the pre-clip norm was 222,891. An intrinsic state has no fixed EMPTY meaning, so the tables can only be localised by measurement. Step 2: forward-only 2x2 swap. Load 7992 (pinned best-7992) and 8160 (completion-loop current); build two hybrids that exchange only the two intrinsic table parameters. On the frozen 10-batch cohort (draw steps 8000 + batch), run each model's own detached all-hidden circuit and compute the exact EMPTY mass on unlabelled slots, conditioned on 7992's own matched event per microbatch (identical B, owners and source supports for all four models) and also with that event removed (root prior only). Step 2b: at 7992 take the next native batch from the saved loader cursor (production update 7993), compute the production objective split into parts (direct branch with its flows, own branch with its flows, explicit negatives with their flows, remaining auxiliaries without flows; part all = the production update), and apply in memory either the neural-only step (production clip_neural_gradients, AdamW with the saved 7992 moments and the 7993 learning rate) or the intrinsic-only Eq. 9 step; measure each updated model with 7992's matched event fixed, on the update batch and (part all) the cohort. The same instrument also reports the production clip norm with and without intrinsic adjoints for each part (plan step 5). Instrument: test native_drift_localisation_diagnostic built from drift-localisation-build 29e5ab6 (src 5419dcc: diagnostics plus test-only rollout hooks that select an objective part and its flows; crates/ identical to the production-equivalent 60ab81e runtime, without H041). No bundle, optimizer state or production file is written. D1-D10: nothing in the model, objective, extraction or training changes; this is measurement only.",
+  "signature": [
+    {
+      "metric": "completion:unknown_empty_share",
+      "direction": "down",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "measurement": {
+    "cohort": "/home/christos/dre-scratch/completion-loop-20261117/cohort-shaped.json (SHA256 297a2f6e...1947): 573 documents with at least one unlabelled slot under 7992 matching. Update batch: next native batch after the 7992 cursor, batch SHA 25d0aa78f2e12f04d1ff775d3d572054531c4094b511dff6256896efee2b31a5, 88 documents with at least one unlabelled slot (CPU preparation /home/christos/dre-scratch/experiments/H044-drift-localisation/raw/update-batch.json; the GPU run refuses a different batch).",
+    "metric": "completion:unknown_empty_share per document = exact EMPTY mass summed over the unlabelled slots of the 7992 matched event divided by their count. Law matched_7992_event_v1 mixes per-root EMPTY probabilities by the root posterior after that event; matched_7992_event_removed_v1 by the root prior. gold_event_sha256 binds the record and the instrument digest of gold fact identities; matching_sha256 binds the fixed slot assignment, identical across arms.",
+    "decision_rule": "Use decide.mjs paired canonical-document bootstrap (2000 resamples, seed 20261106). First interpret test 21: unless it SURVIVES, report 'checkpoint drop not established under fixed 7992 matching'; report all signed contrasts and intervals, but do not calculate transferred shares, localize the historical drop, or select a step-3 entry. If test 21 SURVIVES, tables carry more of the drop when tests 0, 1 and 5 SURVIVE; neural parameters carry more when tests 2, 3 and 4 SURVIVE; otherwise report mixed or unresolved effects. Report transferred shares as the point estimates of tests 0 and 2 divided by test 21's point estimate. Failure to detect either transfer is not itself proof of interaction. Tests 6-9 describe event-removed effects. Tests 10-18 describe update-batch effects; tests 19-20 describe cohort effects. Report every signed estimate and interval; KILLED means no detected fall, not equivalence or absence of an effect. Opposite-direction tests 4 and 5 are alternative classifications, not jointly required gates. Select step 3 only when the established fixed-event localization and the corresponding all-objective single-update effect agree; otherwise report disagreement without selecting an entry.",
+    "offline_check": "H043 baseline at 7992 (old instrument, own matching): document-mean EMPTY share 0.9666; 8160 0.0526 (paired difference -0.914, CI [-0.922, -0.905]). The early arm of this run must reproduce 7992 within float noise of the 60ab81e runtime, and the 8160 arm conditioned on 7992's event is new.",
+    "costs": "Bounds from measured costs: completion-loop 1,761 s for 20 cohort-batch forward+backward passes (88 s each); production update 7993 326 s cold. Swap: 4 models x 10 forward-only batch passes <= 3,520 s (59 min), limit 7,200 s. Update: 5 part updates x 326 s + 10 update-batch forwards x 326 s + 3 cohort measurements x 880 s <= 7,530 s (126 min), limit 15,000 s."
+  },
+  "confounders": [
+    "Production now trains with the frozen 7992 teacher (restarted 2026-11-18); each GPU run needs a short pause coordinated with Main: systemctl --user stop dre-shared-scorer-20261101.service, run under runner.lock with --service-owned-by-caller, then start it and confirm a new update. The swap runs first; Main decides whether 2b is worth its pause after the swap results.",
+    "A swap measures where the checkpoint difference sits, not which update caused it; 2b measures one pre-onset update, not the 168 that followed. Steps 2 and 2b can disagree.",
+    "Hybrids combine tables and neural generators that were never trained together; a large interaction effect makes the per-block transfer shares hard to read, and is reported as such.",
+    "Conditioning all arms on 7992's matched event fixes B and the unlabelled slots; 8160 under its own matching was measured in H043 and is not repeated here.",
+    "The update-batch measurement uses the documents the update trained on; the cohort shows the same update on other training documents. Neither is held-out quality.",
+    "Plans come from triplet_plans without the production allocation-recovery constraints; the part all objective is compared with production's logged 7993 loss 528.769 as an implementation check.",
+    "Neural-only and intrinsic-only steps are not additive with each other or across parts (clipping, AdamW and Eq. 9 are nonlinear); each part is reported separately, never summed.",
+    "GPU arithmetic is not bit-deterministic; the bootstrap covers documents, not repeated runs."
+  ],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 60,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 573,
+      "purpose": "Late (8160) intrinsic tables in the early (7992) model lower EMPTY share, with the 7992 matched event.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "early",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "early-neural+late-tables",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 573,
+      "purpose": "Early intrinsic tables in the late model raise EMPTY share, with the 7992 matched event.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "late",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "late-neural+early-tables",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 573,
+      "purpose": "Late neural parameters with the early tables lower EMPTY share against the early model, with the 7992 matched event.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "early",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "late-neural+early-tables",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 573,
+      "purpose": "Early neural parameters with the late tables raise EMPTY share against the late model, with the 7992 matched event.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "late",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "early-neural+late-tables",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 573,
+      "purpose": "Hybrid contrast: late neural + early tables has lower EMPTY share than early neural + late tables (the neural block carries more of the drop).",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "early-neural+late-tables",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "late-neural+early-tables",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 573,
+      "purpose": "Hybrid contrast: late neural + early tables has higher EMPTY share than early neural + late tables (the intrinsic tables carry more of the drop).",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "early-neural+late-tables",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "late-neural+early-tables",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_removed_v1",
+        "treatment": "matched_7992_event_removed_v1"
+      },
+      "cohort_document_count": 573,
+      "purpose": "Late (8160) intrinsic tables in the early (7992) model lower EMPTY share, with the 7992 matched event removed (root prior only).",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "early",
+          "--event",
+          "removed",
+          "--population",
+          "cohort"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "early-neural+late-tables",
+          "--event",
+          "removed",
+          "--population",
+          "cohort"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_removed_v1",
+        "treatment": "matched_7992_event_removed_v1"
+      },
+      "cohort_document_count": 573,
+      "purpose": "Early intrinsic tables in the late model raise EMPTY share, with the 7992 matched event removed (root prior only).",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "late",
+          "--event",
+          "removed",
+          "--population",
+          "cohort"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "late-neural+early-tables",
+          "--event",
+          "removed",
+          "--population",
+          "cohort"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_removed_v1",
+        "treatment": "matched_7992_event_removed_v1"
+      },
+      "cohort_document_count": 573,
+      "purpose": "Late neural parameters with the early tables lower EMPTY share against the early model, with the 7992 matched event removed (root prior only).",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "early",
+          "--event",
+          "removed",
+          "--population",
+          "cohort"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "late-neural+early-tables",
+          "--event",
+          "removed",
+          "--population",
+          "cohort"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_removed_v1",
+        "treatment": "matched_7992_event_removed_v1"
+      },
+      "cohort_document_count": 573,
+      "purpose": "Early neural parameters with the late tables raise EMPTY share against the late model, with the 7992 matched event removed (root prior only).",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "late",
+          "--event",
+          "removed",
+          "--population",
+          "cohort"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "early-neural+late-tables",
+          "--event",
+          "removed",
+          "--population",
+          "cohort"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 130,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 88,
+      "purpose": "Single in-memory intrinsic-only update at 7992 from the all objective part lowers EMPTY share on the update batch's own documents.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "baseline",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "intrinsic-all",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 88,
+      "purpose": "Single in-memory neural-only update at 7992 from the all objective part lowers EMPTY share on the update batch's own documents.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "baseline",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "neural-all",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 88,
+      "purpose": "Single in-memory intrinsic-only update at 7992 from the direct objective part lowers EMPTY share on the update batch's own documents.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "baseline",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "intrinsic-direct",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 88,
+      "purpose": "Single in-memory intrinsic-only update at 7992 from the own objective part lowers EMPTY share on the update batch's own documents.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "baseline",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "intrinsic-own",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 88,
+      "purpose": "Single in-memory intrinsic-only update at 7992 from the negative objective part lowers EMPTY share on the update batch's own documents.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "baseline",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "intrinsic-negative",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 88,
+      "purpose": "Single in-memory neural-only update at 7992 from the direct objective part lowers EMPTY share on the update batch's own documents.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "baseline",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "neural-direct",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 88,
+      "purpose": "Single in-memory neural-only update at 7992 from the own objective part lowers EMPTY share on the update batch's own documents.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "baseline",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "neural-own",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 88,
+      "purpose": "Single in-memory neural-only update at 7992 from the negative objective part lowers EMPTY share on the update batch's own documents.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "baseline",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "neural-negative",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 88,
+      "purpose": "Single in-memory neural-only update at 7992 from the auxiliary objective part lowers EMPTY share on the update batch's own documents.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "baseline",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 88,
+        "args": [
+          "--arm",
+          "neural-auxiliary",
+          "--event",
+          "matched",
+          "--population",
+          "update-batch"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 573,
+      "purpose": "Single in-memory intrinsic-only update at 7992 (all parts) lowers EMPTY share on the frozen cohort.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "baseline",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "intrinsic-all",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "model"
+      ],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 573,
+      "purpose": "Single in-memory neural-only update at 7992 (all parts) lowers EMPTY share on the frozen cohort.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "baseline",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": [
+          "--arm",
+          "neural-all",
+          "--event",
+          "matched",
+          "--population",
+          "cohort"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": ["model"],
+      "completion_laws": {
+        "control": "matched_7992_event_v1",
+        "treatment": "matched_7992_event_v1"
+      },
+      "cohort_document_count": 573,
+      "purpose": "Establish the 7992-to-8160 EMPTY-share drop under the fixed 7992 matched event before interpreting block transfers.",
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "runs_regardless_of": [0,1,2,3,4,5,6,7,8,9],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": ["--arm","early","--event","matched","--population","cohort"]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-localisation-eval.mjs",
+        "documents": 573,
+        "args": ["--arm","late","--event","matched","--population","cohort"]
+      }
+    }
+  ],
+  "decision_rule": {
+    "command": "Run batch-swap.json containing tests 0-9 and 21; interpret test 21 before localization. Run batch-update.json containing tests 10-20 only if Main grants that pause. Verdicts come from decide.mjs through runner.mjs.",
+    "notes": "Verdicts only from decide.mjs via runner.mjs; the localisation reading follows measurement.decision_rule."
+  },
+  "review": {
+    "status": "approved",
+    "notes": "falsification-critic CriticH044 reviewed 96d08ed: REVISE with one invalidating gap (no test of early versus late under the fixed 7992 event, so transfers could be read against an absent drop). Applied exactly as given: test 21 (paired native-endpoint contrast early vs late, matched 7992 event, from the swap rows already produced; no extra GPU work), the replacement measurement.decision_rule that reads test 21 first, and the replacement decision_rule.command. Main directed no further review round."
+  },
+  "decision": {
+    "computed_by": "experiments/tools/decide.mjs (verdicts copied unchanged from the host decision files; the runner ran the entry as a draft, so registered_entry_commit is null in every decision)",
+    "completed_evidence": "experiments/results/H044-drift-localisation.json",
+    "run": "H047 pause A, 2026-11-18 09:35-09:45 +01:00, swap rerun with the memory fix (43dc0ec); 573 documents, 2000 paired canonical-document percentile bootstrap resamples, seed 20261106",
+    "verdicts": {
+      "0": {"verdict": "KILLED", "point_estimate": 0.000006242235680797847, "ci95": [0.000004757898401300253, 0.00000796621943612574], "decision_sha256": "488cc85eeea26aee0032020ce67667e04b250b0c1d97b002ba6929154fbae3dc"},
+      "1": {"verdict": "KILLED", "point_estimate": -0.000088663836970794, "ci95": [-0.00010467564525314075, -0.000073658768771526], "decision_sha256": "5293cd2e9b0a4a185fba9a11c980b277a0ed4d47c3270c56525de2b033872397"},
+      "2": {"verdict": "SURVIVES", "point_estimate": -0.9141550070219252, "ci95": [-0.9219269693326796, -0.9053237164018968], "decision_sha256": "c1be88f789cd555e14aff9291bcec3a250d3dd1d00cba57dbcb2c31073c776b3"},
+      "3": {"verdict": "SURVIVES", "point_estimate": 0.9140725854206352, "ci95": [0.9052379551981452, 0.9218513934298321], "decision_sha256": "1b9a5d05fc61ce5e05e645a18bad08e32866f1cf618f25dcc07e98bba7fd1e5e"},
+      "4": {"verdict": "SURVIVES", "point_estimate": -0.914161249257606, "ci95": [-0.9219334328517389, -0.9053295599552792], "decision_sha256": "ca28fc9b09291155065582af64e20a46f839c2febde05875c7ca85eee5aa320f"},
+      "5": {"verdict": "KILLED", "point_estimate": -0.914161249257606, "ci95": [-0.9219334328517389, -0.9053295599552792], "decision_sha256": "fbb6d2901a7b5877dc67d7c57039bdc0a462760321618f90669540762105fc21"},
+      "6": {"verdict": "KILLED", "point_estimate": 0.000006241781636107113, "ci95": [0.000004757528728346894, 0.000007964885157074606], "decision_sha256": "729ace0fc7097b4b91481cfc4ce44196447723f8a72d16958bb2b4b059cff4f7"},
+      "7": {"verdict": "KILLED", "point_estimate": -0.00008865614744818506, "ci95": [-0.00010466414204007065, -0.00007365356765336069], "decision_sha256": "68766701e73dcdb84903378a0308ef3ba0c21c7fa92b92e4b33f669ebc0d5866"},
+      "8": {"verdict": "SURVIVES", "point_estimate": -0.9141550096272967, "ci95": [-0.9219269745556007, -0.9053237181447538], "decision_sha256": "f519d9f41a2cac7498c95b204e6f4609262a692836398b4af83c00681504291e"},
+      "9": {"verdict": "SURVIVES", "point_estimate": 0.9140725952614847, "ci95": [0.9052379660761359, 0.9218514037980418], "decision_sha256": "5dfec00174cd4db502fb28a49e200cd19c6f1557a54fbd9fbf15e7f63f5edd4c"},
+      "21": {"verdict": "SURVIVES", "point_estimate": -0.9140663431849544, "ci95": [-0.9218449299107728, -0.9052321116447628], "decision_sha256": "b3ca923840784bcd9530beec4f056999dc1c8b27846628e61d8d48bb7f390fe5"}
+    },
+    "decision_paths": "/home/christos/dre-scratch/experiments/H044-drift-localisation/test-N/decision.json",
+    "not_run": "tests 10-20 (split single update at 7992)",
+    "reading": "Test 21: under the fixed 7992 event the 7992-to-8160 EMPTY-share drop is 0.914 (95% CI 0.905-0.922). Swapping the intrinsic tables moves EMPTY share by at most 0.0001 in either direction, with or without the matched event (tests 0, 1, 6, 7 KILLED; tests 1 and 7 move 0.00009 against the predicted direction). Swapping the neural parameters carries the whole drop (tests 2, 3, 8, 9 SURVIVE), and the hybrid contrast puts it in the neural block (test 4 SURVIVES, test 5 KILLED). The claim that the drop sits mainly in the intrinsic tables is refuted; the checkpoint difference sits in the neural parameters. Which update pushes it (tests 10-20) is still open.",
+    "criteria_changed": false
+  }
+}

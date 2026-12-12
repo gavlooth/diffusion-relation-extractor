@@ -1,0 +1,370 @@
+{
+  "id": "H030-reviewer-training-error",
+  "test_index": 1,
+  "tier": 1,
+  "verdict": "SURVIVES",
+  "reasons": [
+    "all predicted signatures pass and no guardrail fails"
+  ],
+  "cohort_sha256": "55211720a3c2587fe71a4ec5f0f69eaf097a35431abae131b2af0d8402cde40b",
+  "n_documents": 750,
+  "bootstrap": {
+    "applied": false,
+    "reason": "reviewer_false_contamination uses analytic sampling intervals, not document resampling",
+    "confidence": 0.95
+  },
+  "signature": [
+    {
+      "metric": "reviewer_false_contamination",
+      "sources": [
+        "redfm"
+      ],
+      "languages": [
+        "de",
+        "en",
+        "es",
+        "fr",
+        "it"
+      ],
+      "direction": "down",
+      "control": 0.08392094381851979,
+      "treatment": 0.045628136191770155,
+      "point_estimate": -0.038292807626749636,
+      "ci95": [
+        -0.052451514002100776,
+        -0.00828829197155928
+      ],
+      "contamination": {
+        "point_estimate": 0.045628136191770155,
+        "ci95": [
+          0.031469429816419016,
+          0.07563265184696051
+        ]
+      },
+      "decision_scope": "Conditional hypothesis using fixed observed H029 point rates, not an owner-set training approval threshold or a language eligibility rule. Zero observed support does not establish zero population support.",
+      "zero_support_languages": [
+        "de",
+        "it"
+      ],
+      "true_acceptance": {
+        "point_estimate": 0.66,
+        "ci95": [
+          0.5806776148584302,
+          0.7233575894914978
+        ]
+      },
+      "false_rejection": {
+        "point_estimate": 0.3333333333333333,
+        "ci95": [
+          0.2705663794545961,
+          0.4127810450929741
+        ]
+      },
+      "descriptive_interval": {
+        "confidence": 0.95,
+        "method": "equal_language_weighted_wilson_mover",
+        "adjustment": "none",
+        "cell_method": "two-sided Wilson score, z=1.959963984540054",
+        "pooling": "q=sum(w*q_i); [q-sqrt(sum(w^2*(q_i-L_i)^2)), q+sqrt(sum(w^2*(U_i-q_i)^2))], clipped to [0,1]; w=1/languages; single cell uses Wilson directly",
+        "difference": "acceptance CI endpoints minus fixed gate",
+        "false_rejection": "unsupported/n, with the same marginal Wilson/MOVER construction; uncertain and no_verdict are not unsupported",
+        "scope": "Approximate marginal 95% coverage for independent binomial language cells, conditional on fixed H029 baselines and language weights; not simultaneous across tests. No document clustering, reviewer bias, baseline uncertainty, or checkpoint-transfer uncertainty is covered."
+      },
+      "totals": {
+        "n": 150,
+        "supported": 99,
+        "unsupported": 50,
+        "uncertain": 1,
+        "no_verdict": 0
+      },
+      "cells": [
+        {
+          "n": 30,
+          "supported": 18,
+          "unsupported": 11,
+          "uncertain": 1,
+          "no_verdict": 0,
+          "source": "redfm",
+          "language": "de",
+          "weight": 0.2,
+          "true_acceptance": {
+            "point_estimate": 0.6,
+            "ci95": [
+              0.42320360253322475,
+              0.7540937188319815
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.36666666666666664,
+            "ci95": [
+              0.21873920806100708,
+              0.5448643634520511
+            ]
+          },
+          "baseline": {
+            "source": "redfm",
+            "language": "de",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          "false_mass": {
+            "point_estimate": 0,
+            "ci95": [
+              0,
+              0
+            ],
+            "identified": true,
+            "zero_support_note": "For q>0, h=0 is strictly conditional on fixing the observed H029 s=0. Noisy zero support is not proof of zero contamination and does not exclude this language from training."
+          }
+        },
+        {
+          "n": 30,
+          "supported": 22,
+          "unsupported": 8,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "redfm",
+          "language": "en",
+          "weight": 0.2,
+          "true_acceptance": {
+            "point_estimate": 0.7333333333333333,
+            "ci95": [
+              0.555520383048111,
+              0.8581733668040368
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.26666666666666666,
+            "ci95": [
+              0.14182663319596317,
+              0.4444796169518888
+            ]
+          },
+          "baseline": {
+            "source": "redfm",
+            "language": "en",
+            "supported_share": 0.201980198019802,
+            "unsupported_share": 0.649009900990099
+          },
+          "false_mass": {
+            "point_estimate": 0.07344734473447347,
+            "ci95": [
+              0.03338040140313957,
+              0.16160717731924013
+            ],
+            "identified": true
+          }
+        },
+        {
+          "n": 30,
+          "supported": 17,
+          "unsupported": 13,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "redfm",
+          "language": "es",
+          "weight": 0.2,
+          "true_acceptance": {
+            "point_estimate": 0.5666666666666667,
+            "ci95": [
+              0.3919730700081361,
+              0.7262251442353347
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.43333333333333335,
+            "ci95": [
+              0.2737748557646652,
+              0.6080269299918639
+            ]
+          },
+          "baseline": {
+            "source": "redfm",
+            "language": "es",
+            "supported_share": 0.10555555555555556,
+            "unsupported_share": 0.8944444444444445
+          },
+          "false_mass": {
+            "point_estimate": 0.08071895424836602,
+            "ci95": [
+              0.039792696833444725,
+              0.16373732100191957
+            ],
+            "identified": true
+          }
+        },
+        {
+          "n": 30,
+          "supported": 21,
+          "unsupported": 9,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "redfm",
+          "language": "fr",
+          "weight": 0.2,
+          "true_acceptance": {
+            "point_estimate": 0.7,
+            "ci95": [
+              0.5212421254128504,
+              0.8333525173175619
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.3,
+            "ci95": [
+              0.16664748268243793,
+              0.47875787458714947
+            ]
+          },
+          "baseline": {
+            "source": "redfm",
+            "language": "fr",
+            "supported_share": 0.11206896551724138,
+            "unsupported_share": 0.8879310344827587
+          },
+          "false_mass": {
+            "point_estimate": 0.048029556650246316,
+            "ci95": [
+              0.02241069727657216,
+              0.1029346960315581
+            ],
+            "identified": true
+          }
+        },
+        {
+          "n": 30,
+          "supported": 21,
+          "unsupported": 9,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "redfm",
+          "language": "it",
+          "weight": 0.2,
+          "true_acceptance": {
+            "point_estimate": 0.7,
+            "ci95": [
+              0.5212421254128504,
+              0.8333525173175619
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.3,
+            "ci95": [
+              0.16664748268243793,
+              0.47875787458714947
+            ]
+          },
+          "baseline": {
+            "source": "redfm",
+            "language": "it",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          "false_mass": {
+            "point_estimate": 0,
+            "ci95": [
+              0,
+              0
+            ],
+            "identified": true,
+            "zero_support_note": "For q>0, h=0 is strictly conditional on fixing the observed H029 s=0. Noisy zero support is not proof of zero contamination and does not exclude this language from training."
+          }
+        }
+      ],
+      "baseline": {
+        "supported_share": 0.08392094381851979,
+        "unsupported_share": 0.8862770759834604,
+        "rows": [
+          {
+            "source": "redfm",
+            "language": "de",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          {
+            "source": "redfm",
+            "language": "en",
+            "supported_share": 0.201980198019802,
+            "unsupported_share": 0.649009900990099
+          },
+          {
+            "source": "redfm",
+            "language": "es",
+            "supported_share": 0.10555555555555556,
+            "unsupported_share": 0.8944444444444445
+          },
+          {
+            "source": "redfm",
+            "language": "fr",
+            "supported_share": 0.11206896551724138,
+            "unsupported_share": 0.8879310344827587
+          },
+          {
+            "source": "redfm",
+            "language": "it",
+            "supported_share": 0,
+            "unsupported_share": 1
+          }
+        ],
+        "aggregation": "equal candidate quota weight per explicitly selected language, including observed zero-support languages",
+        "method": "fixed_H029_last_step_weighted_point",
+        "uncertainty_note": "H029 validation at an older checkpoint is fixed here; baseline sampling uncertainty and transfer to training are not covered."
+      },
+      "bound": {
+        "cell_formula": "h_i=min(u_i,s_i*(1-q_i)/q_i); q_i=0 gives u_i",
+        "cell_interval": "[h_i(Wilson upper), h_i(Wilson lower)], capped to [0,u_i]",
+        "source_formula": "c=sum(w_i*h_i)/sum(w_i*u_i); w_i=1/languages",
+        "comparison": "c < S, where S=sum(w_i*s_i); down signature requires shifted CI upper < 0",
+        "false_mass": {
+          "point_estimate": 0.04043917112661716,
+          "ci95": [
+            0.027890634240562567,
+            0.06703148552779922
+          ]
+        },
+        "unsupported_mass": 0.8862770759834604,
+        "interpretation": "Conditional model-based false-mass bound relative to baseline unsupported mass; uncertain baseline mass is excluded. Observed zero-support languages remain included, with h=0 for q>0 only under the fixed observed s=0 assumption; q=0 remains unidentifiable and uses the worst-case cap u. This is not training approval or a language eligibility rule."
+      },
+      "interval": {
+        "confidence": 0.95,
+        "method": "equal_language_transformed_wilson_mover",
+        "adjustment": "none",
+        "cell_method": "two-sided Wilson score, z=1.959963984540054",
+        "pooling": "H=sum(w*h_i); [H-sqrt(sum(w^2*(h_i-h_lower_i)^2)), H+sqrt(sum(w^2*(h_upper_i-h_i)^2))] divided by sum(w*u_i), clipped to [0,1]; single cell uses transformed Wilson directly",
+        "difference": "contamination interval endpoints minus fixed S=sum(w*s_i)",
+        "scope": "Approximate conditional model-based uncertainty from independent binomial language cells with fixed H029 baselines and quota weights. Not a joint, simultaneous, or full 95% bound on actual contamination. Does not cover baseline uncertainty, reviewer bias, document clustering, checkpoint transfer, or model-assumption error."
+      },
+      "uncertain_interpretation": "uncertain and no_verdict are not supported",
+      "aggregation": "equal-quota stratified false mass / equal-quota unsupported mass minus equal-quota supported share",
+      "bootstrap": {
+        "applied": false,
+        "reason": "analytic Wilson/MOVER intervals, not document resampling"
+      },
+      "min_effect": 0,
+      "passed": true,
+      "reasons": []
+    }
+  ],
+  "guardrails": [],
+  "entry_commit": "727e3a25ef044368fcb4a914648054f0e198ecc7",
+  "entry_sha256": "7d60b92d7eb189bf7f9f6981253c0190f1cb71803ca77ff454fccc1521e06210",
+  "report_inventory": {
+    "control": {
+      "sha256": "8ab8e5467cee945e8285bcaa9c5c9c12d816816da8177955f5bd0f792a610ba3",
+      "evaluator_sha256": "2457a97fc99f43d88648f5fdb28e5401ea43a726792da6c9fa6679a03eafb5f9",
+      "model_sha256": "f4754cb7553b75580835cf88ee0994ef3e7b37d34794bb8eb058996b7d02b147",
+      "cohort_sha256": "55211720a3c2587fe71a4ec5f0f69eaf097a35431abae131b2af0d8402cde40b"
+    },
+    "treatment": {
+      "sha256": "8ab8e5467cee945e8285bcaa9c5c9c12d816816da8177955f5bd0f792a610ba3",
+      "evaluator_sha256": "2457a97fc99f43d88648f5fdb28e5401ea43a726792da6c9fa6679a03eafb5f9",
+      "model_sha256": "f4754cb7553b75580835cf88ee0994ef3e7b37d34794bb8eb058996b7d02b147",
+      "cohort_sha256": "55211720a3c2587fe71a4ec5f0f69eaf097a35431abae131b2af0d8402cde40b"
+    }
+  },
+  "reports": {
+    "control": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/test-1/control/report.json",
+    "treatment": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/test-1/treatment/report.json"
+  },
+  "decided_at": "2026-11-15T09:53:46.368Z"
+}

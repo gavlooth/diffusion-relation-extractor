@@ -1,0 +1,108 @@
+{
+  "id": "H066-slots-close-survival",
+  "created": "2026-11-24T00:00:00Z",
+  "revised": "2026-11-24, after the second critic review (H066Critic2, revise), before any run. Taken from that review, reworded: claim, candidates.closed_anywhere, no_effect, tests[0].calculation, dump_requirements and cost_handling. The build rule is withdrawn: H066 makes no build decision; the Re-DocRED slot-volume ratio is reported with its paired interval (slot_volume_comparison). The label-free ranking is dropped (see review notes). Signature and guardrails unchanged. Earlier the same day: first critic review (H066Critic: label-assisted contrast, distinct inclusion, per-source guardrails, one contrast in decide.mjs, 400-document vector pass removed); before review: saved-decode test moved to unavailable_measurements.",
+  "status": "withdrawn",
+  "not_run": "Not run and not to be run as registered (Main, 2026-11-24); no verdict is recorded. Reasons: the frame dump needs two new exact chain queries, judge-class tuple sets and their exactness tests, about 1-2 days of engineering (GUESS), a large share of the rework itself, plus 0.3-2 GPU hours (ASSUMED, scaled from H056); and by its own definition the result decides no build: a pass is only a witness that 8064 holds labelled facts in slots a per-slot choice can reach, which H062 already shows in aggregate, and a failure rules nothing out. In its place, an illustration on the four saved decodes (not a test): experiments/results/H066-decode-witness-8064.txt (its tool is at commit 0cc9064, experiments/tools/h066/decode-witness.ts).",
+  "pipeline": "dedicated",
+  "draft_note": "Not run. The Rust frame dump was never written. All tools written for this entry were removed once the measurement was dropped; they remain at commit 0cc9064 (see tooling_owed).",
+  "owner_request": {
+    "date": "2026-11-24",
+    "words": "\"ok rework the version to merge the list to canvas, and have auto close the slots, do some thinking and add astra\"; then, relayed by Main: \"do a cheap small test first, do not err again like the mlp and losing hours. cheap first until it is fixed\".",
+    "scope": "The cheapest measurement on the real model at checkpoint 8064 that bears on the slots-close rework. No training. One all-hidden frame per document. Nothing in the head changes."
+  },
+  "claim": "At frozen checkpoint 8064, the L slots ranked by summed labelled-fact probability keep more distinct labelled facts per document than the first L slots, pooled over the registered sources, with no clear loss on any one source and no clear rise in Re-DocRED wrong-only slot mass.",
+  "mechanism": "Measurement on a frozen model; nothing is built. From one all-hidden frame per document, compare two selections of L slots of the same unchanged chain distribution: (a) the first L slots, today's single cut-off at the reference length; (b) the L slots with the largest summed probability of realising any labelled fact (label-assisted). Neither selection conditions the chain on stopping at L. If (b) beats (a), it is a witness that 8064's content holds labelled facts in slots a per-slot choice can reach and a cut-off cannot: the frozen-model analogue of toy 3 part 1, where (a) lists 4.90% of the true facts and (b) picks slots 15-19 and lists 1 - 0.4 x 0.99^4 = 61.58%, the fitted closed-anywhere balance (61.54-61.58%, output3.txt). (b) maximises summed occurrences, not distinct facts or F1, so a failure of (b) rules nothing out: another selection, a prediction made from text, or retraining could still do better. Nothing here says whether a trained per-slot field finds these slots without labels, whether training under a cut-off would move the facts forward instead (toy 3 part 1: gradient +0.062 on an early slot's content toward a correct fact), or anything about later calls.",
+  "contract_check": {
+    "this_entry": "Reads the frozen 8064 model through its existing all-hidden pass. No training, no head change, no inference mask; D1-D10 untouched and no exception sought.",
+    "the_rework_it_informs": "Closing anywhere would touch D2 (a closed slot must stay a soft, revisable value; the 2026-11-20 completed-block deviation would also freeze closed slots of completed blocks), D4 and D6 (a partly labelled likelihood with the labelling process), D5, D7, D8 (closed is a circuit value) and D9. H066 gives no exception to any of them: turning a top-L choice into a hard mask, supplying the reference L at extraction, or changing the partly labelled target on the strength of H066 would each need their own case."
+  },
+  "owner_decision_required": "None for H066. Before the partly labelled training target is changed, the owner must agree to H055's sentence: \"On partial documents, not labelling a fact would now train the model against that fact's existence and relation, even when the fact is true.\"",
+  "candidates": {
+    "today_cut_off": "One chain with an absorbing END entered at slot boundaries; the list is an unbroken run from slot 0 (docs/faithful_head_plan.md A1.2-A1.3). Selection (a).",
+    "closed_anywhere": "Selection (b) is one choice made with the document's labels and reference length. It is a witness if it beats the prefix; it is not the best possible choice for distinct facts or F1, and not a prediction made from text."
+  },
+  "signature": [
+    {"metric": "completion:distinct_labels_kept_at_reference_length", "sources": ["redfm", "sredfm", "redocred"], "direction": "up", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "completion:distinct_labels_kept_at_reference_length", "sources": ["redfm"], "direction": "not_down", "tolerance": 0},
+    {"metric": "completion:distinct_labels_kept_at_reference_length", "sources": ["sredfm"], "direction": "not_down", "tolerance": 0},
+    {"metric": "completion:distinct_labels_kept_at_reference_length", "sources": ["redocred"], "direction": "not_down", "tolerance": 0},
+    {"metric": "completion:judged_wrong_slot_mass_at_reference_length", "sources": ["redocred"], "direction": "not_up", "tolerance": 0}
+  ],
+  "no_effect": "decide.mjs test 0 alone gives the verdict. SURVIVES means a pooled increase outside paired noise with no failed guardrail. Otherwise this particular label-assisted ranking has not shown the registered advantage. Neither result decides another selection, a prediction made without labels, or retraining.",
+  "slot_volume_comparison": "No build decision from H066. On the 40 Re-DocRED records report the labelled-count-per-slot score 2*sum(K)/sum(N+G) for (b) and for all slots, and their paired difference, recomputing both ratios on the same resampled documents with decide.mjs's seed, resample count and percentiles; show both cohort parts and the largest document contributions. This compares slot volume at the labelled length; it is not native F1, not the expected F1 of a draw and not a best case. An interval crossing zero is inconclusive; neither end of it is a reason to train or not to train.",
+  "confounders": [
+    "Frozen content: 8064 was trained under the drift to 256 slots (H062 tier 1: labelled facts most likely at counts 230-256). A per-slot field trained jointly would also move the content.",
+    "Selection (a) keeps the first L slots of the free list. Today's model conditions the content on stopping at L; that conditional was measured in H062 tier 1 (labelled facts 10^-7.75 times as likely at the strict count as on average, median) and is not re-measured. H063's 12 against 1 true positives compares 8064 with 8076 after 12 count-node updates and a different decode, not a cut-off at 8064; at 8064 alone the four documents went from 8 to 12 true positives between first and last call.",
+    "Selection (b) maximises summed occurrences; several chosen slots can carry the same fact, and an ambiguous alias credits each native triple it matches. Exact distinct inclusion is what is scored.",
+    "Reference length: the audited strict reference on the 89 (1 to 202 facts) and the distinct labelled entity-triple count on the 40 Re-DocRED (Re2-DocRED adds 27% triples, so it is short). A short L hurts both selections.",
+    "The 40 Re-DocRED records are the frozen cohort's 20 choosing and 20 reporting records, not 40 unseen records; they are reported apart.",
+    "The 89 have native capacities 256 (86 documents) and 512 (3); slots beyond 256 exist only on those 3."
+  ],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 60,
+      "cohort_document_count": 129,
+      "differs": [],
+      "completion_laws": {"control": "first_L_slots", "treatment": "label_assisted_L_slots"},
+      "inputs": "One shared temperature-1 all-hidden frame per document from faithful-run-2 snapshot 8064 (manifest b49113b1...), no supplied entities. The 89 identities of the H056 count_supplied_entities roster (manifest 95bbebc2...) without supplied-entity conditioning, and the 40 frozen Re-DocRED cohort identities (cohort.json sha256 9674902a..., source file sha256 226982f6...); record hashes verified. L: the audited strict reference count on the 89; the distinct labelled entity-triple count on the 40 (not a count of mention alternatives). Each document's native capacity.",
+      "command": "Frame dump (owed, not written; binary name to be fixed when written): h066_frame_dump --bundle faithful-run-2/snapshots/8064 --records RECORDS.jsonl --manifests H056-manifests.json --cohort cohort.json --output DUMP.json, under the runner's GPU lock. Then: bun experiments/tools/h066/survival-reports.ts DUMP.json H056-manifests.json cohort.json PINNED_MODEL_SHA256 OUT_DIR; then the decision_rule command on OUT_DIR/first-L.json and OUT_DIR/label-assisted-L.json.",
+      "calculation": "On the shared temperature-1 frame let p_sg be the exact probability at slot s of the union of the distinct legal byte-span aliases of native gold triple g. Rank (b) by sum_g p_sg, ties by increasing slot index; an ambiguous alias credits each distinct native triple it matches. For each selection and each g, carry 'not hit yet' and 'hit' mass through the unchanged chain, marking a hit only at a selected slot, with END and the original normalisation kept; sum the final hit probabilities over g. Hits are never inferred by multiplying marginals or by subtracting a rounded probability from one. The occurrence upper bound uses the same per-g sums, not the probability of the union across g. Reference: experiments/tools/h066/distinct-inclusion-check.ts computes both quantities on a small chain of the real shape (byte aliases, stop node, END) and matches enumeration over every outcome and hidden-state path to 6.7e-16 for 3 facts, 8 selections and 3 slots.",
+      "dump_requirements": "Per slot, exact right-only, wrong-only, mixed and unjudged masses under the native rated-pair judge (src/eval/diffusion.rs), with EMPTY, non-empty and any non-emittable positive mass apart; none of them inferred from the gold aliases. All-slot diagnostics kept. Output format h066-frame-dump-1 as read by experiments/tools/h066/survival-reports.ts, which refuses anything but the pinned model and record hashes, exactly 22/67/40 unique registered documents (20 choosing, 20 report), occurrence '0', one pool and one fresh score at indices 0,0, and both measurements finite on every row; per-selection details go to the side report.",
+      "cost_handling": "Before a GPU pause: the actual dump and writer commands, the byte-alias and arbitrary-selection check against enumeration on a small CPU chain (done for the reference; owed again for the Rust dump against chain_oracle), and the query count from the pinned records (below). Frame factors and identical selections are reused. All on-device work is charged to the registered pause with elapsed time and peak memory recorded. If the budget runs out, stop and publish no paired verdict from a partial roster.",
+      "query_count": "MEASURED from the pinned records: 381 labelled facts on the 89 (H056-frame-count-laws.json) and 1,398 distinct labelled triples on the 40 Re-DocRED (validation records matched by line sha256 to the frozen cohort; mean 35.0, max 79). Per labelled fact: one forward-backward for p_sg, and one hit-carrying forward for each of (a), (b) and all slots; per document about four forward-backward passes for the judge-class slot masses. Total about 1,779 forward-backward + 5,337 forward + 516 forward-backward chain passes, about 9,900 single-pass equivalents, plus 129 network passes.",
+      "report_only": "Per document, beside the two reports: L, capacity, source, Re-DocRED cohort part, selected indices, reach probability P(C > s) of each selected slot, non-empty, mixed and unjudged mass, expected labelled occurrences, exact distinct labels kept for (a), (b) and all slots, the occurrence upper bound labelled as a bound; paired differences by source, by Re-DocRED part, by capacity, and the largest single-document contributions; the slot_volume_comparison figures; elapsed time and peak memory."
+    }
+  ],
+  "report_measurements": [
+    {
+      "name": "text_source_recognition",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 5,
+      "inputs": "English documents only: dgx-christos:/home/christos/data/dre/relations/prepared/redocred/en/train.jsonl and .../sredfm/en/train.jsonl (local copy of the Re-DocRED file: /home/heefoo/dre-scratch/H046-label-repair/inputs/redocred-train.jsonl, 3,001 lines, MEASURED with wc).",
+      "command": "Not run; tool removed, at commit 0cc9064: bun experiments/tools/h066/source-separability.ts REDOCRED_EN_TRAIN.jsonl SREDFM_EN_TRAIN.jsonl OUT.json",
+      "reading": "Descriptive only: whether the source can be recognised from the text, not whether the head uses it to set length; it decides nothing that follows."
+    },
+    {
+      "name": "single_rate_bias_under_assumed_rates",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 1,
+      "inputs": "H055's per-relation SREDFM labelling chances, ../dre-labelling-model/experiments/results/H055-labelling-model-tier1.json (sha256 050285a8..., 64 relations, listed-entities reference, 180 documents).",
+      "command": "Not run; tool removed, at commit 0cc9064: bun experiments/tools/h066/rate-bias-prediction.ts H055-labelling-model-tier1.json OUT.json",
+      "reading": "A prediction under assumed rates; reads no 8064 output and decides nothing."
+    }
+  ],
+  "unavailable_measurements": [
+    {
+      "name": "survival_on_saved_decodes",
+      "reason": "The four saved 256-slot decodes of 8064 (faithful-run-2/validation/8064/slot-*.log; slot-0.log checked read-only, sha256 c5d1870f9a3a400864d7c3fd837369a5b48263b86619485aa2bda324d7b2a030) give each drawn fact's slot (`query`), spans and predicate, but every fact_probability is 1 (one trajectory) and there is no per-fact judgement; gold_likelihood positions are label-conditioned draws. A decoded-prefix illustration could join these spans to the pinned records with the existing CPU judge; it is not a substitute for the test and is not registered."
+    }
+  ],
+  "later_tiers": "None. Neither the report measurements nor this frozen comparison decides a trained rework; the design note's smallest trained test needs its own entry.",
+  "tooling_owed": "Nothing owed: the entry will not run. Never written: the Rust frame dump (two new exact chain queries in dre-relations, per-slot probability of an arbitrary tuple set and a hit-carrying forward for an arbitrary slot selection, plus judge-class tuple sets). Written, then removed in the commit after 0cc9064 and kept at 0cc9064: experiments/tools/h066/distinct-inclusion-check.ts (CPU reference of both quantities, matched enumeration to 6.7e-16), survival-reports.ts and survival-reports.test.ts (report writer with roster checks), source-separability.ts, rate-bias-prediction.ts, decode-witness.ts; and the two metric names in parseMetric with their decide test (added in 241fb47/a5035ee, test fixture ca18cfc) and the bootstrap exports of decide.mjs (ca18cfc).",
+  "cost": "GPU: about 9,900 single-pass chain equivalents plus 129 network passes. Scaled from H056's 89 frames, measured at 12 GPU minutes (as relayed by Main) for about 1,030 chain-pass equivalents (two count laws of L + 1 counter rows and one unconditioned law per document) plus 89 network passes: 0.3 h if the per-label passes run as rows of one program as the counter does, up to 2 h if each costs like a separate counter row (ASSUMED range; 60 minutes registered). Engineering, the larger cost: the Rust queries, judge-class sets and their exactness tests, estimated 1-2 days (GUESS). Optional CPU report measurements: about 6 minutes.",
+  "noise": "The decided contrast's noise is decide.mjs's paired document bootstrap over 129 documents; per-document spread of distinct labels kept is not measured. Per-source intervals are wider: 22 REDFM, 67 SREDFM, 40 Re-DocRED. The slot-volume interval is over 40 Re-DocRED documents only.",
+  "decision_rule": {
+    "command": "bun experiments/tools/decide.mjs experiments/ledger/H066-slots-close-survival.json first-L.json label-assisted-L.json --test-index 0",
+    "note": "Only the registered paired signature and guardrails enter the verdict (paired canonical-document 95% bootstrap, 2,000 resamples, min_effect and tolerance 0 per experiments/README.md). The slot-volume comparison and the report-only figures are reported beside it and do not change it."
+  },
+  "decision": null,
+  "review": {
+    "status": "revise",
+    "notes": "H066Critic (first pass) and H066Critic2 (second pass), 2026-11-24, both revise. Second pass applied: claim, closed_anywhere candidate, no_effect, calculation, dump_requirements and cost_handling taken over with our wording; the build rule withdrawn for a reported slot-volume comparison; the decide fixture asserts that the SREDFM guardrail itself fails; the report writer enforces the 22/67/40 roster, occurrence '0' and one replicate. Not taken over: the label-free ranking among the preserved diagnostics. Its exact form (the largest joint probability of a single fact at a slot) is not one chain query, toy 3 defeats it, and it would add on-device search to the pause for a quantity that decides nothing. Thresholds stay at experiments/README.md's 0. A third review of this revision is owed."
+  },
+  "sources_read": [
+    "docs/references/soft_diffusion.md (D1-D10, approved deviations)",
+    "experiments/README.md",
+    "agent://H066Critic, agent://H066Critic2 (reviews)",
+    "dre-count-node experiments/ledger/H062-count-node.json, experiments/results/H062-tier1.md, H063-count-node-training.md, src/eval/modes.rs, src/extract/steps.rs, src/eval/diffusion.rs",
+    "dre-labelling-model experiments/results/H055-labelling-model.md, H055-labelling-model-tier1.json, H056-frame-count-laws.json, src/eval/posterior_count.rs, crates/dre-relations/src/chain_partial.rs, chain_circuit.rs",
+    "experiments/slots_close_toy/ prereg*.md and output*.txt on this branch"
+  ]
+}

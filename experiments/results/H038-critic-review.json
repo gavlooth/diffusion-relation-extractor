@@ -1,0 +1,15 @@
+{
+  "entry": "H038-trained-grid-respacing",
+  "reviewed_registration_commit": "8d0063d",
+  "verdict": "approved",
+  "scope": "Prospective local conformance probe only. PASS permits implementing the small checkpoint measurement; it establishes neither learned quality nor cost and authorizes no GPU execution, deployment or training.",
+  "necessary_repairs_before_conformance": [],
+  "findings": [
+    {"topic":"Mechanism and signature","finding":"The finite conjunction is appropriate. Clean-conditioned bridge composition holds for one fixed X, not generally for successive learned posterior resampling. Independent covariance density and opposite-correlation priors test joint Bayes reversal rather than marginal agreement. A poor learned denoiser can pass every analytic check; fewer calls can fail to reduce end-to-end latency. Neither contradicts the limited conformance signature."},
+    {"topic":"Fixtures and source binding","finding":"Count arithmetic is consistent: 28 hops across four supports gives112 compositions;25 non-reconstruction hops times4 prior/point combinations plus3 reconstructions times16 components gives148 density identities. H/singleton/clean endpoints and wrong-adjacent negative control are included. Tolerances are numerical allowances, not quality thresholds. Source hashes/assertions bind feasibility, not Rust execution or deployment."},
+    {"topic":"Measurement artifacts","finding":"Equal160 does not equalize proposal distributions: first-call allocations26/16/13 and final-only modal mean first/final F1 mixes refinement and pool growth. Outputs off annotated pairs remain unjudged. Before quality registration retain emitted/unjudged counts and endpoint diagnostics, assert exact fixed event-and-slot identity parity and preserve proposal/supplied/source/revision invariants. Four documents may be dominated by one; absence of detected harm is not noninferiority."},
+    {"topic":"Cheapest evidence and protocol","finding":"H033 already supplies796 Bayes identities with maximum log error1.6342482922482304e-13 and opposite-correlation recovery. H038 adds selected-traversal/current-source feasibility, not fresh quality confirmation. Prefixes cannot substitute for complete respaced160/modal trajectories. Runner requires paired actions, decide lacks latency/signed-logP, and the dedicated direct conformance command is honestly necessary. No fabricated SURVIVES."},
+    {"topic":"Later admission","finding":"Frozen4doc/two-order6/10/12 proposal with224 document-calls and guessed10-minute cap including restoration is a reasonable feasibility/timing screen. It remains NOT_ADMITTED until exact deployment/checkpoint/evaluator pins, identical weights, seed policy, synchronized timing/memory scopes and reviewed standard metrics are committed. Later quality uncertainty uses decide paired bootstrap, not invented thresholds. K16 remains separate training-grid study; repeatedK12 indices are no-ops."}
+  ],
+  "execution": "Read-only inspection; no probe, tests, builds, edits or remote actions."
+}

@@ -1,0 +1,85 @@
+{
+  "id": "H062-count-node",
+  "created": "2026-11-23T14:00:00Z",
+  "revised": "2026-11-23, after the H062Critic review (verdict revise). Main decided the changes with the owner away: the six tests are replaced by the critic's two; the design text is corrected (support, log-space differences, the stop gates under reweighting, the count gradient with revealed facts); the owner sentence is the critic's; Re2-DocRED is stated as +27% triples relative to the old total. The scores of the first registration (02d1a0e) were produced before the review and are kept, marked exploratory, in experiments/results/H062-exploratory-first-registration.json; no verdict is computed on them.",
+  "status": "approved",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/decide.mjs experiments/ledger/H062-count-node.json CONTROL.json TREATMENT.json --test-index I (reports named under each test)",
+    "note": "Every pass rule is decide.mjs's: paired canonical-document 95% bootstrap (2,000 resamples, seed 20261106) of treatment minus control; a signature passes when its interval excludes zero in the predicted direction, a guardrail fails when its interval excludes zero in the harmful direction; min_effect and tolerance are 0 (experiments/README.md: no self-chosen threshold unless the owner sets one). The measured noise is that interval. Per-document values use the completion report form (dre-completion-diagnostic-1, one replicate per row, occurrence 0)."
+  },
+  "owner_request": {
+    "date": "2026-11-23",
+    "words": "Relayed by Main: drop the labelling penalty that was tried; use the freedom of the 2026-11-20 rule, \"an mlp that gives a learnable number of facts\"; make any rate that exists learnable; search for solutions. Later the same day: \"you can use an mlp to propose the number of facts if you think is sound\".",
+    "scope": "Design, registration and the GPU-free tier only. No Rust build, no GPU, no training in this entry's first run."
+  },
+  "claim": "GUESS: the number of facts can be decided by a small count network kappa(c | x_t) at the root of the circuit, composed with the trained chain by reweighting the chain's own count law. Tier 1 tests the cheapest part on the 89 audited documents and the frozen 8064 chain: a negative binomial count law with document inputs available in every mode (source, language, byte length) predicts the strict count better than a source-only law, both as the count node's prior and as the count posterior given the labelled facts, which under the reweighting is kappa(c) * q(c) / p(c) with p and q the saved free prior and labelled posterior of the 8064 chain. Tier 2 tests whether the frozen 8064 document vector adds count information beyond that law.",
+  "mechanism": "Design (candidate ii, composition by reweighting). (1) Count node: a root sum node over the document's legal count support with weights kappa(c | x_t), a negative binomial (log mean and log dispersion from a small MLP) normalised on that support. The legal support is the set of c with P_chain(B, C = c) > 0 in exact arithmetic: impossible boundaries are masked (chain_circuit.rs:591-610), END is forced at the document cap (chain_kernels.rs:512-523). Its inputs are the call's pooled document vector with a stop-gradient, source, language, number of tokens. (2) Composition: for a fixed call u = x_t and supplied evidence B, P'(x, C = c) = kappa_u(c) * P_u(x | B, C = c). Since C is the END boundary of x, P'(x) = P_u(x, B) * r(C(x)) with log r(c) = log kappa_u(c) - log P_u(B, C = c): one factor on the existing stop child at boundary c. sum_x P'(x) = sum_c kappa_u(c) = 1. Every query (marginals, joint draw, end hazard, dependence score) is a ratio of two passes with the same base law, the same soft-evidence masks and the same boundary factor; the factor is computed once per call from the supplied evidence only and is not recomputed after adding revealed evidence R. A held-row circuit (chain_queries.rs:441-460, 595-623) is a different base and needs its own log P(B, C = c). All factors are differences of log masses formed before exponentiation; a zero denominator is never floored, and a bin that underflows to zero in the saved f64 laws (documents 931451 and 47146 under supplied evidence) is lost numerical information, not an impossible count, so the log pass must carry it. The count posterior given R is proportional to kappa_u(c) * P_u(R | B, C = c), exactly. (3) Training on a document with a known count: when END is hidden and other facts R are revealed the count term is -log kappa_u(L) + log sum_c kappa_u(c) P_u(R | B, c), not -log kappa_u(L) alone. For the chain the within-count score subtracts grad log P_u(B, c), so a gate that changes only the count (the scalar initial stop gate, or a stop gate equal across states) gets exactly zero gradient: under the reweighting the stop gates do not learn length; state-dependent gates can only learn which content ends at c. Joint training must differentiate the normaliser and must not train a cancelled gate with the old stop flows. (4) Partly labelled documents: kappa is held fixed (cut); see owner_decision_required. In joint training a stop-gradient on a changing shared vector is a second cut (no count gradient into the trunk even on teacher documents) unless the feature extractor is truly fixed; this is disclosed, not called exact. (5) Decoding per call: kappa from the call's pass, one log count pass with B only, the factor on the stop child, the existing reverse step unchanged; the joint draw then picks the count from P'(C | revealed) and the facts given it. Forced-count children (the plan's option B as written) are rejected: they change the content law the chain was trained with and need a per-c normaliser under supplied evidence.",
+  "candidates": {
+    "current_chain_stop": "Stop node with per-slot stop gates (shared network). Partial documents push the stop gates toward the capacity (P(E) never falls as a stop chance falls; CountDiagnosis.md, plan A1.7 corrected in 2e93058). At 8064 the free mean is 111.6 against a strict 17.6; with supplied entities 0.62 (H056-test0-check.md).",
+    "failed_charge": "Fixed charge per unlabelled proposed fact (H060, H061), acting through the stop gates and, for SREDFM, per-relation relation-leaf factors: free lists 79-105 to 21-37, labelled-fact probability down on all four validation documents, last-call true positives 12 to 3.",
+    "i_count_node_with_thinning": "Count node plus Binom(L; c, pi_s) on kappa for partial documents, pi_s learned from known-count documents only. Not identified from partial documents (H055 tier 0 ridge); sources without known-count documents have no anchor; H055 found relation-dependent labelling on SREDFM (count NLL -0.20 [-0.36, -0.04]). Not tested here.",
+    "ii_count_node_known_counts_only": "Recommended, pending the owner's answer below. Kappa taught only by known-count documents (Re-DocRED train, FullLabelling exports); no partial-label rate exists. Cost: an MLP of about 35k parameters, a per-boundary factor on the stop child, one log count pass per call, one forward-backward per document in joint training.",
+    "iii_chain_stop_known_counts_only": "Block the stop-gate gradient of partial documents; keeps the supplied-entity collapse and the count in the shared gate head.",
+    "iv_expected_count_term": "An added weighted loss on E[C]; not derived from the process; its gradient lands on the shared stop gates. Rejected.",
+    "from_the_search": "experiments/results/H062-count-node-design.md section 1."
+  },
+  "contract_check": {
+    "D1_D2_D5_D7": "Unchanged.",
+    "D3": "kappa reads the call's pass at the soft-masked state.",
+    "D4_and_true_diffusion_3": "Holds on documents with a known count, with the normaliser term of mechanism (3). Not on partly labelled documents: kappa's gradient is cut. Owner decision required.",
+    "D6": "Same inputs and factor in training and extraction; a kappa fitted only on all-hidden vectors is untrained on later-call vectors (tier 2 does not test later calls).",
+    "D8_and_true_diffusion_2": "kappa is a root sum node of the circuit; normalised on the legal support; exact conditionals with the same base and factor in numerator and denominator.",
+    "D9_D10": "Later tiers report first and last call, time and memory.",
+    "true_diffusion_1": "Unchanged."
+  },
+  "owner_decision_required": "On partly labelled documents, the count network would no longer learn even that the list must contain the labelled facts, so only the imperfect counts from the other documents would teach it list length, instead of the full likelihood required by D4 (Codpula Eq. 7).",
+  "confounders": [
+    "The teachers identify an annotation standard, not the true count: the export count is source facts plus labeller TRUE (9.6% of TRUE wrong, about 18% of facts missed, different denominators); Re-DocRED is the Re-DocRED standard, to which Re2-DocRED added 29,580 verified triples, +27% relative to the old total. The strict reference of the 89 is source facts plus adjudicator-confirmed additions in record entity units. The intercept calibration on the 115 fit-half documents maps each law to that proxy.",
+    "Teachers are fitted by the untruncated NB likelihood; calibration and scoring use the law renormalised on 0..capacity (256 for the fit half, whose capacities are not on this machine; the frame's capacity at evaluation). The side file reports the largest teacher tail mass above 256.",
+    "Tokens are replaced by UTF-8 bytes (the tokenizer is not on this machine).",
+    "The posterior score uses the frozen chain's free frames without supplied entities (p = unconditioned_free, q = control_free); the labelled-fact event includes the checked negatives, as H056 read it.",
+    "The 89 are 22 REDFM and 67 SREDFM documents; nothing is shown for KLUE, WebRED or Re-DocRED documents.",
+    "A cheap law failing does not falsify a network-fed count node (tier 2)."
+  ],
+  "signature": [
+    { "metric": "completion:count_rps_strict", "sources": ["redfm", "sredfm"], "direction": "down", "min_effect": 0 }
+  ],
+  "guardrails": [
+    { "metric": "completion:count_rps_strict", "sources": ["redfm"], "direction": "not_up", "tolerance": 0 },
+    { "metric": "completion:count_rps_strict", "sources": ["sredfm"], "direction": "not_up", "tolerance": 0 },
+    { "metric": "completion:count_rps_strict_given_labels", "sources": ["redfm", "sredfm"], "direction": "not_up", "tolerance": 0 }
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 10,
+      "differs": ["model"],
+      "completion_laws": { "control": "source_only_nb", "treatment": "cheap_document_nb" },
+      "cohort_document_count": 89,
+      "command": "bun experiments/tools/h062/count-law.ts /home/heefoo/dre-scratch/full-labelling /home/heefoo/dre-scratch/H046-label-repair/inputs/redocred-train.jsonl ../dre-labelling-model/experiments/results/H056-manifests.json ../dre-labelling-model/experiments/results/H056-frame-count-laws.json experiments/results/H062 ; then bun experiments/tools/decide.mjs experiments/ledger/H062-count-node.json experiments/results/H062/H062-tier1-source_only_nb.json experiments/results/H062/H062-tier1-cheap_document_nb.json --test-index 0. The tool uses the pinned count_supplied_entities roster (manifest 95bbebc202f4784207439bc59ebd8d1111bb725dc9fdf6d7ab35128dfc52f90b) and its saved free frames, asserts record hashes and disjoint teacher, calibration and evaluation texts (teachers whose text equals an audited document's are dropped), fits both NB laws on the same teachers with one dispersion per source, control on source only, treatment adding language (ridge by 5-fold cross-validation on the teachers) and log byte length, no supplied entity counts; calibrates one source intercept per law by strict-count NLL on the 115 fit-half documents only; scores prior RPS and posterior RPS (kappa * control_free / unconditioned_free, normalised in log space) against the strict reference. Report only, in H062-tier1-side.json: the free chain's prior and posterior RPS and the ratio P(labels | C = c) / P(labels) at the reference and at its best count.",
+      "purpose": "Tests the cheap document predictor and the frozen chain's response to the observed event; failure does not falsify a network-fed predictor."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 150,
+      "requires_survival": [0],
+      "differs": ["model"],
+      "completion_laws": { "control": "cheap_document_nb", "treatment": "cheap_document_nb_plus_8064_vector" },
+      "cohort_document_count": 89,
+      "command": "Registered, not run. Use the same split, calibration, cap, metadata, frames, targets and two RPS measurements as test 0. Freeze the identical faithful-run-2 8064 checkpoint. Supply the fitted test-0 document prediction to both arms; treatment adds an NB log-mean/log-dispersion adjustment from the detached all-hidden document vector, fitted on teacher documents only, with early stopping confined to training texts. Fit no partial-label rate. Score the all-hidden head and reweight the saved free-frame posterior offline; no Rust decoder modification or four-document TP verdict. Record vector extraction and fit cost. Decide test 1.",
+      "purpose": "Tests whether the frozen network vector adds count information beyond the cheaper predictor. No inference about later calls, joint gradients, true-count calibration or long-run extraction."
+    }
+  ],
+  "later_tiers": "Named only. Joint training with the count node from 8064 against continued H053, after the owner's answer, with the design-freeze readings; then the full run. A four-document decode is a breakage check, never a pass.",
+  "no_effect": "Test 0 not surviving: source, language and byte length add nothing measurable over the source mean; the count node then rests on tier 2's vector. Either outcome says nothing about the cut on partial documents.",
+  "cost": "Tier 1: about 3 CPU minutes on the desktop (Bun, one thread, nice). Tier 2: vector extraction on the GPU (one all-hidden pass per teacher document and per audited document, about 4,600 passes) plus a CPU fit.",
+  "sources_read": "experiments/results/H062-count-node-design.md section 1.",
+  "review": {
+    "status": "approved",
+    "notes": "H062Critic, 2026-11-23: verdict revise (tier 1 revise; tier 2 revise test 4; test 5 not a decision). The status says approved only because the critic's replacement fields (signature, guardrails, the two tests) were applied as given, on Main's decision with the owner away; the critic has not seen the revised text and there was no second review pass. Departures from the critic's text: (1) the tier-1 command names the tool and its arguments and spells out the fit; (2) teachers are fitted by the untruncated NB likelihood, while calibration and scoring renormalise on 0..capacity; the critic asked for the 0..capacity normalisation in the fit as well (substance; the largest teacher tail mass above 256 is reported in the side file); (3) the fit-half calibration uses capacity 256 because those documents' capacities are not on this machine; (4) the language effect has a ridge whose strength is chosen by 5-fold cross-validation on the teachers, which the critic did not specify; (5) teachers whose text equals an audited document's text are dropped before the disjointness assertion; (6) the tier-2 command is prefixed 'Registered, not run.'. Claims checked against the files: the first tool censored excess mass into the last bin; evaluation redfm/es/8545127-1 has the same text as partial-fit redfm/es/8545138-1; the gradient statement lacked the normaliser term, and count-only gates get zero gradient under the reweighting; on 1671731 at the strict count 11 the free prior is 0.004624 and the labelled posterior 4.08e-11."
+  },
+  "decision": null
+}

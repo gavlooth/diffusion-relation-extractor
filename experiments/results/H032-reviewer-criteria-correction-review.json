@@ -1,0 +1,18 @@
+{
+  "id": "H032-reviewer-criteria-correction",
+  "status": "approved",
+  "before_reviewer_calls": true,
+  "initial_registration_commit": "f11e08bb",
+  "required_correction": "Initial critic identified unsupported to no_verdict false-survival artifact and proposed a missing-rate gate. Before payment, the parent instead required conservative paired bounds as an engineering decision: original missing=0 and corrected missing=1 for positive rejection and negative acceptance. This implemented mapping prevents missing-containing pairs from contributing an improving delta, making a separate missingness gate redundant.",
+  "correction_applied": true,
+  "sample_prompt_or_call_change": false,
+  "final_mapping": "Primary stage:positive_unsupported_conservative uses valid verdict unsupported indicators, original missing0, corrected missing1 over fixed48 positives. Native-negative fp uses valid supported indicators, original missing0, corrected missing1. Supported acceptance guardrail remains an observed operational rate. Raw four-category verdict counts stay unchanged.",
+  "limitations": [
+    "A repaired rationale can leave the positive disagreement metric unchanged, especially for ambiguous nationality versus citizenship entailment. Unsupported to uncertain is not proven accuracy improvement.",
+    "The frozen controls are source labels, not adjudicated truth. Do not relabel or replace questionable self-date positives, organization negatives or nationality assertions.",
+    "48 positives and12 KLUE negatives have low power, cannot certify individual languages or REDFM/SREDFM negative sensitivity. No detected harm is not equivalence.",
+    "Identical five control batch compositions do not remove response correlation; document bootstrap omits batch/systematic reviewer and backend-alias uncertainty.",
+    "Six selected development cases are direct descriptive recurrence checks, not an unbiased accuracy sample. Inspect already-retained reasons; no extra paid arm, historical-vote substitution or tuning."
+  ],
+  "execution": "Final independent approval after read-only inspection of implemented conservative registration, adapter arm orientation, unchanged denominators/raw counts and focused missing-pair assertions. No reviewer calls or tests during criticism. Approval covers only the registered small QA probe; all listed limitations remain."
+}

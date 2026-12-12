@@ -1,0 +1,632 @@
+{
+  "id": "H028-emitted-fact-sample",
+  "status": "withdrawn",
+  "quality_verdict": null,
+  "decide_ran": false,
+  "reason": "Operational failure caused by wrapper defect: fatal treatment of optional error_kind metadata on two uncertain votes also killed in-flight batches.336 votes stay stored untallied for the new entry's repeat-consistency number only; no H028 precision or verdict.",
+  "expected_review_items": 397,
+  "complete_vote_items": 336,
+  "missing_vote_items": 61,
+  "complete_batches": 27,
+  "started_calls": 31,
+  "review_wall_seconds": 163.705,
+  "measured_usage_completed_calls": {
+    "input_tokens": 458203,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 30024,
+    "reasoning_output_tokens": 13931
+  },
+  "usage_note": "Completed-call token totals only. Interrupted calls may have unreported cost. Three fact-free READY checks separately used41367 input tokens and15 output tokens; no reviewed facts repeated.",
+  "gpu": {
+    "used": false,
+    "seconds": 0
+  },
+  "service_operated": false,
+  "first_failure": "Before model events: reserved model_providers.openai overrides rejected; fixed before labels. Also removed unsupported tools.view_image and deprecated collab options after fact-free check.",
+  "failed_vote_metadata": [
+    {
+      "item_id": "item-000315",
+      "verdict": "uncertain",
+      "error_kind": "wrong_entity"
+    },
+    {
+      "item_id": "item-000317",
+      "verdict": "uncertain",
+      "error_kind": "wrong_entity"
+    }
+  ],
+  "missing_batches": [
+    28,
+    29,
+    30,
+    31,
+    32,
+    33
+  ],
+  "completion_requirement": "H028 is closed and will not resume. A new registered entry must run one full fresh pass; only its labels enter estimates and verdicts. The required fresh pass is not an optional diagnostic. Costs of both passes will be reported.",
+  "evaluation_only": "These validation cases and every partial review are evaluation data only and must never enter training.",
+  "per_stratum": [
+    {
+      "source": "klue",
+      "language": "ko",
+      "first": {
+        "population": 66,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 162,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "redfm",
+      "language": "ar",
+      "first": {
+        "population": 317,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 485,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "redfm",
+      "language": "de",
+      "first": {
+        "population": 441,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 502,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "redfm",
+      "language": "en",
+      "first": {
+        "population": 371,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 505,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "redfm",
+      "language": "es",
+      "first": {
+        "population": 415,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 495,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "redfm",
+      "language": "fr",
+      "first": {
+        "population": 426,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 493,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "redfm",
+      "language": "it",
+      "first": {
+        "population": 420,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 499,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "redfm",
+      "language": "zh",
+      "first": {
+        "population": 345,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 484,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "ar",
+      "first": {
+        "population": 394,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 488,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "ca",
+      "first": {
+        "population": 548,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 708,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "de",
+      "first": {
+        "population": 450,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 492,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "el",
+      "first": {
+        "population": 361,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 494,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "en",
+      "first": {
+        "population": 614,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 838,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "es",
+      "first": {
+        "population": 493,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 504,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "fr",
+      "first": {
+        "population": 455,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 499,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "hi",
+      "first": {
+        "population": 291,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 534,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "it",
+      "first": {
+        "population": 477,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 502,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "ja",
+      "first": {
+        "population": 363,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 497,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "ko",
+      "first": {
+        "population": 361,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 613,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "nl",
+      "first": {
+        "population": 429,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 500,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "pl",
+      "first": {
+        "population": 488,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 506,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "pt",
+      "first": {
+        "population": 632,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 692,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "ru",
+      "first": {
+        "population": 424,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 488,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "sv",
+      "first": {
+        "population": 396,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 490,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "vi",
+      "first": {
+        "population": 621,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 712,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "zh",
+      "first": {
+        "population": 338,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      },
+      "last": {
+        "population": 456,
+        "sample_size": 8,
+        "supported": null,
+        "unsupported": null,
+        "uncertain": null,
+        "precision": null,
+        "ci95": null
+      }
+    }
+  ],
+  "reviewer_agreement": null,
+  "limits": "Incomplete review; no population precision, all-fact counts, reviewer agreement or score-quarter analysis computed.",
+  "registration_commits": [
+    "1db3221e",
+    "e6726600",
+    "32389526",
+    "79cd110e",
+    "d1fa2f06"
+  ]
+}

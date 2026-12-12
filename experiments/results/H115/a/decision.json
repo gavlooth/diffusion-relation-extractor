@@ -1,0 +1,75 @@
+{
+  "id": "H115-count-residual-fitted-offline-not-in-joint-updates",
+  "test_index": 0,
+  "tier": 1,
+  "verdict": "SURVIVES",
+  "reasons": [
+    "all predicted signatures pass and no guardrail fails"
+  ],
+  "cohort_sha256": "53115d30e6eb61d6929ce31f6ff1f760b0d8e8aefdc97852e84060feac533150",
+  "n_documents": 12,
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 20261106,
+    "confidence": 0.95,
+    "unit": "canonical_document",
+    "interval": "percentile",
+    "zero_denominator": 0
+  },
+  "signature": [
+    {
+      "metric": "diagnostic:count_expected_missing",
+      "sources": [],
+      "direction": "down",
+      "control": 7.398287934927488,
+      "treatment": 7.285285219889684,
+      "point_estimate": -0.1130027150378039,
+      "ci95": [
+        -0.16000656228600751,
+        -0.06663957803344994
+      ],
+      "n_documents": 12,
+      "min_effect": 0,
+      "passed": true,
+      "reasons": []
+    },
+    {
+      "metric": "diagnostic:count_openings",
+      "sources": [],
+      "direction": "down",
+      "control": 2.0533359102916613,
+      "treatment": 2.037454337552815,
+      "point_estimate": -0.015881572738846383,
+      "ci95": [
+        -0.026311424825491304,
+        -0.005952713738953225
+      ],
+      "n_documents": 12,
+      "min_effect": 0,
+      "passed": true,
+      "reasons": []
+    }
+  ],
+  "guardrails": [],
+  "entry_commit": "5a15be2eb5a41b459d07f6dab4104c7b8fed6e02",
+  "entry_sha256": "ec2ac38ac23a9e9d347251b6c90089b3b2c32ba7b8ae4cbc1628ce5b8f75f75f",
+  "report_inventory": {
+    "control": {
+      "sha256": "e5302b18fda2423c2b09f76605838edaebea87357922f051c8b0c1787727e22c",
+      "evaluator_sha256": "392ce05ec97b29db38a5cd8c31fea5123763cf3b48f117d8fb9410298557c898",
+      "model_sha256": "32900f2ae09c522901705455cad062ff73e62bc31850a63867da43971d8681af",
+      "cohort_sha256": "53115d30e6eb61d6929ce31f6ff1f760b0d8e8aefdc97852e84060feac533150"
+    },
+    "treatment": {
+      "sha256": "dd2960ecfe41eb099ca75025e3aaa6f50e932917deb7260e1809fd80dac2af2a",
+      "evaluator_sha256": "392ce05ec97b29db38a5cd8c31fea5123763cf3b48f117d8fb9410298557c898",
+      "model_sha256": "32900f2ae09c522901705455cad062ff73e62bc31850a63867da43971d8681af",
+      "cohort_sha256": "53115d30e6eb61d6929ce31f6ff1f760b0d8e8aefdc97852e84060feac533150"
+    }
+  },
+  "reports": {
+    "control": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/runner-root/H115-count-residual-fitted-offline-not-in-joint-updates/test-0/control/report.json",
+    "treatment": "/home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/runner-root/H115-count-residual-fitted-offline-not-in-joint-updates/test-0/treatment/report.json"
+  },
+  "decided_at": "2026-11-27T19:11:42.720Z"
+}

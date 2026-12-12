@@ -1,0 +1,1829 @@
+{
+  "documents": 11915447,
+  "kind": "mention_widths",
+  "labelled": 55136926,
+  "labelled_wider": 8010,
+  "mentions": 129550381,
+  "per_shard": [
+    {
+      "documents": 32298,
+      "labelled": 64596,
+      "labelled_wider": 1,
+      "labelled_wider_widths": [
+        [
+          42,
+          1
+        ]
+      ],
+      "mentions": 64596,
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "seconds": 2.906972191,
+      "wider": 1,
+      "widest": 42
+    },
+    {
+      "documents": 2062,
+      "labelled": 7661,
+      "labelled_wider": 0,
+      "labelled_wider_widths": [],
+      "mentions": 18922,
+      "path": "/home/christos/data/dre/relations/prepared/redfm/de/train.jsonl",
+      "seconds": 2.63379099,
+      "wider": 1,
+      "widest": 31
+    },
+    {
+      "documents": 2869,
+      "labelled": 11565,
+      "labelled_wider": 0,
+      "labelled_wider_widths": [],
+      "mentions": 36407,
+      "path": "/home/christos/data/dre/relations/prepared/redfm/en/train.jsonl",
+      "seconds": 2.6334051880000002,
+      "wider": 0,
+      "widest": 22
+    },
+    {
+      "documents": 1853,
+      "labelled": 6903,
+      "labelled_wider": 0,
+      "labelled_wider_widths": [],
+      "mentions": 19894,
+      "path": "/home/christos/data/dre/relations/prepared/redfm/es/train.jsonl",
+      "seconds": 2.618812103,
+      "wider": 1,
+      "widest": 41
+    },
+    {
+      "documents": 1844,
+      "labelled": 6931,
+      "labelled_wider": 0,
+      "labelled_wider_widths": [],
+      "mentions": 17761,
+      "path": "/home/christos/data/dre/relations/prepared/redfm/fr/train.jsonl",
+      "seconds": 2.6543433849999998,
+      "wider": 0,
+      "widest": 27
+    },
+    {
+      "documents": 1648,
+      "labelled": 6054,
+      "labelled_wider": 0,
+      "labelled_wider_widths": [],
+      "mentions": 15116,
+      "path": "/home/christos/data/dre/relations/prepared/redfm/it/train.jsonl",
+      "seconds": 2.657528723,
+      "wider": 0,
+      "widest": 27
+    },
+    {
+      "documents": 3001,
+      "labelled": 55104,
+      "labelled_wider": 3,
+      "labelled_wider_widths": [
+        [
+          30,
+          2
+        ],
+        [
+          36,
+          1
+        ]
+      ],
+      "mentions": 77655,
+      "path": "/home/christos/data/dre/relations/prepared/redocred/en/train.jsonl",
+      "seconds": 2.7267202040000003,
+      "wider": 8,
+      "widest": 46
+    },
+    {
+      "documents": 494490,
+      "labelled": 2818384,
+      "labelled_wider": 20,
+      "labelled_wider_widths": [
+        [
+          29,
+          6
+        ],
+        [
+          30,
+          4
+        ],
+        [
+          32,
+          1
+        ],
+        [
+          33,
+          2
+        ],
+        [
+          34,
+          4
+        ],
+        [
+          40,
+          1
+        ],
+        [
+          43,
+          2
+        ]
+      ],
+      "mentions": 4884009,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ar/train.jsonl",
+      "seconds": 16.246560958,
+      "wider": 6180,
+      "widest": 421
+    },
+    {
+      "documents": 287160,
+      "labelled": 1416659,
+      "labelled_wider": 113,
+      "labelled_wider_widths": [
+        [
+          29,
+          24
+        ],
+        [
+          30,
+          30
+        ],
+        [
+          31,
+          12
+        ],
+        [
+          32,
+          11
+        ],
+        [
+          33,
+          5
+        ],
+        [
+          34,
+          5
+        ],
+        [
+          35,
+          7
+        ],
+        [
+          36,
+          2
+        ],
+        [
+          37,
+          1
+        ],
+        [
+          38,
+          2
+        ],
+        [
+          39,
+          2
+        ],
+        [
+          40,
+          3
+        ],
+        [
+          41,
+          2
+        ],
+        [
+          42,
+          1
+        ],
+        [
+          43,
+          1
+        ],
+        [
+          46,
+          2
+        ],
+        [
+          47,
+          1
+        ],
+        [
+          52,
+          1
+        ],
+        [
+          104,
+          1
+        ]
+      ],
+      "mentions": 3568502,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ca/train.jsonl",
+      "seconds": 12.944969337,
+      "wider": 286,
+      "widest": 104
+    },
+    {
+      "documents": 1040668,
+      "labelled": 4612329,
+      "labelled_wider": 641,
+      "labelled_wider_widths": [
+        [
+          29,
+          117
+        ],
+        [
+          30,
+          120
+        ],
+        [
+          31,
+          85
+        ],
+        [
+          32,
+          66
+        ],
+        [
+          33,
+          47
+        ],
+        [
+          34,
+          30
+        ],
+        [
+          35,
+          40
+        ],
+        [
+          36,
+          21
+        ],
+        [
+          37,
+          16
+        ],
+        [
+          38,
+          19
+        ],
+        [
+          39,
+          15
+        ],
+        [
+          40,
+          9
+        ],
+        [
+          41,
+          10
+        ],
+        [
+          42,
+          2
+        ],
+        [
+          43,
+          3
+        ],
+        [
+          44,
+          9
+        ],
+        [
+          45,
+          2
+        ],
+        [
+          46,
+          3
+        ],
+        [
+          47,
+          6
+        ],
+        [
+          48,
+          4
+        ],
+        [
+          49,
+          2
+        ],
+        [
+          51,
+          1
+        ],
+        [
+          53,
+          2
+        ],
+        [
+          54,
+          3
+        ],
+        [
+          55,
+          1
+        ],
+        [
+          59,
+          1
+        ],
+        [
+          62,
+          1
+        ],
+        [
+          64,
+          1
+        ],
+        [
+          66,
+          1
+        ],
+        [
+          68,
+          1
+        ],
+        [
+          70,
+          1
+        ],
+        [
+          73,
+          2
+        ]
+      ],
+      "mentions": 11770121,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/de/train.jsonl",
+      "seconds": 37.720580909,
+      "wider": 1570,
+      "widest": 110
+    },
+    {
+      "documents": 62424,
+      "labelled": 279978,
+      "labelled_wider": 46,
+      "labelled_wider_widths": [
+        [
+          29,
+          11
+        ],
+        [
+          30,
+          11
+        ],
+        [
+          31,
+          1
+        ],
+        [
+          32,
+          4
+        ],
+        [
+          34,
+          7
+        ],
+        [
+          35,
+          2
+        ],
+        [
+          36,
+          1
+        ],
+        [
+          37,
+          1
+        ],
+        [
+          39,
+          2
+        ],
+        [
+          41,
+          2
+        ],
+        [
+          42,
+          1
+        ],
+        [
+          45,
+          2
+        ],
+        [
+          47,
+          1
+        ]
+      ],
+      "mentions": 737651,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/el/train.jsonl",
+      "seconds": 5.146367884,
+      "wider": 2545,
+      "widest": 460
+    },
+    {
+      "documents": 2699889,
+      "labelled": 12327173,
+      "labelled_wider": 245,
+      "labelled_wider_widths": [
+        [
+          29,
+          52
+        ],
+        [
+          30,
+          41
+        ],
+        [
+          31,
+          22
+        ],
+        [
+          32,
+          39
+        ],
+        [
+          33,
+          16
+        ],
+        [
+          34,
+          16
+        ],
+        [
+          35,
+          14
+        ],
+        [
+          36,
+          12
+        ],
+        [
+          37,
+          3
+        ],
+        [
+          38,
+          6
+        ],
+        [
+          39,
+          5
+        ],
+        [
+          40,
+          5
+        ],
+        [
+          41,
+          1
+        ],
+        [
+          43,
+          2
+        ],
+        [
+          44,
+          1
+        ],
+        [
+          45,
+          2
+        ],
+        [
+          47,
+          2
+        ],
+        [
+          48,
+          1
+        ],
+        [
+          49,
+          2
+        ],
+        [
+          50,
+          1
+        ],
+        [
+          53,
+          1
+        ],
+        [
+          57,
+          1
+        ]
+      ],
+      "mentions": 30851844,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/en/train.jsonl",
+      "seconds": 90.375677804,
+      "wider": 732,
+      "widest": 102
+    },
+    {
+      "documents": 694904,
+      "labelled": 3608916,
+      "labelled_wider": 273,
+      "labelled_wider_widths": [
+        [
+          29,
+          68
+        ],
+        [
+          30,
+          37
+        ],
+        [
+          31,
+          25
+        ],
+        [
+          32,
+          18
+        ],
+        [
+          33,
+          23
+        ],
+        [
+          34,
+          16
+        ],
+        [
+          35,
+          21
+        ],
+        [
+          36,
+          15
+        ],
+        [
+          37,
+          9
+        ],
+        [
+          38,
+          5
+        ],
+        [
+          39,
+          9
+        ],
+        [
+          40,
+          5
+        ],
+        [
+          41,
+          5
+        ],
+        [
+          42,
+          7
+        ],
+        [
+          43,
+          2
+        ],
+        [
+          44,
+          1
+        ],
+        [
+          46,
+          1
+        ],
+        [
+          48,
+          1
+        ],
+        [
+          49,
+          1
+        ],
+        [
+          50,
+          1
+        ],
+        [
+          51,
+          1
+        ],
+        [
+          55,
+          1
+        ],
+        [
+          59,
+          1
+        ]
+      ],
+      "mentions": 8093710,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/es/train.jsonl",
+      "seconds": 26.189974129,
+      "wider": 640,
+      "widest": 280
+    },
+    {
+      "documents": 858686,
+      "labelled": 3950800,
+      "labelled_wider": 294,
+      "labelled_wider_widths": [
+        [
+          29,
+          56
+        ],
+        [
+          30,
+          81
+        ],
+        [
+          31,
+          36
+        ],
+        [
+          32,
+          18
+        ],
+        [
+          33,
+          19
+        ],
+        [
+          34,
+          15
+        ],
+        [
+          35,
+          10
+        ],
+        [
+          36,
+          12
+        ],
+        [
+          37,
+          11
+        ],
+        [
+          38,
+          12
+        ],
+        [
+          39,
+          8
+        ],
+        [
+          40,
+          5
+        ],
+        [
+          43,
+          1
+        ],
+        [
+          44,
+          2
+        ],
+        [
+          45,
+          1
+        ],
+        [
+          46,
+          2
+        ],
+        [
+          47,
+          2
+        ],
+        [
+          48,
+          1
+        ],
+        [
+          49,
+          1
+        ],
+        [
+          50,
+          1
+        ]
+      ],
+      "mentions": 6973427,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/fr/train.jsonl",
+      "seconds": 25.71241922,
+      "wider": 858,
+      "widest": 82
+    },
+    {
+      "documents": 51218,
+      "labelled": 215082,
+      "labelled_wider": 3,
+      "labelled_wider_widths": [
+        [
+          33,
+          1
+        ],
+        [
+          41,
+          1
+        ],
+        [
+          44,
+          1
+        ]
+      ],
+      "mentions": 450184,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/hi/train.jsonl",
+      "seconds": 3.985335956,
+      "wider": 1122,
+      "widest": 252
+    },
+    {
+      "documents": 426742,
+      "labelled": 1887876,
+      "labelled_wider": 146,
+      "labelled_wider_widths": [
+        [
+          29,
+          22
+        ],
+        [
+          30,
+          21
+        ],
+        [
+          31,
+          13
+        ],
+        [
+          32,
+          22
+        ],
+        [
+          33,
+          22
+        ],
+        [
+          34,
+          14
+        ],
+        [
+          35,
+          13
+        ],
+        [
+          36,
+          3
+        ],
+        [
+          37,
+          3
+        ],
+        [
+          38,
+          2
+        ],
+        [
+          39,
+          2
+        ],
+        [
+          40,
+          2
+        ],
+        [
+          41,
+          2
+        ],
+        [
+          44,
+          1
+        ],
+        [
+          45,
+          1
+        ],
+        [
+          47,
+          1
+        ],
+        [
+          52,
+          1
+        ],
+        [
+          56,
+          1
+        ]
+      ],
+      "mentions": 3967983,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/it/train.jsonl",
+      "seconds": 14.141429095,
+      "wider": 233,
+      "widest": 726
+    },
+    {
+      "documents": 473916,
+      "labelled": 2376649,
+      "labelled_wider": 356,
+      "labelled_wider_widths": [
+        [
+          29,
+          78
+        ],
+        [
+          30,
+          56
+        ],
+        [
+          31,
+          56
+        ],
+        [
+          32,
+          30
+        ],
+        [
+          33,
+          18
+        ],
+        [
+          34,
+          23
+        ],
+        [
+          35,
+          16
+        ],
+        [
+          36,
+          10
+        ],
+        [
+          37,
+          14
+        ],
+        [
+          38,
+          9
+        ],
+        [
+          39,
+          7
+        ],
+        [
+          40,
+          10
+        ],
+        [
+          41,
+          2
+        ],
+        [
+          42,
+          7
+        ],
+        [
+          43,
+          4
+        ],
+        [
+          44,
+          2
+        ],
+        [
+          45,
+          1
+        ],
+        [
+          47,
+          2
+        ],
+        [
+          48,
+          1
+        ],
+        [
+          49,
+          3
+        ],
+        [
+          51,
+          3
+        ],
+        [
+          54,
+          2
+        ],
+        [
+          56,
+          1
+        ],
+        [
+          75,
+          1
+        ]
+      ],
+      "mentions": 5571536,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ja/train.jsonl",
+      "seconds": 17.742141414,
+      "wider": 9605,
+      "widest": 495
+    },
+    {
+      "documents": 207913,
+      "labelled": 887150,
+      "labelled_wider": 33,
+      "labelled_wider_widths": [
+        [
+          29,
+          8
+        ],
+        [
+          30,
+          6
+        ],
+        [
+          31,
+          4
+        ],
+        [
+          32,
+          3
+        ],
+        [
+          33,
+          4
+        ],
+        [
+          34,
+          1
+        ],
+        [
+          35,
+          1
+        ],
+        [
+          37,
+          2
+        ],
+        [
+          38,
+          1
+        ],
+        [
+          42,
+          1
+        ],
+        [
+          68,
+          1
+        ],
+        [
+          74,
+          1
+        ]
+      ],
+      "mentions": 2365309,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ko/train.jsonl",
+      "seconds": 8.522573828,
+      "wider": 4731,
+      "widest": 259
+    },
+    {
+      "documents": 642768,
+      "labelled": 2889211,
+      "labelled_wider": 105,
+      "labelled_wider_widths": [
+        [
+          29,
+          28
+        ],
+        [
+          30,
+          18
+        ],
+        [
+          31,
+          15
+        ],
+        [
+          32,
+          13
+        ],
+        [
+          33,
+          6
+        ],
+        [
+          34,
+          4
+        ],
+        [
+          36,
+          1
+        ],
+        [
+          37,
+          4
+        ],
+        [
+          38,
+          3
+        ],
+        [
+          39,
+          3
+        ],
+        [
+          40,
+          2
+        ],
+        [
+          42,
+          1
+        ],
+        [
+          46,
+          1
+        ],
+        [
+          49,
+          2
+        ],
+        [
+          50,
+          1
+        ],
+        [
+          52,
+          1
+        ],
+        [
+          53,
+          1
+        ],
+        [
+          54,
+          1
+        ]
+      ],
+      "mentions": 6293522,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/nl/train.jsonl",
+      "seconds": 21.859533844,
+      "wider": 270,
+      "widest": 101
+    },
+    {
+      "documents": 668175,
+      "labelled": 3277522,
+      "labelled_wider": 2689,
+      "labelled_wider_widths": [
+        [
+          29,
+          554
+        ],
+        [
+          30,
+          508
+        ],
+        [
+          31,
+          323
+        ],
+        [
+          32,
+          282
+        ],
+        [
+          33,
+          198
+        ],
+        [
+          34,
+          186
+        ],
+        [
+          35,
+          128
+        ],
+        [
+          36,
+          119
+        ],
+        [
+          37,
+          75
+        ],
+        [
+          38,
+          54
+        ],
+        [
+          39,
+          55
+        ],
+        [
+          40,
+          32
+        ],
+        [
+          41,
+          40
+        ],
+        [
+          42,
+          17
+        ],
+        [
+          43,
+          16
+        ],
+        [
+          44,
+          16
+        ],
+        [
+          45,
+          14
+        ],
+        [
+          46,
+          8
+        ],
+        [
+          47,
+          11
+        ],
+        [
+          48,
+          6
+        ],
+        [
+          49,
+          13
+        ],
+        [
+          50,
+          3
+        ],
+        [
+          51,
+          4
+        ],
+        [
+          52,
+          6
+        ],
+        [
+          53,
+          4
+        ],
+        [
+          54,
+          1
+        ],
+        [
+          56,
+          2
+        ],
+        [
+          57,
+          2
+        ],
+        [
+          58,
+          1
+        ],
+        [
+          59,
+          2
+        ],
+        [
+          60,
+          1
+        ],
+        [
+          61,
+          1
+        ],
+        [
+          62,
+          3
+        ],
+        [
+          63,
+          1
+        ],
+        [
+          64,
+          1
+        ],
+        [
+          65,
+          2
+        ]
+      ],
+      "mentions": 7797929,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/pl/train.jsonl",
+      "seconds": 26.594381098,
+      "wider": 5975,
+      "widest": 210
+    },
+    {
+      "documents": 462826,
+      "labelled": 2290436,
+      "labelled_wider": 189,
+      "labelled_wider_widths": [
+        [
+          29,
+          52
+        ],
+        [
+          30,
+          26
+        ],
+        [
+          31,
+          25
+        ],
+        [
+          32,
+          12
+        ],
+        [
+          33,
+          14
+        ],
+        [
+          34,
+          7
+        ],
+        [
+          35,
+          13
+        ],
+        [
+          36,
+          8
+        ],
+        [
+          37,
+          4
+        ],
+        [
+          38,
+          10
+        ],
+        [
+          40,
+          4
+        ],
+        [
+          41,
+          2
+        ],
+        [
+          42,
+          2
+        ],
+        [
+          43,
+          1
+        ],
+        [
+          44,
+          1
+        ],
+        [
+          45,
+          2
+        ],
+        [
+          48,
+          3
+        ],
+        [
+          50,
+          1
+        ],
+        [
+          60,
+          2
+        ]
+      ],
+      "mentions": 5470896,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/pt/train.jsonl",
+      "seconds": 18.385515934,
+      "wider": 473,
+      "widest": 126
+    },
+    {
+      "documents": 334857,
+      "labelled": 1511813,
+      "labelled_wider": 168,
+      "labelled_wider_widths": [
+        [
+          29,
+          54
+        ],
+        [
+          30,
+          24
+        ],
+        [
+          31,
+          16
+        ],
+        [
+          32,
+          14
+        ],
+        [
+          33,
+          11
+        ],
+        [
+          34,
+          10
+        ],
+        [
+          35,
+          8
+        ],
+        [
+          36,
+          10
+        ],
+        [
+          37,
+          5
+        ],
+        [
+          38,
+          3
+        ],
+        [
+          39,
+          4
+        ],
+        [
+          40,
+          3
+        ],
+        [
+          43,
+          1
+        ],
+        [
+          46,
+          1
+        ],
+        [
+          47,
+          1
+        ],
+        [
+          57,
+          1
+        ],
+        [
+          62,
+          1
+        ],
+        [
+          81,
+          1
+        ]
+      ],
+      "mentions": 3732344,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ru/train.jsonl",
+      "seconds": 14.856210254,
+      "wider": 14965,
+      "widest": 496
+    },
+    {
+      "documents": 1734964,
+      "labelled": 7406553,
+      "labelled_wider": 169,
+      "labelled_wider_widths": [
+        [
+          29,
+          49
+        ],
+        [
+          30,
+          23
+        ],
+        [
+          31,
+          19
+        ],
+        [
+          32,
+          21
+        ],
+        [
+          33,
+          17
+        ],
+        [
+          34,
+          12
+        ],
+        [
+          35,
+          5
+        ],
+        [
+          36,
+          5
+        ],
+        [
+          37,
+          4
+        ],
+        [
+          38,
+          2
+        ],
+        [
+          40,
+          3
+        ],
+        [
+          41,
+          2
+        ],
+        [
+          43,
+          1
+        ],
+        [
+          45,
+          2
+        ],
+        [
+          46,
+          1
+        ],
+        [
+          49,
+          1
+        ],
+        [
+          58,
+          1
+        ],
+        [
+          65,
+          1
+        ]
+      ],
+      "mentions": 19630135,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/sv/train.jsonl",
+      "seconds": 52.633794567,
+      "wider": 467,
+      "widest": 80
+    },
+    {
+      "documents": 257434,
+      "labelled": 1087007,
+      "labelled_wider": 2129,
+      "labelled_wider_widths": [
+        [
+          29,
+          174
+        ],
+        [
+          30,
+          195
+        ],
+        [
+          31,
+          116
+        ],
+        [
+          32,
+          67
+        ],
+        [
+          33,
+          66
+        ],
+        [
+          34,
+          53
+        ],
+        [
+          35,
+          52
+        ],
+        [
+          36,
+          719
+        ],
+        [
+          37,
+          501
+        ],
+        [
+          38,
+          37
+        ],
+        [
+          39,
+          26
+        ],
+        [
+          40,
+          17
+        ],
+        [
+          41,
+          7
+        ],
+        [
+          42,
+          20
+        ],
+        [
+          43,
+          8
+        ],
+        [
+          44,
+          5
+        ],
+        [
+          45,
+          11
+        ],
+        [
+          46,
+          9
+        ],
+        [
+          47,
+          3
+        ],
+        [
+          48,
+          20
+        ],
+        [
+          49,
+          5
+        ],
+        [
+          50,
+          4
+        ],
+        [
+          51,
+          1
+        ],
+        [
+          52,
+          6
+        ],
+        [
+          53,
+          2
+        ],
+        [
+          55,
+          2
+        ],
+        [
+          56,
+          1
+        ],
+        [
+          57,
+          2
+        ]
+      ],
+      "mentions": 2693688,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/vi/train.jsonl",
+      "seconds": 10.449445759,
+      "wider": 13039,
+      "widest": 545
+    },
+    {
+      "documents": 364084,
+      "labelled": 1883757,
+      "labelled_wider": 380,
+      "labelled_wider_widths": [
+        [
+          29,
+          22
+        ],
+        [
+          30,
+          33
+        ],
+        [
+          31,
+          24
+        ],
+        [
+          32,
+          21
+        ],
+        [
+          33,
+          21
+        ],
+        [
+          34,
+          16
+        ],
+        [
+          35,
+          23
+        ],
+        [
+          36,
+          28
+        ],
+        [
+          37,
+          19
+        ],
+        [
+          38,
+          17
+        ],
+        [
+          39,
+          22
+        ],
+        [
+          40,
+          12
+        ],
+        [
+          41,
+          11
+        ],
+        [
+          42,
+          17
+        ],
+        [
+          43,
+          10
+        ],
+        [
+          44,
+          11
+        ],
+        [
+          45,
+          9
+        ],
+        [
+          46,
+          6
+        ],
+        [
+          47,
+          2
+        ],
+        [
+          48,
+          7
+        ],
+        [
+          49,
+          3
+        ],
+        [
+          50,
+          5
+        ],
+        [
+          51,
+          1
+        ],
+        [
+          52,
+          3
+        ],
+        [
+          53,
+          2
+        ],
+        [
+          54,
+          4
+        ],
+        [
+          55,
+          5
+        ],
+        [
+          56,
+          2
+        ],
+        [
+          57,
+          1
+        ],
+        [
+          58,
+          2
+        ],
+        [
+          59,
+          5
+        ],
+        [
+          61,
+          2
+        ],
+        [
+          62,
+          3
+        ],
+        [
+          63,
+          1
+        ],
+        [
+          64,
+          1
+        ],
+        [
+          66,
+          1
+        ],
+        [
+          67,
+          1
+        ],
+        [
+          69,
+          3
+        ],
+        [
+          72,
+          2
+        ],
+        [
+          74,
+          1
+        ],
+        [
+          86,
+          1
+        ]
+      ],
+      "mentions": 4196423,
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/zh/train.jsonl",
+      "seconds": 12.982401825,
+      "wider": 642,
+      "widest": 102
+    },
+    {
+      "documents": 106754,
+      "labelled": 250817,
+      "labelled_wider": 7,
+      "labelled_wider_widths": [
+        [
+          29,
+          2
+        ],
+        [
+          30,
+          3
+        ],
+        [
+          36,
+          2
+        ]
+      ],
+      "mentions": 250817,
+      "path": "/home/christos/data/dre/relations/prepared/webred/en/train.jsonl",
+      "seconds": 4.301348218,
+      "wider": 7,
+      "widest": 36
+    }
+  ],
+  "shards": 26,
+  "tokenizer": "/home/christos/dre-scratch/experiments/h135/widths-training/train/latest/tokenizer.json",
+  "wider": 64351,
+  "widest": 726,
+  "width": 28
+}

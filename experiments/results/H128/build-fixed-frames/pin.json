@@ -1,0 +1,21 @@
+{
+  "snapshot": 9726,
+  "v20_manifest": "fcf8e593d55b005bdc6c6bb11d9f4cfa457dab6398e4050daba5eb7772a7a592",
+  "frames": "/home/christos/dre-scratch/experiments/work/h127-fixed-checkpoint-20261202T220821Z-934996/frames",
+  "frames_sha256": "9b3ac11677382ebed758101073d13dd129bb838204dce3ab6131a14f529a4975",
+  "roster": [
+    2,
+    3,
+    4,
+    5,
+    6,
+    14,
+    16,
+    17,
+    18,
+    29
+  ],
+  "replay_log_sha256": "a5cd984c3723260dc0591d9cfe8b9fe556db0d93236b2b56b99a672629426d5e",
+  "binaries": "98ee2b8d13a28a0ba4c50e79a23ea459aa569425f3a2fc37d745c514798febe3  library-tests\nd249d32adebbe27b01f889e0a91e285479caf75bb692a49816861b0c876dc586  prod_train\n405e57294cf78e86a60fb52f8643441a4a639796d64930bef87d53a9d5cd7181  convert_bundle\n",
+  "sources": "h128 pair-term-keeps-the-end-transition edd8777d49440152f3044dc24fe1e832b922b425\n"
+}

@@ -1,0 +1,75 @@
+{
+ "entry": "H129-pair-potential-through-the-chain",
+ "test": 1,
+ "status": "SURVIVES",
+ "precondition": {
+  "tolerance": 0.0001,
+  "largest_gap": {
+   "v18_end": 1.7204934643633152e-7,
+   "v18_span": 1.1976797320567556e-7,
+   "v18_log_p": 0.000004415501255294885,
+   "saved_end": 0,
+   "saved_span": 0,
+   "saved_log_p": 0,
+   "unit_end": 7.771561172376096e-16,
+   "unit_span": 3.4416913763379853e-15,
+   "unit_log_p": 1.9539925233402755e-14
+  },
+  "holds": true
+ },
+ "contrasts": {
+  "signature": {
+   "metric": "fixed_frame_gold_raw_end_given_raw_start_probability",
+   "direction": "up",
+   "control_arm": "v18",
+   "treatment_arm": "h129_copied",
+   "control": 0.3969012229703367,
+   "treatment": 0.7816436950560042,
+   "point_estimate": 0.3847424720856675,
+   "ci95": [
+    0.3792021180557723,
+    0.3902828261155628
+   ],
+   "n_documents": 2,
+   "min_effect": 0,
+   "passed": true,
+   "reasons": []
+  },
+  "guardrails": [
+   {
+    "metric": "fixed_frame_unassisted_gold_role_span_probability",
+    "direction": "not_down",
+    "control_arm": "v18",
+    "treatment_arm": "h129_copied",
+    "control": 0.07121368193071233,
+    "treatment": 0.10714138480422247,
+    "point_estimate": 0.035927702873510145,
+    "ci95": [
+     0.030244223516927002,
+     0.04161118223009329
+    ],
+    "n_documents": 2,
+    "tolerance": 0,
+    "failed": false,
+    "reasons": []
+   },
+   {
+    "metric": "fixed_frame_placed_complete_gold_event_log_probability",
+    "direction": "not_down",
+    "control_arm": "v18",
+    "treatment_arm": "h129_copied",
+    "control": -12.320172503607669,
+    "treatment": -10.92874919432185,
+    "point_estimate": 1.391423309285818,
+    "ci95": [
+     1.2810492061393468,
+     1.5017974124322908
+    ],
+    "n_documents": 2,
+    "tolerance": 0,
+    "failed": false,
+    "reasons": []
+   }
+  ]
+ }
+}

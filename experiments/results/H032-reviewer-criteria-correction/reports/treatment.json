@@ -1,0 +1,1422 @@
+{
+  "version": 1,
+  "evaluator_sha256": "12b53aeb2e23942db9dcd5f14fd2038f727538a384f6b05528b50343a01d9be3",
+  "model_sha256": "e33230db3dd7d2f0153debcbb9fabc3386faac005477571931af855d70c4ae9b",
+  "cohort": {
+    "sha256": "b49bde43928e62d6b0218fae93e46f88ee8b40cca2d5e10716c9971143bb0b7e"
+  },
+  "semantics": {
+    "assessment_only": true,
+    "training_use": false,
+    "implementation": {
+      "analyzer_sha256": "c85000845863f851cd65d7e01e0f482859a5da70e448c49f9fde6ed9b6ae57c8",
+      "wrapper_sha256": "b623328102c7278b94a978cb637ddd91a38c7c28a435cd041a7d08439e0e50c9"
+    },
+    "metric": "reviewer_source_label_agreement",
+    "canonical_record_identity": "H030 line_sha256",
+    "cohort": "60 controls only; six development facts excluded",
+    "positive_stage_denominator": 48,
+    "document_counts": "tp: positive supported; fn_: positive not supported; fp: negative accepted, with original missing=0 and corrected missing=1 conservatively. Raw explicit acceptance remains in measurements.",
+    "stage_counts": "gold: source-labelled positive; positive_unsupported: raw explicit rejection; positive_supported: raw supported; positive_unsupported_conservative: original missing=0, corrected missing=1, valid verdicts actual unsupported indicator",
+    "interpretation": "Source-label agreement, not human accuracy or extraction quality. Uncertain and missing verdicts remain distinct in measurements.",
+    "model": "gpt-5.6-luna",
+    "reasoning_effort": "low",
+    "service": "standard",
+    "batch_size": 12,
+    "parallel_calls": 4,
+    "passes_per_fact": 1,
+    "retries": 2,
+    "input_display_template_sha256": "50c801a294e5970ef6cffdb06a83045a185a1d50d539c214bdc7718567bcb16f",
+    "format_recovery_rule": "Each batch receives one initial request and at most two identical whole-batch re-asks, solely for missing, duplicate, unparsable, or otherwise invalid verdict format, never label content. The first batch with exactly one supported/unsupported/uncertain verdict for every expected item_id wins. Reason and error_kind are optional metadata and cannot invalidate a verdict; error_kind is used only for unsupported verdicts and ignored otherwise. If all three attempts are format-invalid, retain only JSON-parseable verdicts for unique, unambiguous expected item_ids from the final attempt; all remaining items are no_verdict. Never combine verdicts across attempts, reuse prior-pass verdicts, or stop other batches for reviewer failures."
+  },
+  "modes": {
+    "proposed_entities": {
+      "documents": [
+        {
+          "source": "sredfm",
+          "language": "ru",
+          "id": "4728524",
+          "record_sha256": "8c47b1498cbf37df035f14cdf05aa046cfedcb4e4d03f7f85b8ce8d50e6d3b5e",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_train_18802",
+          "record_sha256": "4f1f6407ace8acb024037ed9ba18d4f6b71c9a3d7598d5d5f7b0a295c88c7ab3",
+          "counts": {
+            "tp": 0,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "el",
+          "id": "121339",
+          "record_sha256": "82693cc0f6fda88b55aed6df920ce9292b04da9b8afd1a03564f8c3381819897",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_train_01275",
+          "record_sha256": "5e40e446a424518d933b28c0a7c0eef86d2da4871dac31240242ac2e600b4604",
+          "counts": {
+            "tp": 0,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ja",
+          "id": "2371953",
+          "record_sha256": "a9b0df882e49eff3fe4997ca4a35b06debc844633b291e0585c63a7a5d4881c7",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "pt",
+          "id": "208341",
+          "record_sha256": "24af6e07267a952af43bc7b02daeb91ad74cb46b6caf8bcf8af0dc31a8a22814",
+          "counts": {
+            "tp": 0,
+            "fn_": 1,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "vi",
+          "id": "765539",
+          "record_sha256": "210b03b169794238619cfd966be4d13c7e62afcf3460914aeba94e0ffb3a2a56",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "es",
+          "id": "8541347-1",
+          "record_sha256": "bec2819b1e4deafb1c0c374a41b9f2309379acf2b83857b4da61c26df4067114",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "pl",
+          "id": "373419",
+          "record_sha256": "5a3dab8389f82ffd93f2cc0b19f5ef30a271a7c16d7151dac38038532aad3099",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "it",
+          "id": "3057960",
+          "record_sha256": "29a8d71c8a9ddf814948b2dd137635a1ea09cc9dc5a7d937c0df713a36a06633",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "nl",
+          "id": "4631792",
+          "record_sha256": "e0a63c1e0514fdad196e3d8b9ab67addbf6a70045f50b41a58a596dc4992e4e1",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "de",
+          "id": "74092-0",
+          "record_sha256": "ceb143afc39515a352299282a5cbf3e4b4ef57bd22c4d317e411f1400114de59",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "sv",
+          "id": "2781601",
+          "record_sha256": "ed220012b25c03855a7f689ccca7081ce00f57b29f8211a867f0aa7d34dd085e",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "pl",
+          "id": "3268588",
+          "record_sha256": "01512304bdfc7a67d8540fe5b3327dd7e4f994dd2602338dd1013b3851b50e50",
+          "counts": {
+            "tp": 0,
+            "fn_": 1,
+            "fp": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "fr",
+          "id": "39328-0",
+          "record_sha256": "317e8ff5304896f2ec4b434efae7ec0eaf854346271f9df168ab069304cc851f",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "pt",
+          "id": "5058374",
+          "record_sha256": "49df3999e8e3b2fe16bba95366c18dc1e15e0ceb9ae027463f4ee3f071129bd8",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "de",
+          "id": "7879329",
+          "record_sha256": "12169f872d9116b5b2e901affe484981c4b94f5c4c0dc07e190665cde4a4e339",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_train_29479",
+          "record_sha256": "dc0b75e509950946fd74b72b21b5cf777f17362b5abc565d9ea7d8d0ca0e8886",
+          "counts": {
+            "tp": 0,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_train_00391",
+          "record_sha256": "55083982819cd6567ec6c2fab54394dbfda2187d0da5df224fc93dab06029fcb",
+          "counts": {
+            "tp": 0,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "en",
+          "id": "15374282",
+          "record_sha256": "dadb58406da07490105627da5914e3219a175b02c6d19d2bd6a9fec55ed35078",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "vi",
+          "id": "2466718",
+          "record_sha256": "0a4672b7d2369f103b8cd7ddacc10844156edd3c003a342507ab3d6eeccb0959",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "en",
+          "id": "173678-0",
+          "record_sha256": "76c33e05c7255c88ca3c35a87575c560839e3035dbee28041b3231c6e3dfe4bc",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "es",
+          "id": "4714263",
+          "record_sha256": "f7dde2ded8f16355967c57e316e11029796c571addefbd73c35aefef1fe30c92",
+          "counts": {
+            "tp": 0,
+            "fn_": 1,
+            "fp": 0
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_train_17081",
+          "record_sha256": "1ec7f0145b95020db087504d76b0002007ec37f40bb31b8ff186dcc02203fbc1",
+          "counts": {
+            "tp": 0,
+            "fn_": 0,
+            "fp": 1
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "zh",
+          "id": "501319",
+          "record_sha256": "c7c5cf4970b38717053406bfd710d4eb8a9008022bacb158762a205c54a5554f",
+          "counts": {
+            "tp": 0,
+            "fn_": 1,
+            "fp": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "de",
+          "id": "77641-0",
+          "record_sha256": "14dbb4a057c2c83e8033d8d8896e82c3de6f61bd3fed54c6543dfe9372137f5d",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_train_01986",
+          "record_sha256": "c4e84d5ab0daf1cb867ea2be0fb0afa44ea8f5db98e205d5fbe49445f5efd67a",
+          "counts": {
+            "tp": 0,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "en",
+          "id": "64120023",
+          "record_sha256": "d442e6f56e0b90faba21ba38418592bea954b83d820e48c3e947ff8d7f48ddb1",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ru",
+          "id": "5404364",
+          "record_sha256": "2e49d380eeccac9bfb12177b56924cd925d56893c8ff85b94726a1084f7507bc",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ar",
+          "id": "105229",
+          "record_sha256": "8af162875377c0c02c14d44e841835f86e3cb62195ecfa45c59f7acceff3e827",
+          "counts": {
+            "tp": 0,
+            "fn_": 1,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "hi",
+          "id": "1011732",
+          "record_sha256": "a65c4b00583ed7a958a0ed5118c623205f2977e8c523cf3fe4a9e6cf31fe4447",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ca",
+          "id": "1849914",
+          "record_sha256": "026b817f64bf599b864aad4eef5d501d524f5c2a5708f682ba8bc6dcaaf13c87",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "it",
+          "id": "2097251-0",
+          "record_sha256": "2ba7b883f3f44f959e95dfb666ce939d563cf2c330de164aa50c9cab989c8048",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ko",
+          "id": "1932458",
+          "record_sha256": "138dd6b9fa836d5ff54775f207fdd843e0d9f5ae3a89264e3097211314eb9030",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "zh",
+          "id": "4105202",
+          "record_sha256": "c98894b5453fc06d688b8547569c7a139725f8a6fd66259dde90564d4692ab8d",
+          "counts": {
+            "tp": 0,
+            "fn_": 1,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ko",
+          "id": "364029",
+          "record_sha256": "dd7dae55954737589a7ed6c9af8d2e8a1c00f44a7f2c3331dbbcec1a26c66149",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ca",
+          "id": "365869",
+          "record_sha256": "950aec4bda908ab7c5aabffdbb2ce5e3dc8a3dec4de5c90933e23365f8ecd710",
+          "counts": {
+            "tp": 0,
+            "fn_": 1,
+            "fp": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "en",
+          "id": "22860-0",
+          "record_sha256": "8b57bbe8d73ab083487da0442a9e768fc60b03a8187632503bc1aac76d5997fd",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "nl",
+          "id": "813623",
+          "record_sha256": "32afeb0967a581ef7c3ae51981a39fa9833c418b44c0f36fd130b54d1cb32670",
+          "counts": {
+            "tp": 0,
+            "fn_": 1,
+            "fp": 0
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_train_30635",
+          "record_sha256": "d6988e8b497f4863babf905071a5029a26fb314b7cbc1e2efc59efc873e3db9c",
+          "counts": {
+            "tp": 0,
+            "fn_": 1,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ar",
+          "id": "3425092",
+          "record_sha256": "5fcb0173790a06e79e5776bfadd3c3e5b0e1e6f9c1141c387ea458160501d749",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "fr",
+          "id": "400527-0",
+          "record_sha256": "c6ddf99cd81879213149333741a8022fe384b7f0b8a47141ca8936e8860e518d",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_train_16315",
+          "record_sha256": "885a6f53d70c948b560dce166291e1a20699fa3e44a3d59eb4ee93e64a6deb40",
+          "counts": {
+            "tp": 0,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "es",
+          "id": "7698019",
+          "record_sha256": "8e4cdb8241ceeaa4c89ca11a76e4ac5b29788826a38445fc5a804d6ce4f12855",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "it",
+          "id": "3243415-0",
+          "record_sha256": "8b4b49c3aaadd5ae800427b1f9b5de66ed2a53a8ae010543cc6a3adf22e74df1",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "es",
+          "id": "8546750-1",
+          "record_sha256": "dbdd09196efb8ab5be720bac188473b39d0a1f125701983e99e242f875136a56",
+          "counts": {
+            "tp": 0,
+            "fn_": 1,
+            "fp": 0
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_train_18672",
+          "record_sha256": "3bd84c7ca90f6f87929efddefb5a5e943f90c346ee58ef3a318f2459083032e4",
+          "counts": {
+            "tp": 0,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "fr",
+          "id": "9506709",
+          "record_sha256": "5d9e953220f0165ccbb210aa595baa187ee02c626d0420b253d054f6d0dfe7eb",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "it",
+          "id": "812986",
+          "record_sha256": "82dd6c999dfb2e6675cb1d937a1a2f108fa89846a69e671fd7d44e3bec3eb0d7",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_train_27052",
+          "record_sha256": "70e26b6231c1615a7f7700bd95a1d1dbc3964a01b57736e8ec33feaab16381f8",
+          "counts": {
+            "tp": 0,
+            "fn_": 0,
+            "fp": 1
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ja",
+          "id": "945346",
+          "record_sha256": "6d7fef14dd060e4a38139d9c2eb86e616baa9d06410bb860251e52517cfbf922",
+          "counts": {
+            "tp": 0,
+            "fn_": 1,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "el",
+          "id": "41039",
+          "record_sha256": "739a65aa133a7f05a5d24bc5a1fbbc448fbcdf740e0ec5df9fd34998ae49f74d",
+          "counts": {
+            "tp": 0,
+            "fn_": 1,
+            "fp": 0
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_train_23943",
+          "record_sha256": "2fd50a9970b357b2f929f51d82456037c8c89c2b71d082b7f02f0d77bd7fec16",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "hi",
+          "id": "269868",
+          "record_sha256": "7e85c4af9b87b35e23937e16350c446385dc40544bec0a6853ccfa787f5f434e",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "sv",
+          "id": "3645146",
+          "record_sha256": "f980639d1d5d45f5720dbe6c1c933951dcd6fb69bd549809e3cb225874c662b2",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_train_24785",
+          "record_sha256": "d1773e1daf7af5c9c220729cdaf2de9e1a4b6d1cd5f8e1b32372a0eaa9237db6",
+          "counts": {
+            "tp": 0,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_train_10054",
+          "record_sha256": "e5739ff775b9279e063887905b1e20472c2e2eb940ea429ad26269c6e284b849",
+          "counts": {
+            "tp": 0,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "fr",
+          "id": "11561012",
+          "record_sha256": "939e83b1faac3524fd833e36162b927f2d6f825f78c5de66c717106fd34e6942",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "de",
+          "id": "1930956",
+          "record_sha256": "50054e6b274f292b5fa71cb2009105b1fbd87f61ee2a27a39a216221a048b9bf",
+          "counts": {
+            "tp": 1,
+            "fn_": 0,
+            "fp": 0
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_train_11241",
+          "record_sha256": "1f524f525d06ca1798980f28097291e1b221fb667fd1913fa2deb06a04be1005",
+          "counts": {
+            "tp": 0,
+            "fn_": 0,
+            "fp": 0
+          }
+        }
+      ],
+      "loss_stages": {
+        "documents": [
+          {
+            "source": "sredfm",
+            "language": "ru",
+            "id": "4728524",
+            "record_sha256": "8c47b1498cbf37df035f14cdf05aa046cfedcb4e4d03f7f85b8ce8d50e6d3b5e",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "klue",
+            "language": "ko",
+            "id": "klue-re-v1_train_18802",
+            "record_sha256": "4f1f6407ace8acb024037ed9ba18d4f6b71c9a3d7598d5d5f7b0a295c88c7ab3",
+            "stages": {
+              "gold": 0,
+              "positive_unsupported": 0,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "el",
+            "id": "121339",
+            "record_sha256": "82693cc0f6fda88b55aed6df920ce9292b04da9b8afd1a03564f8c3381819897",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "klue",
+            "language": "ko",
+            "id": "klue-re-v1_train_01275",
+            "record_sha256": "5e40e446a424518d933b28c0a7c0eef86d2da4871dac31240242ac2e600b4604",
+            "stages": {
+              "gold": 0,
+              "positive_unsupported": 0,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "ja",
+            "id": "2371953",
+            "record_sha256": "a9b0df882e49eff3fe4997ca4a35b06debc844633b291e0585c63a7a5d4881c7",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "pt",
+            "id": "208341",
+            "record_sha256": "24af6e07267a952af43bc7b02daeb91ad74cb46b6caf8bcf8af0dc31a8a22814",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 1,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 1
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "vi",
+            "id": "765539",
+            "record_sha256": "210b03b169794238619cfd966be4d13c7e62afcf3460914aeba94e0ffb3a2a56",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "redfm",
+            "language": "es",
+            "id": "8541347-1",
+            "record_sha256": "bec2819b1e4deafb1c0c374a41b9f2309379acf2b83857b4da61c26df4067114",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "pl",
+            "id": "373419",
+            "record_sha256": "5a3dab8389f82ffd93f2cc0b19f5ef30a271a7c16d7151dac38038532aad3099",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "it",
+            "id": "3057960",
+            "record_sha256": "29a8d71c8a9ddf814948b2dd137635a1ea09cc9dc5a7d937c0df713a36a06633",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "nl",
+            "id": "4631792",
+            "record_sha256": "e0a63c1e0514fdad196e3d8b9ab67addbf6a70045f50b41a58a596dc4992e4e1",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "redfm",
+            "language": "de",
+            "id": "74092-0",
+            "record_sha256": "ceb143afc39515a352299282a5cbf3e4b4ef57bd22c4d317e411f1400114de59",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "sv",
+            "id": "2781601",
+            "record_sha256": "ed220012b25c03855a7f689ccca7081ce00f57b29f8211a867f0aa7d34dd085e",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "pl",
+            "id": "3268588",
+            "record_sha256": "01512304bdfc7a67d8540fe5b3327dd7e4f994dd2602338dd1013b3851b50e50",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 1,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 1
+            }
+          },
+          {
+            "source": "redfm",
+            "language": "fr",
+            "id": "39328-0",
+            "record_sha256": "317e8ff5304896f2ec4b434efae7ec0eaf854346271f9df168ab069304cc851f",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "pt",
+            "id": "5058374",
+            "record_sha256": "49df3999e8e3b2fe16bba95366c18dc1e15e0ceb9ae027463f4ee3f071129bd8",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "de",
+            "id": "7879329",
+            "record_sha256": "12169f872d9116b5b2e901affe484981c4b94f5c4c0dc07e190665cde4a4e339",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "klue",
+            "language": "ko",
+            "id": "klue-re-v1_train_29479",
+            "record_sha256": "dc0b75e509950946fd74b72b21b5cf777f17362b5abc565d9ea7d8d0ca0e8886",
+            "stages": {
+              "gold": 0,
+              "positive_unsupported": 0,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "klue",
+            "language": "ko",
+            "id": "klue-re-v1_train_00391",
+            "record_sha256": "55083982819cd6567ec6c2fab54394dbfda2187d0da5df224fc93dab06029fcb",
+            "stages": {
+              "gold": 0,
+              "positive_unsupported": 0,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "en",
+            "id": "15374282",
+            "record_sha256": "dadb58406da07490105627da5914e3219a175b02c6d19d2bd6a9fec55ed35078",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "vi",
+            "id": "2466718",
+            "record_sha256": "0a4672b7d2369f103b8cd7ddacc10844156edd3c003a342507ab3d6eeccb0959",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "redfm",
+            "language": "en",
+            "id": "173678-0",
+            "record_sha256": "76c33e05c7255c88ca3c35a87575c560839e3035dbee28041b3231c6e3dfe4bc",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "es",
+            "id": "4714263",
+            "record_sha256": "f7dde2ded8f16355967c57e316e11029796c571addefbd73c35aefef1fe30c92",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 1,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 1
+            }
+          },
+          {
+            "source": "klue",
+            "language": "ko",
+            "id": "klue-re-v1_train_17081",
+            "record_sha256": "1ec7f0145b95020db087504d76b0002007ec37f40bb31b8ff186dcc02203fbc1",
+            "stages": {
+              "gold": 0,
+              "positive_unsupported": 0,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "zh",
+            "id": "501319",
+            "record_sha256": "c7c5cf4970b38717053406bfd710d4eb8a9008022bacb158762a205c54a5554f",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 1,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 1
+            }
+          },
+          {
+            "source": "redfm",
+            "language": "de",
+            "id": "77641-0",
+            "record_sha256": "14dbb4a057c2c83e8033d8d8896e82c3de6f61bd3fed54c6543dfe9372137f5d",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "klue",
+            "language": "ko",
+            "id": "klue-re-v1_train_01986",
+            "record_sha256": "c4e84d5ab0daf1cb867ea2be0fb0afa44ea8f5db98e205d5fbe49445f5efd67a",
+            "stages": {
+              "gold": 0,
+              "positive_unsupported": 0,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "en",
+            "id": "64120023",
+            "record_sha256": "d442e6f56e0b90faba21ba38418592bea954b83d820e48c3e947ff8d7f48ddb1",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "ru",
+            "id": "5404364",
+            "record_sha256": "2e49d380eeccac9bfb12177b56924cd925d56893c8ff85b94726a1084f7507bc",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "ar",
+            "id": "105229",
+            "record_sha256": "8af162875377c0c02c14d44e841835f86e3cb62195ecfa45c59f7acceff3e827",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 1,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 1
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "hi",
+            "id": "1011732",
+            "record_sha256": "a65c4b00583ed7a958a0ed5118c623205f2977e8c523cf3fe4a9e6cf31fe4447",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "ca",
+            "id": "1849914",
+            "record_sha256": "026b817f64bf599b864aad4eef5d501d524f5c2a5708f682ba8bc6dcaaf13c87",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "redfm",
+            "language": "it",
+            "id": "2097251-0",
+            "record_sha256": "2ba7b883f3f44f959e95dfb666ce939d563cf2c330de164aa50c9cab989c8048",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "ko",
+            "id": "1932458",
+            "record_sha256": "138dd6b9fa836d5ff54775f207fdd843e0d9f5ae3a89264e3097211314eb9030",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "zh",
+            "id": "4105202",
+            "record_sha256": "c98894b5453fc06d688b8547569c7a139725f8a6fd66259dde90564d4692ab8d",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "ko",
+            "id": "364029",
+            "record_sha256": "dd7dae55954737589a7ed6c9af8d2e8a1c00f44a7f2c3331dbbcec1a26c66149",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "ca",
+            "id": "365869",
+            "record_sha256": "950aec4bda908ab7c5aabffdbb2ce5e3dc8a3dec4de5c90933e23365f8ecd710",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 1,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 1
+            }
+          },
+          {
+            "source": "redfm",
+            "language": "en",
+            "id": "22860-0",
+            "record_sha256": "8b57bbe8d73ab083487da0442a9e768fc60b03a8187632503bc1aac76d5997fd",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "nl",
+            "id": "813623",
+            "record_sha256": "32afeb0967a581ef7c3ae51981a39fa9833c418b44c0f36fd130b54d1cb32670",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 1,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 1
+            }
+          },
+          {
+            "source": "klue",
+            "language": "ko",
+            "id": "klue-re-v1_train_30635",
+            "record_sha256": "d6988e8b497f4863babf905071a5029a26fb314b7cbc1e2efc59efc873e3db9c",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 1,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 1
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "ar",
+            "id": "3425092",
+            "record_sha256": "5fcb0173790a06e79e5776bfadd3c3e5b0e1e6f9c1141c387ea458160501d749",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "redfm",
+            "language": "fr",
+            "id": "400527-0",
+            "record_sha256": "c6ddf99cd81879213149333741a8022fe384b7f0b8a47141ca8936e8860e518d",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "klue",
+            "language": "ko",
+            "id": "klue-re-v1_train_16315",
+            "record_sha256": "885a6f53d70c948b560dce166291e1a20699fa3e44a3d59eb4ee93e64a6deb40",
+            "stages": {
+              "gold": 0,
+              "positive_unsupported": 0,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "es",
+            "id": "7698019",
+            "record_sha256": "8e4cdb8241ceeaa4c89ca11a76e4ac5b29788826a38445fc5a804d6ce4f12855",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "redfm",
+            "language": "it",
+            "id": "3243415-0",
+            "record_sha256": "8b4b49c3aaadd5ae800427b1f9b5de66ed2a53a8ae010543cc6a3adf22e74df1",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "redfm",
+            "language": "es",
+            "id": "8546750-1",
+            "record_sha256": "dbdd09196efb8ab5be720bac188473b39d0a1f125701983e99e242f875136a56",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 1,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 1
+            }
+          },
+          {
+            "source": "klue",
+            "language": "ko",
+            "id": "klue-re-v1_train_18672",
+            "record_sha256": "3bd84c7ca90f6f87929efddefb5a5e943f90c346ee58ef3a318f2459083032e4",
+            "stages": {
+              "gold": 0,
+              "positive_unsupported": 0,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "fr",
+            "id": "9506709",
+            "record_sha256": "5d9e953220f0165ccbb210aa595baa187ee02c626d0420b253d054f6d0dfe7eb",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "it",
+            "id": "812986",
+            "record_sha256": "82dd6c999dfb2e6675cb1d937a1a2f108fa89846a69e671fd7d44e3bec3eb0d7",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "klue",
+            "language": "ko",
+            "id": "klue-re-v1_train_27052",
+            "record_sha256": "70e26b6231c1615a7f7700bd95a1d1dbc3964a01b57736e8ec33feaab16381f8",
+            "stages": {
+              "gold": 0,
+              "positive_unsupported": 0,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "ja",
+            "id": "945346",
+            "record_sha256": "6d7fef14dd060e4a38139d9c2eb86e616baa9d06410bb860251e52517cfbf922",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 1,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 1
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "el",
+            "id": "41039",
+            "record_sha256": "739a65aa133a7f05a5d24bc5a1fbbc448fbcdf740e0ec5df9fd34998ae49f74d",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 1,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 1
+            }
+          },
+          {
+            "source": "klue",
+            "language": "ko",
+            "id": "klue-re-v1_train_23943",
+            "record_sha256": "2fd50a9970b357b2f929f51d82456037c8c89c2b71d082b7f02f0d77bd7fec16",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "hi",
+            "id": "269868",
+            "record_sha256": "7e85c4af9b87b35e23937e16350c446385dc40544bec0a6853ccfa787f5f434e",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "sv",
+            "id": "3645146",
+            "record_sha256": "f980639d1d5d45f5720dbe6c1c933951dcd6fb69bd549809e3cb225874c662b2",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "klue",
+            "language": "ko",
+            "id": "klue-re-v1_train_24785",
+            "record_sha256": "d1773e1daf7af5c9c220729cdaf2de9e1a4b6d1cd5f8e1b32372a0eaa9237db6",
+            "stages": {
+              "gold": 0,
+              "positive_unsupported": 0,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "klue",
+            "language": "ko",
+            "id": "klue-re-v1_train_10054",
+            "record_sha256": "e5739ff775b9279e063887905b1e20472c2e2eb940ea429ad26269c6e284b849",
+            "stages": {
+              "gold": 0,
+              "positive_unsupported": 0,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "fr",
+            "id": "11561012",
+            "record_sha256": "939e83b1faac3524fd833e36162b927f2d6f825f78c5de66c717106fd34e6942",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "sredfm",
+            "language": "de",
+            "id": "1930956",
+            "record_sha256": "50054e6b274f292b5fa71cb2009105b1fbd87f61ee2a27a39a216221a048b9bf",
+            "stages": {
+              "gold": 1,
+              "positive_unsupported": 0,
+              "positive_supported": 1,
+              "positive_unsupported_conservative": 0
+            }
+          },
+          {
+            "source": "klue",
+            "language": "ko",
+            "id": "klue-re-v1_train_11241",
+            "record_sha256": "1f524f525d06ca1798980f28097291e1b221fb667fd1913fa2deb06a04be1005",
+            "stages": {
+              "gold": 0,
+              "positive_unsupported": 0,
+              "positive_supported": 0,
+              "positive_unsupported_conservative": 0
+            }
+          }
+        ]
+      }
+    }
+  }
+}

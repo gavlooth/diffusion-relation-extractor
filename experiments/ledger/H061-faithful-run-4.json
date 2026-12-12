@@ -1,0 +1,50 @@
+{
+  "id": "H061-faithful-run-4",
+  "created": "2026-11-23T00:00:00Z",
+  "status": "stopped at 8076; the labelling rule is dropped (Main, 2026-11-23, on the owner's standing instruction)",
+  "outcome": {
+    "measured": "Piece 8064 -> 8076 on build a00d7a2: exit 0, no skipped, rejected or paused updates. Stop-gate means 8065-8076: -1.361, -1.301, -1.332, -1.279, -1.350, -1.296, -1.149, -1.190, -1.149, -0.992, -0.798, -0.830, the same path as faithful-run-3's 8065-8076 (-1.367 ... -0.651, -0.825). Free all-hidden mean list 8064 -> 8076: doc 16 79.3 -> 21.3 (46 labelled), doc 4 95.6 -> 37.3 (L / pi 8.9), doc 17 82.6 -> 21.6 (12), doc 18 104.8 -> 27.1 (L / pi 30.6). Validation at 8076 (427 calls, 2199 s): decoded lists first -> last call doc 4 63 -> 41, doc 16 17 -> 67, doc 17 36 -> 27, doc 18 3 -> 205; true positives first call 2 and last call 3 against 8 and 12 at 8064; recall at the last call 0.045 against 0.182. The best-slot guardrail failed on 4 of 4 documents: first-call best-slot -log P per labelled fact 5.80 vs 3.67, 14.46 vs 11.14, 10.55 vs 7.68, 13.72 vs 12.28. Files: experiments/results/H061/.",
+    "shows": "With the growing canvas off and the at-least-one-label condition removed, form A degraded the slot content (best-slot likelihood and true facts) within 12 updates from 8064, as it did with both on in faithful-run-3.",
+    "does_not_show": "One run, four documents, one checkpoint; no seed or batch-order repeat. It does not separate the rule's own effect from the stop-gate drift it causes, and the canvas was never tested alone.",
+    "decision": "The labelling rule is dropped, on the owner's standing instruction of 2026-11-22/23 that it goes if this run fails again (Main's decision, owner away). No further update, resume or variant; faithful-run-4 stays at 8076 with STOP set; faithful-run-2 at 8064 remains the fallback."
+  },
+  "owner_request": {
+    "date": "2026-11-23",
+    "meaning": "Owner's \"yes go ahead\" to: restart from step 8064 with the labelling rule minus the 'at least one labelled fact' condition, growing canvas off, a pause rule in both directions, first reading after 12 updates; untested on the real model, and if it collapses again the rule is dropped for good. Nothing wider is approved. Single arm, no comparison arm; not a decide.mjs admission."
+  },
+  "hypothesis": "Without the conditioning on at least one label, H056 form A has a balance point at a list of about L / pi per document (finite chain: the stop score changes sign there for L = 1, 2 and 5, test form_a_stop_score_changes_sign_around_labelled_over_pi), so the stop-gate mean settles instead of falling (H053) or running up (faithful-run-3).",
+  "mechanism": "Form A on REDFM and SREDFM documents with the pinned fit-half rates (data/labelling/H056-fit-half-rates.json); the loss is -log P(V, H, G_a) / P(V) with the gap event hidden and -log P(V, H, G_a) / P(V, G_a) with it revealed (chain_likelihood.rs event_terms); no P(V) - P(V, L = 0) term and no zero-label refusal. KLUE and WebRED keep today's subsequence event, Re-DocRED its exhaustive event. No growing canvas: every pass on the cap.",
+  "start": {
+    "bundle": "copy of /home/christos/dre-scratch/experiments/faithful-run-2/snapshots/8064 (faithful-run-2 and faithful-run-3 untouched)",
+    "next_step": 8064,
+    "code": "branch faithful-run-4 from labelling-model 4776e42 without the learned-canvas merge; the commit is the source line of binaries.sha256",
+    "build": "a00d7a2 (prod_train sha256 9f2af5b0b19c2bd0f7140800defa286c305c3ef8863a418b1193ce5ed49f7691)",
+    "parity_on_the_final_build": "Not run. The objective parity against H053's pinned binary (labelling-model/bin/library-tests-control) on 9 records (3 each of Re-DocRED, KLUE, WebRED) was bit-identical in loss and stop-gate weight and bias gradients on 053c522. On a00d7a2 it stalled twice with an unmeasured cause: the run4 arm timed out at 1500 s (01:38Z) and at 720 s (03:05Z), and the unchanged control binary, which had passed in 6 min at 23:35Z, hung for 19 min before it was killed (02:00Z). During the stalls one CPU core was busy, the GPU was idle, and the kernel cache was not written; ptrace is refused, so there is no stack. What stands in for it: (1) the 053c522 parity; (2) git diff 053c522..a00d7a2 under src/ and crates/ touches only production_loop.rs same_experiment_options (stop_gate_band dropped from the resume comparison) and the pause rule's read of the stop-gate mean from the step report, after the optimiser step; nothing in event_terms, rollout_events, the chain likelihood, the circuit or the optimiser path; the other change is the enumeration fixture (a702b8c); (3) on a00d7a2 every dre-relations host test passes (85/0, the enumeration tests among them) and the extractor host tests pass (158/0); (4) the a00d7a2 dry run from a copy of 8064 trained 8065-8069 with finite losses (2.273, 3.077, 2.320, 2.393, ...) and paused at 8069 under a test band. Main's call, 2026-11-23."
+  },
+  "run": {
+    "directory": "/home/christos/dre-scratch/experiments/faithful-run-4",
+    "piece": "One piece from 8064 with absolute trainer stop step 8076. At a pause or at 8076, stop; do not advance to the next grid target.",
+    "piece_wall_limit": "80 minutes of runner.lock hold (12 updates took about 40 minutes): STOP is set at 80 minutes and the piece's own prod_train pid is killed at 90 if it has not exited, so a stalled trainer cannot hold the lock for hours. The piece waits while an encoder piece is waiting for the lock.",
+    "watch": "watch.jsonl per update: step, stop-gate mean, loss, seconds, documents, exhaustive documents, sampled documents by source; the trainer's metrics.jsonl gains rejected_update lines (batch id, documents by source, records) and documents_by_source on skipped_batch and state_failure lines",
+    "pause_rule": "Before starting another update, stop if the last three accepted update stop-gate means exist and their arithmetic mean is above -0.6 or below -1.7. On a non-finite loss or chain flow, log the rejected batch and stop before retry or skip, including on the first attempt of the piece.",
+    "pause_rule_implementation": "In the trainer (options.json stop_gate_band [-1.7, -0.6]; production_loop.rs): the band check runs after each accepted update, once three stop-gate means of the process exist, and stops with exit 79 after saving latest; a rejected update of kind other (non-finite loss, gradient or chain flow) logs rejected_update (batch id, documents by source, records) and stops with exit 79 at the weights before that update and the loader cursor before that batch, with no retry or skip. Thresholds are Main's pick from the 2026-11-22 series, not derived."
+  },
+  "history": [
+    "H053 (faithful-run-2, 7993-8064, today's event): the stop-gate mean fell from 0 to -1.38 log-odds in 72 updates; every validation list at the 256-slot capacity at 8064.",
+    "H060 (faithful-run-3, 8065-8099, form A conditioned on at least one label, growing canvas): the stop-gate mean rose from -1.38 to +1.31; at 8088 the validation lists fell below the labelled count (doc 16: 7 of 46) with zero true facts; at 8099 two batches gave non-finite or negative chain flows and the trainer stopped (cause not reproduced)."
+  ],
+  "signature": [
+    {"metric": "stop-gate mean per update (denoising.denoising_pass.stop_gate.mean)", "direction": "settles inside the band [-1.7, -0.6]", "read_at": "update 8076"},
+    {"metric": "Free all-hidden expected positive-slot count at temperature 1, separately on documents 16, 4, 17 and 18", "direction": "Toward the registered count target relative to the same document's 8064 free mean. If that mean is unavailable, report the level only; a decoded count of 256 is not the baseline."}
+  ],
+  "guardrails": [
+    {"metric": "best-slot -log P per labelled fact on the four validation documents", "direction": "not worse than at 8064 (H053's table: 3.67, 11.14, 7.68, 12.28 for documents 4, 16, 17, 18)"},
+    {"metric": "drawn or free mean list length on the four validation documents", "direction": "not below the labelled count"}
+  ],
+  "first_reading": "At 8076 or a pause, report each document's free all-hidden mean and seconds. Keep the full four-document table conditional on the mean free list being under about 60 slots. When the table is available, compare first-call best-slot values against the 8064 first-call values; otherwise mark that guardrail unmeasured.",
+  "baseline": "Before the piece, the same reader (posterior_count_laws, unconditioned_free) on the same four record hashes at snapshot 8064, with seconds per document.",
+  "open_problem": "H060-diagnosis.md section 1: at 8088 of faithful-run-3, REDFM/SREDFM records with 3 and 9 labels pushed the stop up although the count model says they should push it down. That contradiction is unexplained and applies here too: the real model may not follow the count model's balance point.",
+  "known_gap": "Declined for this run (Main, 2026-11-23, critic point 3): a REDFM/SREDFM record reaching the objective with no positives and no negatives would carry no gap variable, so the event 'no slot labelled' would add no loss for it. The 2026-11-22 scan found no such record in any REDFM or SREDFM train shard, so it cannot occur in these 12 updates; the loader and normaliser are not changed for it.",
+  "superseded": "H060's conditioned form A; the conditioned P(V) - P(V, L = 0) term and the zero-label refusal are removed.",
+  "deviations": "docs/references/soft_diffusion.md Approved deviations: 2026-11-22 labelling chance (D4) and 2026-11-23 (\"yes go ahead\")."
+}

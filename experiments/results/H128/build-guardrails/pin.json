@@ -1,0 +1,21 @@
+{
+  "snapshot": 9726,
+  "manifest": "9303b4ec9c19d8677b350644d8eea4b0ada7db654704b9f665abe390ab259f8c",
+  "v20_manifest": "fcf8e593d55b005bdc6c6bb11d9f4cfa457dab6398e4050daba5eb7772a7a592",
+  "roster": [
+    16,
+    4,
+    17,
+    18,
+    2,
+    5,
+    3,
+    29,
+    14,
+    6
+  ],
+  "run_dir": "/home/christos/dre-scratch/experiments/slot-born-run-1",
+  "rule": "roster order; a document starts while the time left is at least the longest v20 document time measured so far (240 s before the first); stop at the first that does not",
+  "binaries": "98ee2b8d13a28a0ba4c50e79a23ea459aa569425f3a2fc37d745c514798febe3  library-tests\nd249d32adebbe27b01f889e0a91e285479caf75bb692a49816861b0c876dc586  prod_train\n405e57294cf78e86a60fb52f8643441a4a639796d64930bef87d53a9d5cd7181  convert_bundle\n",
+  "sources": "h128 pair-term-keeps-the-end-transition edd8777d49440152f3044dc24fe1e832b922b425\n"
+}

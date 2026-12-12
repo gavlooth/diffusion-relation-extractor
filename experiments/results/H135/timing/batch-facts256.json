@@ -1,0 +1,85 @@
+{
+ "quantity": "facts_at_most_256",
+ "documents": [
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/en/train.jsonl",
+   "byte_offset": 5499628876,
+   "id": "12169935"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/zh/train.jsonl",
+   "byte_offset": 679950913,
+   "id": "738397"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/zh/train.jsonl",
+   "byte_offset": 731192738,
+   "id": "17466"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/sv/train.jsonl",
+   "byte_offset": 671965223,
+   "id": "7333493"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/zh/train.jsonl",
+   "byte_offset": 73487890,
+   "id": "3833227"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/zh/train.jsonl",
+   "byte_offset": 1092058617,
+   "id": "33057"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/ja/train.jsonl",
+   "byte_offset": 459718321,
+   "id": "521362"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/ru/train.jsonl",
+   "byte_offset": 751171144,
+   "id": "7863595"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/en/train.jsonl",
+   "byte_offset": 7334054112,
+   "id": "8797512"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/de/train.jsonl",
+   "byte_offset": 597785209,
+   "id": "10425200"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/en/train.jsonl",
+   "byte_offset": 6617663733,
+   "id": "24667152"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/zh/train.jsonl",
+   "byte_offset": 1093049611,
+   "id": "220991"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/sv/train.jsonl",
+   "byte_offset": 197319038,
+   "id": "7257547"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/pl/train.jsonl",
+   "byte_offset": 1658879799,
+   "id": "2770478"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/zh/train.jsonl",
+   "byte_offset": 1026569010,
+   "id": "53685"
+  },
+  {
+   "path": "/home/christos/data/dre/relations/prepared/sredfm/el/train.jsonl",
+   "byte_offset": 173581441,
+   "id": "598768"
+  }
+ ]
+}

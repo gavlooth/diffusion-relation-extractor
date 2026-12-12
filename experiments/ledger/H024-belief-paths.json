@@ -1,0 +1,368 @@
+{
+  "id": "H024-belief-paths",
+  "created": "2026-11-14T13:51:11.630Z",
+  "status": "killed",
+  "claim": "At fixed checkpoint5904, unsupplied-field belief queries or graph mixing may contribute to the later-step fixed-target likelihood drop. Test their net inference contributions independently; each survives only if its step4 likelihood improvement has paired95%CI excluding zero. A trained-model ablation is not causal proof or evidence for a retrained replacement.",
+  "mechanism": "Arm Q jointly removes all unsupplied relation/token/byte belief contributions to the slot query at actual input depth>=2 (steps3–4): each query component uses its mask instead, affecting own and other fields within that slot, not own-field-only evidence. Exact supplied fields and original circuit evidence strengths/visibility, graph formulas, state updates and EMPTY-depth bias remain. Arm G sets the existing scalar graph interaction gamma=0 at actual input depth>=2; all other query, circuit evidence, visibility, state updates and EMPTY-depth bias remain unchanged. Both wrappers inspect active slots, ignore padding and reject mixed actual depths. Actual extraction starts all depths at0 and increments the whole tensor once per nonterminal pass, so active calls have uniform depths0,1,2,3. G retains the post-graph current-hidden-slot mean/root construction and the shared document circuit root; this is not an independent raw previous-Z summary into the query. Q also leaves that mean/root construction in place, but its hidden inputs may change. Both arms are evaluation-only, off by default, unreachable from production options and never used in training. Delete switches after verdict. Four steps, forty draws per step, no other arms.",
+  "signature": [
+    {
+      "metric": "fixed_target_gold_log_p",
+      "step": 4,
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "confounders": [
+    "Checkpoint was trained with both paths on: this tests inference dependence of one saved model, not a retrained replacement or mechanism quality. One checkpoint only; document bootstrap does not cover checkpoint or seed uncertainty.",
+    "Step3 is the first affected step with unchanged preceding path; step4 is propagated total trajectory, not a same-state direct attribution. Q and G are not exhaustive removal of all state/cross-slot channels.",
+    "G retains the post-graph current-hidden-slot mean/root construction and shared document circuit root, not an independent raw previous-Z summary. It tests graph mixing only, not all cross-slot communication. Q jointly removes all unsupplied field-belief query embeddings, not own-field-only evidence.",
+    "Native54 has53 canonical-document clusters,51 target-bearing; frozen ReDocRED40 has39 target-bearing. Cohorts overlap; no pooling or rescuing one with the other.",
+    "Judged-only F1 does not measure precision over every emission. Unknown endpoints/pairs remain unjudged; report right/wrong/missed and emitted/unjudged separately.",
+    "Historical baseline evaluator differs intentionally. Restore the H023 cohort/seed/scoring scaffolding; the historical fixed-input default proof applies only to that earlier inspected implementation, not a new unmeasured parity claim. Measure and report all steps1–2 derived prefix differences, investigate material changes without arbitrary tolerances or reflexive repeats; immutable checkpoint/cohort/seed/target/slot identities remain hard. No historical live-production equality gate or extra baseline inference."
+  ],
+  "checkpoint_pin": {
+    "step": 5904,
+    "registration_commit": "01cbf87ee6c469129ddbef3674d30a3afc6e1ddc",
+    "registration_time": "2026-11-14T09:24:00Z",
+    "captured_at": "2026-11-14T09:25:47.421Z",
+    "manifest_sha256": "0cd1adc42f31a87ce386f7508ba31baa7967d756271192e430db7db22384c224",
+    "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+    "production_validation": "/home/christos/dre-scratch/self-evidence-test-20261114/baseline-production-original.json",
+    "original_failed_reference": "/home/christos/dre-scratch/self-evidence-test-20261114/baseline-production.json",
+    "full_bundle_bytes": 1365665134
+  },
+  "baseline_reuse": {
+    "native": {
+      "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760",
+      "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+      "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+      "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445",
+      "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json"
+    },
+    "redocred": {
+      "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228",
+      "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+      "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+      "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f",
+      "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json"
+    },
+    "default_proof": {
+      "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group/default-one.json",
+      "sha256": "16d0170c0159808b04ac3fee451bb2bfc66e408fe2a818061708a08fd0ee1612",
+      "evaluator_sha256": "c6a73dae8df0424997b3cc3537f81e5ae96b47f882bcd9a437bcc4c4d9b27e7b"
+    },
+    "source_history": "ad0c38c3; original default fixed-input parity and pitfalls documented in H023 results lines98–101",
+    "reason": "Reuse existing baselines only. H023 production_cohort/device seed/scoring scaffolding is restored and the new default const-generic branch is inspected for added operations; this is not a fresh numerical-equivalence measurement. New evaluator changes are declared. Measured steps1–2 differences are retained against the raw reused baseline; no bitwise derived-output acceptance gate."
+  },
+  "execution_pins": {"source_commit":"1995ce2f","evaluator_sha256":"93bec5503af3bba276286bedd3057a7617ba9df627542bf181d91e5dbca92ec5","build_command":"CARGO_TARGET_DIR=/tmp/dre-h016-source/target CARGO_BUILD_JOBS=10 CARGO_TERM_COLOR=never taskset -c 0-4,10-14 /bin/bash -c 'ulimit -s 16384; exec cargo build --release --features cuda --locked --bin eval_modes'","evaluator_working_directory":"/home/christos","active_depth_evidence":"FieldState::hidden initializes all input depths0; FieldState::advance(eta0.5) adds1 to whole tensor after each nonterminal extraction pass. Existing graph scalar path is sufficient; wrappers reject mixed active depths and ignore padding."},
+  "admission_recovery": {
+    "recorded_before_cpu_validation_and_G_continuation": true,
+    "failure": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json.failed-evaluation-parity-1794666037-820977799-2919514-0.json",
+    "failure_sha256": "d4369d8afea0e18a952d3eea187ada0191e6ad90f7e9a9892291779c47152daf",
+    "failure_status": "Original envelope remains admitted:false and eligible_for_experiment_decision:false; original bytes are never changed.",
+    "defect": "The evaluator guard accidentally used 52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228, omitting the leading d from the already registered baseline SHA256 d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228. All40 Q/ReDocRED inference rows completed before this post-evaluation metadata check refused publication.",
+    "repair": "Correct only the guard constant; no model, numerical path, criteria or reference bytes change. A CPU-only evaluator action replays the corrected immutable checks on the pinned retained actual report without model/device loading or inference. Preserve raw embedded actual-report bytes in a separate immutable file; admit a new report only after every check passes and verified original report values are unchanged except added diagnostic metadata.",
+    "hard_checks": ["pinned failure and original evaluator hashes", "checkpoint model, manifest and every bundle member byte hash", "saved full-width sampling seed", "frozen cohort manifest and complete source bytes", "every exact source line and canonical Record hash,40 ordered record identities", "corrected baseline bytes and evaluator identity", "full-width seeds and registered settings", "complete gold target inventory and first-step assigned slots"],
+    "original_evaluator_sha256": "93bec5503af3bba276286bedd3057a7617ba9df627542bf181d91e5dbca92ec5",
+    "recovered_report": "/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/recovered-q-redocred.json",
+    "cpu_validation": {"source_commit":"30d359ad","validator_sha256":"728eb26f52f4e5a39f765af4a4f5e9f61d11112d21230ad123518302ede7e331","all_registered_immutable_checks_passed":true,"original_failure_unchanged_and_inadmissible":true,"original_raw_actual_sha256":"b17ea6b3cd0d80929a72a15dedae080ce13da664f867a7399f6cce0dc38dede6","recovered_report_sha256":"7be175416ee08cbe7c0a6831c7361949c700b03536ad7a993b992816f9cabc7b","output_values_unchanged_except_added_diagnostic_metadata":true,"inference_repeated":false,"report_evaluator_header_preserved":"93bec5503af3bba276286bedd3057a7617ba9df627542bf181d91e5dbca92ec5","raw_actual":"/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/recovered-q-redocred.raw-actual.json","record":"/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/recovered-q-redocred.recovery.json"},
+    "remaining_G_evaluator_sha256": "728eb26f52f4e5a39f765af4a4f5e9f61d11112d21230ad123518302ede7e331",
+    "decision": "Use decide.mjs test-index1 on the recovered report, preserving its original evaluator header. Test0 remains the valid existing decision. Run only missing G native/ReDocRED inference arms tests2,3 using the corrected evaluator; no repeated Q or baseline inference.",
+    "first_window": {"started":"2026-11-14T14:04:14.022Z","finished":"2026-11-14T14:20:50.802Z","wall_seconds":996.78,"runner_exit_code":1,"service_before":"inactive/dead MainPID0","service_after":"inactive/dead MainPID0"}
+  },
+  "admission": {
+    "immutable": "Same actual model bytes, manifest, document records/cohort, full-width sampling/device seeds, complete gold target identities and step-one assigned slots are hard checks. Evaluator validates actual bundle checksum. Identity failures retain an explicitly inadmissible report and stop.",
+    "prefix": "Before-run assistant experiment-design correction: measure and report steps1–2 derived counts, selected rows, per-target probabilities and losses. Investigate material changes; no invented bitwise GPU-output gate, no arbitrary numerical tolerances, no reflexive repeats. Never reserialize baseline reference JSON via JavaScript.",
+    "service": "Owner hold only; verify inactive/dead MainPID0 before and after; registered runner --service-owned-by-caller under /tmp/dre-gpu.lock; never start/restart service."
+  },
+  "decision_plan": {
+    "primary": "Native54 separately for Q and G: decide.mjs step4 treatment minus reused baseline; min_effect0, 2000 paired canonical-document bootstrap resamples seed20261106. Otherwise drop/no measurable positive effect. A negative effect is not evidence supporting the explanation.",
+    "redocred": "Separate Q/G ReDocRED40 verdicts, no pooling or rescue.",
+    "step3": "Report first affected step3 separately using same decide.mjs signed metric on existing reports only; no additional inference.",
+    "cost": "Exactly four fixed-checkpoint evaluations, baseline reports reused. Build before GPU lock. No optional diagnostics, broad tests or training."
+  },
+  "owner_authorization": {
+    "date": "2026-11-14",
+    "words": "ok test these hypothesis too",
+    "plain_sentence": "In the evaluation copy only, Q stops the denoiser reading unsupplied previous field beliefs in its query at steps3–4 (D3), and G stops slots hearing other slots through graph mixing at steps3–4 (D7); these paths differ from training (D6).",
+    "scope": "Only these two evaluation arms of this entry; close when run finishes. No mechanism, training or deployment approval.",
+    "prior_words": "you have full authorization ignore the critique it is underperforming"
+  },
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 6,
+      "runs_regardless_of": [],
+      "differs": [
+        "settings",
+        "evaluator"
+      ],
+      "report_identities": {
+        "control": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+          "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+          "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+        },
+        "treatment": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+          "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+        }
+      },
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json",
+        "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760"
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/self-evidence-test-20261114/input",
+        "bundle_manifest_sha256": "0cd1adc42f31a87ce386f7508ba31baa7967d756271192e430db7db22384c224",
+        "eval": "/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes",
+        "documents": 54,
+        "args": [
+          "--production-validation",
+          "true",
+          "--experiment-entry",
+          "H024-belief-paths",
+          "--belief-path",
+          "hidden-query",
+          "--first-step-reference",
+          "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json"
+        ]
+      },
+      "purpose": "Q native; independent cohort verdict; no comparison rescues another."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 10,
+      "runs_regardless_of": [
+        0
+      ],
+      "differs": [
+        "settings",
+        "evaluator"
+      ],
+      "report_identities": {
+        "control": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+          "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+          "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+        },
+        "treatment": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+          "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+        }
+      },
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json",
+        "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228"
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/self-evidence-test-20261114/input",
+        "bundle_manifest_sha256": "0cd1adc42f31a87ce386f7508ba31baa7967d756271192e430db7db22384c224",
+        "eval": "/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes",
+        "documents": 40,
+        "args": [
+          "--cohort",
+          "/home/christos/dre-scratch/improvement-eval-20261112/cohort.json",
+          "--experiment-entry",
+          "H024-belief-paths",
+          "--belief-path",
+          "hidden-query",
+          "--first-step-reference",
+          "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json"
+        ]
+      },
+      "purpose": "Q redocred; independent cohort verdict; no comparison rescues another."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 6,
+      "runs_regardless_of": [
+        0,
+        1
+      ],
+      "differs": [
+        "settings",
+        "evaluator"
+      ],
+      "report_identities": {
+        "control": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+          "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+          "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+        },
+        "treatment": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+          "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+        }
+      },
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json",
+        "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760"
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/self-evidence-test-20261114/input",
+        "bundle_manifest_sha256": "0cd1adc42f31a87ce386f7508ba31baa7967d756271192e430db7db22384c224",
+        "eval": "/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes",
+        "documents": 54,
+        "args": [
+          "--production-validation",
+          "true",
+          "--experiment-entry",
+          "H024-belief-paths",
+          "--belief-path",
+          "self-graph",
+          "--first-step-reference",
+          "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json"
+        ]
+      },
+      "purpose": "G native; independent cohort verdict; no comparison rescues another."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 10,
+      "runs_regardless_of": [
+        0,
+        1,
+        2
+      ],
+      "differs": [
+        "settings",
+        "evaluator"
+      ],
+      "report_identities": {
+        "control": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+          "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+          "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+        },
+        "treatment": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+          "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+        }
+      },
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json",
+        "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228"
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/self-evidence-test-20261114/input",
+        "bundle_manifest_sha256": "0cd1adc42f31a87ce386f7508ba31baa7967d756271192e430db7db22384c224",
+        "eval": "/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes",
+        "documents": 40,
+        "args": [
+          "--cohort",
+          "/home/christos/dre-scratch/improvement-eval-20261112/cohort.json",
+          "--experiment-entry",
+          "H024-belief-paths",
+          "--belief-path",
+          "self-graph",
+          "--first-step-reference",
+          "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json"
+        ]
+      },
+      "purpose": "G redocred; independent cohort verdict; no comparison rescues another."
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "critic_verdict": "approved",
+    "notes": "Independent falsification-critic approved the four prescribed comparisons before inference. Keep step3 separate from propagated step4; fixed-target weighting and canonical clusters; one-checkpoint training-with-paths-on limits; output counts descriptive, no deployment guardrail. Critic noted full-width native device seed must not round-trip through JavaScript. The assistant corrected the experiment design before inference: immutable identities stay hard but GPU-derived prefix differences are measured, not a bitwise admission gate. This was not a user quotation or new owner authorization. Historical parity proof is limited to its measured implementation; no fresh parity assertion.",
+    "pre_run_correction": {"date":"2026-11-14","attribution":"assistant experiment-design correction before inference, not the user's words","description":"Keep immutable checkpoint/cohort/seed/target identities hard; measure GPU-derived early-prefix differences rather than invent a bitwise requirement.","scope":"Replaces exact derived-prefix gate only; report and investigate observed differences without arbitrary tolerance or repeats."}
+  },
+  "decision": {
+    "completed": "2026-11-14T14:44:40.960Z",
+    "native_primary": "Q KILLED; G KILLED. Separate ReDocRED evidence cannot rescue native results.",
+    "comparisons": [
+      {
+        "arm": "Q",
+        "cohort": "native",
+        "verdict": "KILLED",
+        "delta": -0.05297125882196596,
+        "ci95": [
+          -0.18534862945988523,
+          0.1212431746809826
+        ],
+        "decision_file": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-0/decision.json"
+      },
+      {
+        "arm": "Q",
+        "cohort": "redocred",
+        "verdict": "KILLED",
+        "delta": -0.1581150508621132,
+        "ci95": [
+          -0.22872974337901764,
+          -0.08434370388724279
+        ],
+        "decision_file": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-1/decision.json"
+      },
+      {
+        "arm": "G",
+        "cohort": "native",
+        "verdict": "KILLED",
+        "delta": 0.0028015083109291794,
+        "ci95": [
+          -0.016217009121456072,
+          0.01653400402539089
+        ],
+        "decision_file": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/decision.json"
+      },
+      {
+        "arm": "G",
+        "cohort": "redocred",
+        "verdict": "SURVIVES",
+        "delta": 0.12794348549494838,
+        "ci95": [
+          0.10450551073469565,
+          0.15187870468142886
+        ],
+        "decision_file": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/decision.json"
+      }
+    ],
+    "interpretation": "Q does not support the predicted improvement on either cohort. G has no measurable native improvement but its positive fixed-target likelihood signature survives separately on ReDocRED40 at this checkpoint. Not general benefit, graph uselessness, causal proof or deployment approval.",
+    "redocred_graph_quality": {
+      "right": [
+        427,
+        447
+      ],
+      "wrong": [
+        837,
+        968
+      ],
+      "f1": [
+        0.3208114199849737,
+        0.31781016708140775
+      ],
+      "f1_delta": -0.003001252903565954,
+      "f1_descriptive_ci95": [
+        -0.009940630026508478,
+        0.004667930279769938
+      ],
+      "emitted_slots": [
+        2053,
+        2296
+      ],
+      "unjudged_slots": [
+        620,
+        690
+      ]
+    },
+    "report_wall_seconds": 1937.943021722,
+    "runner_windows_wall_seconds": 1967.547,
+    "service_before_after": "inactive/dead MainPID0; never started or restarted",
+    "temporary_deviation_closed": "2026-11-14T14:44:40.960Z",
+    "source_cleanup": "All disposable Q/G controls, evaluator scaffold and CPU recovery route removed; crates/ and src/ restored to c3808d27. No training/deployment changes."
+  }
+}

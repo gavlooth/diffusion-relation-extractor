@@ -1,0 +1,270 @@
+{
+ "kind": "count-diffusion CPU reference",
+ "plan": {
+  "seed": 4784129,
+  "K": 12,
+  "slots": 3,
+  "relationSupport": 3,
+  "countProbabilities": [
+   0.15,
+   0.35,
+   0.3,
+   0.2
+  ],
+  "firstA": 0.6,
+  "repeat": 0.7,
+  "samples": 40000,
+  "reversalSamples": 40000,
+  "boundSamples": 4000,
+  "standardErrors": 6,
+  "algebraTolerance": 1e-9,
+  "gateSeed": 4784130,
+  "gatePairs": 300,
+  "eventSamples": 40000,
+  "gradientStep": 0.00001,
+  "gradientTolerance": 0.000001
+ },
+ "data_entropy_nats": 2.3347500934883136,
+ "materialised_at_H": 1,
+ "checks": [
+  {
+   "label": "R1 forward chain marginal equals product form at j=1",
+   "statistics": 18,
+   "worstStandardErrors": 1.6239238972140395,
+   "pass": true
+  },
+  {
+   "label": "R1 forward chain marginal equals product form at j=3",
+   "statistics": 18,
+   "worstStandardErrors": 1.297506632641113,
+   "pass": true
+  },
+  {
+   "label": "R1 forward chain marginal equals product form at j=6",
+   "statistics": 18,
+   "worstStandardErrors": 2.108312682536138,
+   "pass": true
+  },
+  {
+   "label": "R1 forward chain marginal equals product form at j=9",
+   "statistics": 18,
+   "worstStandardErrors": 3.052586900311814,
+   "pass": true
+  },
+  {
+   "label": "R1 forward chain marginal equals product form at j=11",
+   "statistics": 18,
+   "worstStandardErrors": 2.1286092047077516,
+   "pass": true
+  },
+  {
+   "label": "R2 exact reverse posterior with births and removals, j=2->1",
+   "statistics": 51,
+   "worstStandardErrors": 1.6338681213220672,
+   "pass": true
+  },
+  {
+   "label": "R2 exact reverse posterior with births and removals, j=5->4",
+   "statistics": 51,
+   "worstStandardErrors": 1.7509907335743389,
+   "pass": true
+  },
+  {
+   "label": "R2 exact reverse posterior with births and removals, j=8->7",
+   "statistics": 51,
+   "worstStandardErrors": 2.618342231008881,
+   "pass": true
+  },
+  {
+   "label": "R2 exact reverse posterior with births and removals, j=11->10",
+   "statistics": 51,
+   "worstStandardErrors": 3.4469724910350963,
+   "pass": true
+  },
+  {
+   "label": "R2 negative control: reverse step that ignores continuing slots' state (j=3)",
+   "statistics": 51,
+   "worstStandardErrors": 55.55677135323606,
+   "pass": true,
+   "expected": "detected"
+  },
+  {
+   "label": "R3 reverse chain with exact denoiser regenerates the clean document law (count and facts), histogram of decoded s_0",
+   "statistics": 15,
+   "worstStandardErrors": 2.84256857057686,
+   "decode_mismatches": 0,
+   "pass": true,
+   "births_per_document_by_reverse_step": [
+    0,
+    0.04785,
+    0.0754,
+    0.10145,
+    0.11595,
+    0.13505,
+    0.156725,
+    0.174625,
+    0.194525,
+    0.2234,
+    0.2468,
+    0.30475,
+    0.34265
+   ],
+   "removals_per_document_by_reverse_step": [
+    0,
+    0.044875,
+    0.073725,
+    0.099325,
+    0.1204,
+    0.1388,
+    0.15815,
+    0.176075,
+    0.197575,
+    0.2014,
+    0.2029,
+    0.1437,
+    0.000725
+   ]
+  },
+  {
+   "label": "R4 component domination: log q(s'|s,X) - log mixture <= -log p(X|s) (not evidence for the partial sampler)",
+   "statistics": 4000,
+   "worstViolation": -0.0001235070124869786,
+   "pass": true,
+   "mean_transition_kl_estimate": 0.29629039361292725,
+   "mean_direct_term": 1.9972267908108294,
+   "mean_direct_term_exact_denoiser": 1.568891642706419
+  },
+  {
+   "label": "G1 density identity log q(prev|X)+log q(next|prev,X) = log q(next|X)+log q(prev|next,X) on continuing pairs",
+   "statistics": 300,
+   "worstResidual": 2.5757174171303632e-14,
+   "pass": true
+  },
+  {
+   "label": "G1 density identity log q(prev|X)+log q(next|prev,X) = log q(next|X)+log q(prev|next,X) on birth pairs",
+   "statistics": 300,
+   "worstResidual": 1.865174681370263e-14,
+   "pass": true
+  },
+  {
+   "label": "G1 density identity log q(prev|X)+log q(next|prev,X) = log q(next|X)+log q(prev|next,X) on removal pairs",
+   "statistics": 300,
+   "worstResidual": 2.1538326677728037e-14,
+   "pass": true
+  },
+  {
+   "label": "G1 negative control: newborns drawn at the wrong destination time (j instead of j-1) break the identity on birth pairs",
+   "statistics": 300,
+   "smallestResidual": 0.00023864573185328197,
+   "expected": "detected",
+   "pass": true
+  },
+  {
+   "label": "G2 partial gold-prefix event (all-hidden state): joint root/count weights, event normaliser, canonical log r and structured normaliser equal enumeration",
+   "feasible_counts": 3,
+   "gold_likelihood_by_root": [
+    0.8021838885585817,
+    0.2497398944048824
+   ],
+   "root_count_error": 5.551115123125783e-17,
+   "event_normaliser_error": 3.3306690738754696e-16,
+   "log_r_error": 4.440892098500626e-16,
+   "complete_document_error": 4.440892098500626e-16,
+   "pass": true
+  },
+  {
+   "label": "G2 negative control (all-hidden state): root/count weights without the gold factors differ from enumeration",
+   "root_count_error": 0.11780504687602421,
+   "expected": "detected",
+   "pass": true
+  },
+  {
+   "label": "G2 completion sampler (all-hidden state) draws the enumerated r(X) = P(X | s, B)",
+   "statistics": 15,
+   "worstStandardErrors": 1.7460523359998752,
+   "pass": true
+  },
+  {
+   "label": "G2 partial gold-prefix event (noisy state j=4 with M=3): joint root/count weights, event normaliser, canonical log r and structured normaliser equal enumeration",
+   "feasible_counts": 3,
+   "gold_likelihood_by_root": [
+    0.8021838885585817,
+    0.2497398944048824
+   ],
+   "root_count_error": 2.0816681711721685e-17,
+   "event_normaliser_error": 8.881784197001252e-16,
+   "log_r_error": 1.7763568394002505e-15,
+   "complete_document_error": 1.7763568394002505e-15,
+   "pass": true
+  },
+  {
+   "label": "G2 negative control (noisy state j=4 with M=3): root/count weights without the gold factors differ from enumeration",
+   "root_count_error": 0.12135275699051995,
+   "expected": "detected",
+   "pass": true
+  },
+  {
+   "label": "G2 completion sampler (noisy state j=4 with M=3) draws the enumerated r(X) = P(X | s, B)",
+   "statistics": 15,
+   "worstStandardErrors": 1.5232635694766241,
+   "pass": true
+  },
+  {
+   "label": "G3 count-parameter gradient isolation (exact count C=2 with an ambiguous second fact)",
+   "completions": [
+    {
+     "C": 2,
+     "facts": [
+      1,
+      1
+     ],
+     "legal": true
+    },
+    {
+     "C": 2,
+     "facts": [
+      1,
+      2
+     ],
+     "legal": true
+    }
+   ],
+   "sampled_target_count_gradient": 0,
+   "observed_gradient_error": 8.501293939644494e-11,
+   "completion_dependence": 2.220446049250313e-11,
+   "naive_joint_completion_dependence": 0.018445640193043303,
+   "direct_value_error": 0,
+   "shared_gradient_error": 2.220446049250313e-11,
+   "pass": true
+  },
+  {
+   "label": "G3 count-parameter gradient isolation (partial C>=1 with gold prefix A)",
+   "completions": [
+    {
+     "C": 1,
+     "facts": [
+      1
+     ],
+     "legal": true
+    },
+    {
+     "C": 3,
+     "facts": [
+      1,
+      2,
+      1
+     ],
+     "legal": true
+    }
+   ],
+   "sampled_target_count_gradient": 0,
+   "observed_gradient_error": 1.6435663940939094e-10,
+   "completion_dependence": 4.440892098500626e-11,
+   "naive_joint_completion_dependence": 1.9470606760219054,
+   "direct_value_error": 0,
+   "shared_gradient_error": 0,
+   "pass": true
+  }
+ ],
+ "pass": true
+}

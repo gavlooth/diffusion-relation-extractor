@@ -1,0 +1,510 @@
+{
+  "call_progress_T0.1_proxy": [
+    {
+      "call": 0,
+      "documents": 16,
+      "documents_nonpositive_call_net": 10,
+      "documents_positive_call_net": 6,
+      "expected_remasks_T0.1_proxy": 0.0,
+      "held_fields": 0,
+      "net_selected_minus_expected_T0.1_proxy": 7.0,
+      "observed_evictions": 0,
+      "returned_changed_aggregate": 0,
+      "returned_same_aggregate": 0,
+      "selected_fields": 7,
+      "terminal_reveals": 0
+    },
+    {
+      "call": 1,
+      "documents": 16,
+      "documents_nonpositive_call_net": 0,
+      "documents_positive_call_net": 16,
+      "expected_remasks_T0.1_proxy": 2.018560483442139,
+      "held_fields": 7,
+      "net_selected_minus_expected_T0.1_proxy": 47.98143951655786,
+      "observed_evictions": 1,
+      "returned_changed_aggregate": 0,
+      "returned_same_aggregate": 0,
+      "selected_fields": 50,
+      "terminal_reveals": 0
+    },
+    {
+      "call": 2,
+      "documents": 16,
+      "documents_nonpositive_call_net": 0,
+      "documents_positive_call_net": 16,
+      "expected_remasks_T0.1_proxy": 13.869251684215087,
+      "held_fields": 56,
+      "net_selected_minus_expected_T0.1_proxy": 187.1307483157849,
+      "observed_evictions": 36,
+      "returned_changed_aggregate": 1,
+      "returned_same_aggregate": 0,
+      "selected_fields": 201,
+      "terminal_reveals": 0
+    },
+    {
+      "call": 3,
+      "documents": 16,
+      "documents_nonpositive_call_net": 0,
+      "documents_positive_call_net": 16,
+      "expected_remasks_T0.1_proxy": 51.05171943888661,
+      "held_fields": 221,
+      "net_selected_minus_expected_T0.1_proxy": 746.9482805611134,
+      "observed_evictions": 169,
+      "returned_changed_aggregate": 10,
+      "returned_same_aggregate": 20,
+      "selected_fields": 798,
+      "terminal_reveals": 0
+    },
+    {
+      "call": 4,
+      "documents": 16,
+      "documents_nonpositive_call_net": 0,
+      "documents_positive_call_net": 16,
+      "expected_remasks_T0.1_proxy": 153.33084214375302,
+      "held_fields": 850,
+      "net_selected_minus_expected_T0.1_proxy": 1464.669157856247,
+      "observed_evictions": 596,
+      "returned_changed_aggregate": 33,
+      "returned_same_aggregate": 114,
+      "selected_fields": 1618,
+      "terminal_reveals": 0
+    },
+    {
+      "call": 5,
+      "documents": 16,
+      "documents_nonpositive_call_net": 0,
+      "documents_positive_call_net": 16,
+      "expected_remasks_T0.1_proxy": 269.8925416940152,
+      "held_fields": 1872,
+      "net_selected_minus_expected_T0.1_proxy": 1575.1074583059847,
+      "observed_evictions": 957,
+      "returned_changed_aggregate": 114,
+      "returned_same_aggregate": 411,
+      "selected_fields": 1845,
+      "terminal_reveals": 0
+    },
+    {
+      "call": 6,
+      "documents": 16,
+      "documents_nonpositive_call_net": 0,
+      "documents_positive_call_net": 16,
+      "expected_remasks_T0.1_proxy": 288.95034093651816,
+      "held_fields": 2760,
+      "net_selected_minus_expected_T0.1_proxy": 1676.0496590634818,
+      "observed_evictions": 1000,
+      "returned_changed_aggregate": 169,
+      "returned_same_aggregate": 625,
+      "selected_fields": 1965,
+      "terminal_reveals": 0
+    },
+    {
+      "call": 7,
+      "documents": 16,
+      "documents_nonpositive_call_net": 0,
+      "documents_positive_call_net": 16,
+      "expected_remasks_T0.1_proxy": 295.0424389208234,
+      "held_fields": 3615,
+      "net_selected_minus_expected_T0.1_proxy": 1812.9575610791767,
+      "observed_evictions": 977,
+      "returned_changed_aggregate": 185,
+      "returned_same_aggregate": 675,
+      "selected_fields": 1768,
+      "terminal_reveals": 340
+    },
+    {
+      "call": 8,
+      "documents": 16,
+      "documents_nonpositive_call_net": 0,
+      "documents_positive_call_net": 16,
+      "expected_remasks_T0.1_proxy": 301.2272369678958,
+      "held_fields": 4293,
+      "net_selected_minus_expected_T0.1_proxy": 1420.7727630321042,
+      "observed_evictions": 828,
+      "returned_changed_aggregate": 165,
+      "returned_same_aggregate": 687,
+      "selected_fields": 1565,
+      "terminal_reveals": 157
+    },
+    {
+      "call": 9,
+      "documents": 16,
+      "documents_nonpositive_call_net": 0,
+      "documents_positive_call_net": 16,
+      "expected_remasks_T0.1_proxy": 294.698985759992,
+      "held_fields": 4884,
+      "net_selected_minus_expected_T0.1_proxy": 1257.301014240008,
+      "observed_evictions": 720,
+      "returned_changed_aggregate": 153,
+      "returned_same_aggregate": 576,
+      "selected_fields": 1243,
+      "terminal_reveals": 309
+    },
+    {
+      "call": 10,
+      "documents": 16,
+      "documents_nonpositive_call_net": 1,
+      "documents_positive_call_net": 15,
+      "expected_remasks_T0.1_proxy": 228.0758442882751,
+      "held_fields": 4635,
+      "net_selected_minus_expected_T0.1_proxy": 1222.924155711725,
+      "observed_evictions": 501,
+      "returned_changed_aggregate": 105,
+      "returned_same_aggregate": 491,
+      "selected_fields": 973,
+      "terminal_reveals": 478
+    },
+    {
+      "call": 11,
+      "documents": 16,
+      "documents_nonpositive_call_net": 0,
+      "documents_positive_call_net": 16,
+      "expected_remasks_T0.1_proxy": 186.42148310144938,
+      "held_fields": 3851,
+      "net_selected_minus_expected_T0.1_proxy": 1561.5785168985506,
+      "observed_evictions": 344,
+      "returned_changed_aggregate": 86,
+      "returned_same_aggregate": 334,
+      "selected_fields": 634,
+      "terminal_reveals": 1114
+    },
+    {
+      "call": 12,
+      "documents": 14,
+      "documents_nonpositive_call_net": 1,
+      "documents_positive_call_net": 13,
+      "expected_remasks_T0.1_proxy": 130.72270124192585,
+      "held_fields": 2887,
+      "net_selected_minus_expected_T0.1_proxy": 1074.277298758074,
+      "observed_evictions": 190,
+      "returned_changed_aggregate": 38,
+      "returned_same_aggregate": 163,
+      "selected_fields": 324,
+      "terminal_reveals": 881
+    },
+    {
+      "call": 13,
+      "documents": 11,
+      "documents_nonpositive_call_net": 1,
+      "documents_positive_call_net": 10,
+      "expected_remasks_T0.1_proxy": 70.08587876959011,
+      "held_fields": 1771,
+      "net_selected_minus_expected_T0.1_proxy": 997.9141212304099,
+      "observed_evictions": 87,
+      "returned_changed_aggregate": 25,
+      "returned_same_aggregate": 85,
+      "selected_fields": 158,
+      "terminal_reveals": 910
+    },
+    {
+      "call": 14,
+      "documents": 8,
+      "documents_nonpositive_call_net": 0,
+      "documents_positive_call_net": 8,
+      "expected_remasks_T0.1_proxy": 20.652877370727424,
+      "held_fields": 753,
+      "net_selected_minus_expected_T0.1_proxy": 910.3471226292726,
+      "observed_evictions": 36,
+      "returned_changed_aggregate": 9,
+      "returned_same_aggregate": 33,
+      "selected_fields": 65,
+      "terminal_reveals": 866
+    },
+    {
+      "call": 15,
+      "documents": 5,
+      "documents_nonpositive_call_net": 1,
+      "documents_positive_call_net": 4,
+      "expected_remasks_T0.1_proxy": 9.480422623797448,
+      "held_fields": 334,
+      "net_selected_minus_expected_T0.1_proxy": 274.51957737620256,
+      "observed_evictions": 15,
+      "returned_changed_aggregate": 4,
+      "returned_same_aggregate": 17,
+      "selected_fields": 32,
+      "terminal_reveals": 252
+    },
+    {
+      "call": 16,
+      "documents": 3,
+      "documents_nonpositive_call_net": 2,
+      "documents_positive_call_net": 1,
+      "expected_remasks_T0.1_proxy": 10.337167675049772,
+      "held_fields": 210,
+      "net_selected_minus_expected_T0.1_proxy": 111.66283232495023,
+      "observed_evictions": 7,
+      "returned_changed_aggregate": 1,
+      "returned_same_aggregate": 5,
+      "selected_fields": 8,
+      "terminal_reveals": 114
+    },
+    {
+      "call": 17,
+      "documents": 2,
+      "documents_nonpositive_call_net": 1,
+      "documents_positive_call_net": 1,
+      "expected_remasks_T0.1_proxy": 8.757810053587512,
+      "held_fields": 211,
+      "net_selected_minus_expected_T0.1_proxy": -1.7578100535875119,
+      "observed_evictions": 5,
+      "returned_changed_aggregate": 1,
+      "returned_same_aggregate": 5,
+      "selected_fields": 7,
+      "terminal_reveals": 0
+    },
+    {
+      "call": 18,
+      "documents": 2,
+      "documents_nonpositive_call_net": 1,
+      "documents_positive_call_net": 1,
+      "expected_remasks_T0.1_proxy": 3.599900613257985,
+      "held_fields": 107,
+      "net_selected_minus_expected_T0.1_proxy": 88.40009938674201,
+      "observed_evictions": 2,
+      "returned_changed_aggregate": 0,
+      "returned_same_aggregate": 2,
+      "selected_fields": 3,
+      "terminal_reveals": 89
+    },
+    {
+      "call": 19,
+      "documents": 1,
+      "documents_nonpositive_call_net": 0,
+      "documents_positive_call_net": 1,
+      "expected_remasks_T0.1_proxy": 4.386147521429036,
+      "held_fields": 108,
+      "net_selected_minus_expected_T0.1_proxy": 2.613852478570964,
+      "observed_evictions": 5,
+      "returned_changed_aggregate": 2,
+      "returned_same_aggregate": 2,
+      "selected_fields": 7,
+      "terminal_reveals": 0
+    },
+    {
+      "call": 20,
+      "documents": 1,
+      "documents_nonpositive_call_net": 1,
+      "documents_positive_call_net": 0,
+      "expected_remasks_T0.1_proxy": 4.402509358856004,
+      "held_fields": 110,
+      "net_selected_minus_expected_T0.1_proxy": -1.4025093588560038,
+      "observed_evictions": 3,
+      "returned_changed_aggregate": 1,
+      "returned_same_aggregate": 2,
+      "selected_fields": 3,
+      "terminal_reveals": 0
+    },
+    {
+      "call": 21,
+      "documents": 1,
+      "documents_nonpositive_call_net": 0,
+      "documents_positive_call_net": 1,
+      "expected_remasks_T0.1_proxy": 2.868216644571279,
+      "held_fields": 110,
+      "net_selected_minus_expected_T0.1_proxy": 0.1317833554287211,
+      "observed_evictions": 1,
+      "returned_changed_aggregate": 1,
+      "returned_same_aggregate": 2,
+      "selected_fields": 3,
+      "terminal_reveals": 0
+    },
+    {
+      "call": 22,
+      "documents": 1,
+      "documents_nonpositive_call_net": 1,
+      "documents_positive_call_net": 0,
+      "expected_remasks_T0.1_proxy": 3.8875344162783585,
+      "held_fields": 112,
+      "net_selected_minus_expected_T0.1_proxy": -2.8875344162783585,
+      "observed_evictions": 1,
+      "returned_changed_aggregate": 0,
+      "returned_same_aggregate": 1,
+      "selected_fields": 1,
+      "terminal_reveals": 0
+    },
+    {
+      "call": 23,
+      "documents": 1,
+      "documents_nonpositive_call_net": 0,
+      "documents_positive_call_net": 1,
+      "expected_remasks_T0.1_proxy": 0.0,
+      "held_fields": 0,
+      "net_selected_minus_expected_T0.1_proxy": 43.0,
+      "observed_evictions": 0,
+      "returned_changed_aggregate": 0,
+      "returned_same_aggregate": 0,
+      "selected_fields": 0,
+      "terminal_reveals": 43
+    }
+  ],
+  "current_outcome_data": {
+    "field_identity_available": false,
+    "observed_evictions": 6481,
+    "returned_changed_aggregate_only": 1103,
+    "returned_same_aggregate_only": 4250,
+    "right_wrong_duplicate_join_available": false,
+    "same_and_changed_are_aggregate_only": 0
+  },
+  "data_errors": [],
+  "expected_remasks_T0.1_proxy": 2353.7604117083365,
+  "per_document_trajectory_progress_T0.1_proxy": [
+    {
+      "document": "The Sacramento Bee",
+      "final_net_including_terminal_T0.1_proxy": 1330.0485740865722,
+      "minimum_call_net_T0.1_proxy": -0.6343140058197392,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "Cambodia\u2013Vietnam Friendship Monument",
+      "final_net_including_terminal_T0.1_proxy": 1051.6697306644799,
+      "minimum_call_net_T0.1_proxy": 0.0,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "Mola di Bari",
+      "final_net_including_terminal_T0.1_proxy": 1339.2073480517502,
+      "minimum_call_net_T0.1_proxy": 0.0,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "Paul Desmarais Jr.",
+      "final_net_including_terminal_T0.1_proxy": 980.4428655291985,
+      "minimum_call_net_T0.1_proxy": 0.0,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "Westmere, New York",
+      "final_net_including_terminal_T0.1_proxy": 852.8400847078273,
+      "minimum_call_net_T0.1_proxy": -2.8875344162783585,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "Edward Rowan Finnegan",
+      "final_net_including_terminal_T0.1_proxy": 1112.9519082004067,
+      "minimum_call_net_T0.1_proxy": -0.016497578980600804,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "Eivind Bolle",
+      "final_net_including_terminal_T0.1_proxy": 1400.0175464442718,
+      "minimum_call_net_T0.1_proxy": 0.0,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "Foix (river)",
+      "final_net_including_terminal_T0.1_proxy": 927.7957026568022,
+      "minimum_call_net_T0.1_proxy": 0.0,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "Willi Schneider (skeleton racer)",
+      "final_net_including_terminal_T0.1_proxy": 1249.3894928893508,
+      "minimum_call_net_T0.1_proxy": 0.0,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "Ross Alger",
+      "final_net_including_terminal_T0.1_proxy": 1355.2533351194256,
+      "minimum_call_net_T0.1_proxy": 0.0,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "Ramey Idriss",
+      "final_net_including_terminal_T0.1_proxy": 869.5364698052329,
+      "minimum_call_net_T0.1_proxy": -0.2112788415697558,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "Mess of Blues (Jeff Healey album)",
+      "final_net_including_terminal_T0.1_proxy": 879.9298251058559,
+      "minimum_call_net_T0.1_proxy": -0.538814548983062,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "Song of Freedom",
+      "final_net_including_terminal_T0.1_proxy": 855.3081458633233,
+      "minimum_call_net_T0.1_proxy": -6.1922662602480525,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "ELAM (Latin American School of Medicine) Cuba",
+      "final_net_including_terminal_T0.1_proxy": 982.861144971954,
+      "minimum_call_net_T0.1_proxy": -0.47220614636097324,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "ROKETSAN",
+      "final_net_including_terminal_T0.1_proxy": 780.4769281423877,
+      "minimum_call_net_T0.1_proxy": 0.0,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    },
+    {
+      "document": "Soccer Academy",
+      "final_net_including_terminal_T0.1_proxy": 509.5104860528245,
+      "minimum_call_net_T0.1_proxy": 0.0,
+      "minimum_cumulative_net_T0.1_proxy": 0.0,
+      "trajectories": 4
+    }
+  ],
+  "positive_log_scores_projected_to_log_one": {
+    "max": 3.0517578125e-05,
+    "mean": 5.1881956017535664e-06,
+    "median": 3.814697265625e-06,
+    "min": 4.76837158203125e-07,
+    "n": 92,
+    "p10": 9.5367431640625e-07,
+    "p90": 1.4495849609375043e-05
+  },
+  "probability_summary_T0.1": {
+    "log_p_held": {
+      "max": 3.0517578125e-05,
+      "mean": -0.1250570986640518,
+      "median": -1.52587890625e-05,
+      "min": -17.892462730407715,
+      "n": 33757,
+      "p10": -0.28619251251220684,
+      "p90": 0.0
+    },
+    "p_held": {
+      "max": 1.0,
+      "mean": 0.9302734125749227,
+      "median": 0.9999847413273523,
+      "min": 1.695907530113626e-08,
+      "n": 33757,
+      "p10": 0.7511180260084546,
+      "p90": 1.0
+    },
+    "q_remask_1_minus_p": {
+      "max": 0.9999999830409247,
+      "mean": 0.06972658742507737,
+      "median": 1.525867264777029e-05,
+      "min": -0.0,
+      "n": 33757,
+      "p10": 0.0,
+      "p90": 0.24888197399154618
+    }
+  },
+  "roster": {
+    "documents": 16,
+    "first_index": 2,
+    "last_index": 17
+  },
+  "score_scope": "log p(held value | rest) from launch-a held-row scores; repeated held states count repeatedly",
+  "score_temperature": 0.1,
+  "source": "/home/christos/dre-scratch/experiments/dense-label-validation/launch-a/frames/validation/a"
+}

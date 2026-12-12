@@ -1,0 +1,2703 @@
+{
+  "bundle": {
+    "manifest_sha256": "b49113b133e04d5a4cf0a3edb9d561267da2e01742623265425a586fbf38a906",
+    "model_sha256": "536c13e59bb389994f7d38c6bf778e205b2c3cebe7eb8c156954d8f2d27c3e5d",
+    "path": "/home/christos/dre-scratch/experiments/labelling-model/fork-8064"
+  },
+  "cohort": {
+    "document_count": 89,
+    "manifest_sha256": "95bbebc202f4784207439bc59ebd8d1111bb725dc9fdf6d7ab35128dfc52f90b",
+    "name": "count_supplied_entities",
+    "records": "/home/christos/dre-scratch/experiments/labelling-model/h056-count-records.jsonl",
+    "sha256": "bfbf954f6903a18d7f6cc16c118948c4c551e3581ea595e8074c2c9f23db4e23",
+    "source_sha256": "63cd4f08eda941c199afc1cfdb513fd929587a802febd8faf9b0c6319ac30111"
+  },
+  "completion": {
+    "documents": [
+      {
+        "diagnostics": {
+          "log_probability": -48.51103557067135,
+          "mean_count": 6.044518917090248,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 1.0375856648132921e-6,
+          "posterior_count_rps_strict": 4.912831955690705,
+          "signed_count_error": -4.955481082909752,
+          "tail_stop_push": 0.9893118623584203,
+          "total_stop_push": 0.9202639851046981
+        },
+        "gold_event_sha256": "e6cbd684f31cb7dacd52d06ae5c03fd69ad9028d436cca37038e933f8afe5a04",
+        "id": "1671731",
+        "labelled_facts": 2,
+        "language": "vi",
+        "matching_sha256": "38414990150e0b7cde74fb38fb45fd8490726d45edd89293b311f13a173fb715",
+        "occurrence": "8064",
+        "record_sha256": "40d6214efb77416450b33637ce54a882222e12c0b6e250cc76d687785737c017",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 4.912831955690705
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 11
+      },
+      {
+        "diagnostics": {
+          "log_probability": -24.60849087105708,
+          "mean_count": 2.001502850929598,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 3.619692531003671e-10,
+          "posterior_count_rps_strict": 5.9969965529795575,
+          "signed_count_error": -5.998497149070403,
+          "tail_stop_push": 0.9810575544141302,
+          "total_stop_push": 0.9729408030498883
+        },
+        "gold_event_sha256": "ce2335aee0eb5db6f0de79947e00d9ed0d267ce4129f9a2282f541777277b6c4",
+        "id": "4691761",
+        "labelled_facts": 2,
+        "language": "ru",
+        "matching_sha256": "ec7a7bbec44ad69ce5d5508c3fa2135fd7ba017d5837118ed089e744d999caa1",
+        "occurrence": "8064",
+        "record_sha256": "4351744dc968256f3998834d0a72ee54864e22678fa29ea54697954cd1c33023",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 5.9969965529795575
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 8
+      },
+      {
+        "diagnostics": {
+          "log_probability": -86.78679107266338,
+          "mean_count": 12.170642780116234,
+          "p_at_capacity": 5.032702529218937e-278,
+          "p_at_reference": 1.5903182623630508e-6,
+          "posterior_count_rps_strict": 2.9953604213382734,
+          "signed_count_error": 4.170642780116234,
+          "tail_stop_push": 0.978858662520019,
+          "total_stop_push": 0.8101805340303343
+        },
+        "gold_event_sha256": "c71c575e523b7066183e263a4b723c6066af951d2590caf67f986646db0463ea",
+        "id": "468240-0",
+        "labelled_facts": 6,
+        "language": "es",
+        "matching_sha256": "6269004b145d7972517b7100fbccb8892d813374c24a80a046dc3e3c09f2290a",
+        "occurrence": "8064",
+        "record_sha256": "56aea46c92337ef22942d05b8f3bb2c63c8602052faa5d77db113173dbccd213",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 2.9953604213382734
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 8
+      },
+      {
+        "diagnostics": {
+          "log_probability": -7.740759727061172,
+          "mean_count": 3.1968574643003094,
+          "p_at_capacity": 3.540642819724339e-89,
+          "p_at_reference": 0.28197512793294993,
+          "posterior_count_rps_strict": 0.9524431714337791,
+          "signed_count_error": 2.1968574643003094,
+          "tail_stop_push": 0.970326102394475,
+          "total_stop_push": 0.9551308368438023
+        },
+        "gold_event_sha256": "d9da86ac39ccc4c1e8c4df99744d0c64ec5cd2c1e2dacd4f1744878d6b0e5c85",
+        "id": "8545144-1",
+        "labelled_facts": 1,
+        "language": "es",
+        "matching_sha256": "207f4a77c07bb6633817c4fa35d16f2b16ec5cda138961001359dcdc23e1dfb3",
+        "occurrence": "8064",
+        "record_sha256": "59a996531df2745e25b3d9c2f27c6579932d4151d8ec57ece0408cd699e5c444",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.9524431714337791
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 1
+      },
+      {
+        "diagnostics": {
+          "log_probability": -30.107353732674266,
+          "mean_count": 10.366271460673595,
+          "p_at_capacity": 2.09442098105221e-248,
+          "p_at_reference": 1.5925001102577804e-18,
+          "posterior_count_rps_strict": 6.040156147037418,
+          "signed_count_error": 6.366271460673595,
+          "tail_stop_push": 0.9893783820366073,
+          "total_stop_push": 0.8943619659100895
+        },
+        "gold_event_sha256": "18e60e37e785d649d61370a15e82f171dbea7098e5f0516f0b80ce5e748ce0ec",
+        "id": "10502501-1",
+        "labelled_facts": 3,
+        "language": "fr",
+        "matching_sha256": "04a13639ed21f7316d88925c6dbb90fc606a21f01ee5ce77062c0d6fcb3a8b1a",
+        "occurrence": "8064",
+        "record_sha256": "5c586663e98bffefeb7d4591014f43eaf7fddcc053ee0224656a47a2b155f20d",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 6.040156147037418
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 4
+      },
+      {
+        "diagnostics": {
+          "log_probability": -45.08692188665874,
+          "mean_count": 12.935849964503465,
+          "p_at_capacity": 4.621018181215539e-221,
+          "p_at_reference": 4.757214870106454e-6,
+          "posterior_count_rps_strict": 7.742686322448991,
+          "signed_count_error": -8.064150035496535,
+          "tail_stop_push": 0.9757489296258423,
+          "total_stop_push": 0.8314778881239226
+        },
+        "gold_event_sha256": "c94a4583cd06d79c44bad2f6738b987a299ec74201b831450b3f555413a0a488",
+        "id": "1866617",
+        "labelled_facts": 5,
+        "language": "ca",
+        "matching_sha256": "9257127c055c0ccdb3ff3387327653b51f050ac4dbcc43530fdd59ad182de77f",
+        "occurrence": "8064",
+        "record_sha256": "6919adde036dee208c7cd4e3f16b36a1068cf01bb7adb3caa6df4b3c2c360c95",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 7.742686322448991
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 21
+      },
+      {
+        "diagnostics": {
+          "log_probability": -20.93070476620535,
+          "mean_count": 2.2291094268465406,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 2.53500607292816e-12,
+          "posterior_count_rps_strict": 6.389586581500211,
+          "signed_count_error": -6.770890573153459,
+          "tail_stop_push": 0.9802888517244106,
+          "total_stop_push": 0.9694136014385998
+        },
+        "gold_event_sha256": "d7bfa11a1d4552acd7c3ffaedb547135a97ea968119db7ddb6ae695bb5f54dcf",
+        "id": "13480513",
+        "labelled_facts": 1,
+        "language": "vi",
+        "matching_sha256": "fcdc616b4ca4c91958f063232579872c725d3f1b242a17308a61f41453510ac2",
+        "occurrence": "8064",
+        "record_sha256": "6d21ef4c2c7327fb55fddea230b6d6d4783b85417f99b19bfcc1cdbb57a683ff",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 6.389586581500211
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 9
+      },
+      {
+        "diagnostics": {
+          "log_probability": -36.61056333567621,
+          "mean_count": 6.724345165413356,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 8.301922675724437e-7,
+          "posterior_count_rps_strict": 4.867577544828557,
+          "signed_count_error": -5.275654834586644,
+          "tail_stop_push": 0.9886835195280201,
+          "total_stop_push": 0.9114315748260952
+        },
+        "gold_event_sha256": "e4fd279f9639e8cbb2dd125ff4eada11742decfe1899469da073bdb4c002c211",
+        "id": "2456501",
+        "labelled_facts": 2,
+        "language": "nl",
+        "matching_sha256": "77f88724494a590fd5896db108f29d866903c5adf075386b767c80094ef7a4de",
+        "occurrence": "8064",
+        "record_sha256": "6d31c5bb0914055619cf56630d7a5b9936c4e72f669e6500b1e7cf8f5ccf5f81",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 4.867577544828557
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 12
+      },
+      {
+        "diagnostics": {
+          "log_probability": -43.01406939851826,
+          "mean_count": 9.514854776787066,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 2.150424690579062e-24,
+          "posterior_count_rps_strict": 15.810549990894195,
+          "signed_count_error": -16.485145223212932,
+          "tail_stop_push": 0.9848587900250854,
+          "total_stop_push": 0.9125678422658738
+        },
+        "gold_event_sha256": "c0c518e8fb3128106201a501b1049b5ada20142788c3d815dcaa5c3dde1e234c",
+        "id": "398458",
+        "labelled_facts": 3,
+        "language": "hi",
+        "matching_sha256": "fbfa9792525fc82a4eb072764eeeb05183e6f7e0376d5fc565be2076794e70b4",
+        "occurrence": "8064",
+        "record_sha256": "6e8718f0d0802b22d065c3abe72c4b3309f338e050f727e515f66622ce631c04",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 15.810549990894195
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 26
+      },
+      {
+        "diagnostics": {
+          "log_probability": -17.554701437515586,
+          "mean_count": 4.839350683723584,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 1.3848502546719527e-15,
+          "posterior_count_rps_strict": 14.898756365068643,
+          "signed_count_error": -15.160649316276416,
+          "tail_stop_push": 0.9868060616534781,
+          "total_stop_push": 0.9461558586964997
+        },
+        "gold_event_sha256": "97465e30648a499ef6ffbaa12903bb5e7d12e05605cc068a2f0ee82e1303109c",
+        "id": "408015-0",
+        "labelled_facts": 2,
+        "language": "fr",
+        "matching_sha256": "8ed78ebe37e5ffa1732633f0291d85bc0b89743b675eb8f0ee8ad04328cb5a41",
+        "occurrence": "8064",
+        "record_sha256": "706acb61132e6159930d02bdf498fabc1fb9787ed534774dc6b8ff22420115d1",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 14.898756365068643
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 20
+      },
+      {
+        "diagnostics": {
+          "log_probability": -62.869358966864816,
+          "mean_count": 9.022915465464322,
+          "p_at_capacity": 1.2591351009440537e-290,
+          "p_at_reference": 2.5841040457342566e-21,
+          "posterior_count_rps_strict": 21.94624215461957,
+          "signed_count_error": -21.977084534535678,
+          "tail_stop_push": 0.9819253795446781,
+          "total_stop_push": 0.8767967273883955
+        },
+        "gold_event_sha256": "96cc00f528ff0efce5d8b74627d4a33ff33cb7b7ad784eebee76d4b73b240d99",
+        "id": "1647519",
+        "labelled_facts": 3,
+        "language": "vi",
+        "matching_sha256": "a78adba106cc06ba821e09ffc4a91fe9f0f48f8882f9b90446ec25d61361af54",
+        "occurrence": "8064",
+        "record_sha256": "713cd37afd18f6f74d734915f6d674804262a27a2480d342c11b6c0b54135bd7",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 21.94624215461957
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 31
+      },
+      {
+        "diagnostics": {
+          "log_probability": -29.242294622432286,
+          "mean_count": 2.0014854411163947,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 2.6868974540794444e-14,
+          "posterior_count_rps_strict": 5.997031283822391,
+          "signed_count_error": -5.998514558883605,
+          "tail_stop_push": 0.9757289459303412,
+          "total_stop_push": 0.9513101324485825
+        },
+        "gold_event_sha256": "4b86ac3005b295f3cbba9baa72bfd18c7095cc986a8e43935278a1807b9e4d33",
+        "id": "301094",
+        "labelled_facts": 2,
+        "language": "hi",
+        "matching_sha256": "60023f74d487dbbc573508460962d0f2926dfdb314d5930dbae1dacd384990e3",
+        "occurrence": "8064",
+        "record_sha256": "73ca5b16024b5cfe17b37899185194c6cc4409d3202d793db0ef71f3f53c8b0c",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 5.997031283822391
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 8
+      },
+      {
+        "diagnostics": {
+          "log_probability": -45.19566930543802,
+          "mean_count": 32.97814997873747,
+          "p_at_capacity": 3.2938480618630304e-98,
+          "p_at_reference": 1.4633700295697406e-11,
+          "posterior_count_rps_strict": 19.19544216559565,
+          "signed_count_error": 19.97814997873747,
+          "tail_stop_push": 0.980590433846521,
+          "total_stop_push": 0.697389533099708
+        },
+        "gold_event_sha256": "44d70f084128d4a31467bd501102c9439180e7a3b7d3e81d9c5f6ea8caad8930",
+        "id": "8639289-0",
+        "labelled_facts": 6,
+        "language": "de",
+        "matching_sha256": "3adc3791625341f11c4ce60e91b1a8b7f010c85a829c61548cf65fccb13e0824",
+        "occurrence": "8064",
+        "record_sha256": "7435921388a020a7993959388a2f37908fbc7f673c1a048ea3d7cb866c3ee94b",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 19.19544216559565
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 13
+      },
+      {
+        "diagnostics": {
+          "log_probability": -31.3370072169432,
+          "mean_count": 8.222140040401074,
+          "p_at_capacity": 2.0159515439388976e-169,
+          "p_at_reference": 0.9042496235110333,
+          "posterior_count_rps_strict": 0.014266155769086311,
+          "signed_count_error": 0.22214004040107405,
+          "tail_stop_push": 0.9771160812300396,
+          "total_stop_push": 0.9032749488973998
+        },
+        "gold_event_sha256": "7d8bbf5ba000f284c0a1fb8729117129a6b6efc863608038de3c93ebb744f402",
+        "id": "9625679",
+        "labelled_facts": 4,
+        "language": "fr",
+        "matching_sha256": "aa4406b391ad4342fe60083ec6a81cc8acf2ac20ca1a5a8c3dcbc5edd6f16a8d",
+        "occurrence": "8064",
+        "record_sha256": "75e6408c19ff61e25478c7a8f3387b16037e54dac3d2d95b440b9818d674e55a",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.014266155769086311
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 8
+      },
+      {
+        "diagnostics": {
+          "log_probability": -24.03553358446684,
+          "mean_count": 4.652062183843546,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 0.007066047430113465,
+          "posterior_count_rps_strict": 1.6462592223580563,
+          "signed_count_error": 1.6520621838435456,
+          "tail_stop_push": 0.9876864642268612,
+          "total_stop_push": 0.9373107301481526
+        },
+        "gold_event_sha256": "7db575a40a5c2adf17ec26618c289be6efde7a9c256bce7cd05b646cd451486c",
+        "id": "3506473",
+        "labelled_facts": 1,
+        "language": "nl",
+        "matching_sha256": "ceee55074b449ec1088b8fb509e058084f6f7c6f07b1b087105640667cc698ab",
+        "occurrence": "8064",
+        "record_sha256": "7cc3c92bdffd8bce8921eb01003528836522060a5980458ac76b78042d3149c8",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 1.6462592223580563
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 3
+      },
+      {
+        "diagnostics": {
+          "log_probability": -25.53166404870589,
+          "mean_count": 1.4540627949545164,
+          "p_at_capacity": 1e-323,
+          "p_at_reference": 1.7405726024450593e-6,
+          "posterior_count_rps_strict": 8.149754577382886,
+          "signed_count_error": -8.545937205045483,
+          "tail_stop_push": 0.9740338344263257,
+          "total_stop_push": 0.9707365908285459
+        },
+        "gold_event_sha256": "011d24eaa9ee8645cbee9e688b47da8c270837a1f8b34f0e0c836384fcb935a0",
+        "id": "1352407",
+        "labelled_facts": 1,
+        "language": "vi",
+        "matching_sha256": "8ba8c516998dada042c5c9cdc85fcbe2b15ffb1fb9ac7d4404834acc324b4a26",
+        "occurrence": "8064",
+        "record_sha256": "7cf6df9a97e1c2968d9b483019dad16508b669bbab3a3cc5d7c4ac044f664ea1",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 8.149754577382886
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 10
+      },
+      {
+        "diagnostics": {
+          "log_probability": -73.56109718940877,
+          "mean_count": 11.744795552124563,
+          "p_at_capacity": 1.648135796246846e-280,
+          "p_at_reference": 0.0012473705144613921,
+          "posterior_count_rps_strict": 2.2465198566367213,
+          "signed_count_error": 2.744795552124563,
+          "tail_stop_push": 0.9832303778116748,
+          "total_stop_push": 0.858143044053496
+        },
+        "gold_event_sha256": "4e8581d9232a996090cd892dd382e97b5c147f231d63cb936085609911195fcd",
+        "id": "1209534",
+        "labelled_facts": 5,
+        "language": "ca",
+        "matching_sha256": "d055b0f0b2990b55c6ee0ffb5e4a7b0cf158c6972ab687ad6b1da1cee6aba825",
+        "occurrence": "8064",
+        "record_sha256": "80fb34b925e4a5132dce9c14f1b9a03592228816b1ac31fd882d3d736b2b3eda",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 2.2465198566367213
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 9
+      },
+      {
+        "diagnostics": {
+          "log_probability": -90.18777908660795,
+          "mean_count": 14.098926402271319,
+          "p_at_capacity": 4.863830937597029e-269,
+          "p_at_reference": 3.09430200027778e-6,
+          "posterior_count_rps_strict": 5.804833682232459,
+          "signed_count_error": -5.901073597728681,
+          "tail_stop_push": 0.9784081198617813,
+          "total_stop_push": 0.777664403882175
+        },
+        "gold_event_sha256": "77d3532f91cd5df50dc695faec753ef2bee4c6c23483a67eec3f17511778dd91",
+        "id": "3107910",
+        "labelled_facts": 5,
+        "language": "ja",
+        "matching_sha256": "a39e6f5697d513630f17ce48c17af262da6e366c5dea9ccf87a8ca1262ff4f4a",
+        "occurrence": "8064",
+        "record_sha256": "8e1436a7a367a7ba1565ec76b837adf34d69e2f10c2085c34b0fbf8431ee744b",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 5.804833682232459
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 20
+      },
+      {
+        "diagnostics": {
+          "log_probability": -20.323105170492532,
+          "mean_count": 1.372345708080509,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 3.6008804628945513e-16,
+          "posterior_count_rps_strict": 8.377647493224265,
+          "signed_count_error": -8.627654291919491,
+          "tail_stop_push": 0.9876186977786702,
+          "total_stop_push": 0.9832732456060369
+        },
+        "gold_event_sha256": "3b57f254a93cc3db5447c45a95cfa7601f1ce04bb46081a7c542230e1dfc0ccd",
+        "id": "317392",
+        "labelled_facts": 1,
+        "language": "ar",
+        "matching_sha256": "94f58194b324707dce9b1c966c302388229b8c98d68cd6e8a08987ceaf93f5c1",
+        "occurrence": "8064",
+        "record_sha256": "93335585025fcc61c7296fdc4aff5097c8d68a8cc0299dc7749ec94850a2c659",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 8.377647493224265
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 10
+      },
+      {
+        "diagnostics": {
+          "log_probability": -59.737695779837395,
+          "mean_count": 13.015259824984414,
+          "p_at_capacity": 6.479292753651747e-137,
+          "p_at_reference": 0.19051542675542213,
+          "posterior_count_rps_strict": 0.6783418051444455,
+          "signed_count_error": 1.0152598249844136,
+          "tail_stop_push": 0.9772048919758504,
+          "total_stop_push": 0.8410898229669059
+        },
+        "gold_event_sha256": "5bca9e63d8ff16bc02cdd80167b94473e6d5e087864f1c9b4212fb743dfe69cb",
+        "id": "8852587",
+        "labelled_facts": 8,
+        "language": "fr",
+        "matching_sha256": "6998818d390d534ea243a19e3f05922344504cf4a78a17e021a1c5bb4851d91b",
+        "occurrence": "8064",
+        "record_sha256": "950d2e8275809ce1af202380ca66054bb6c55b23ad21fc986f3b2f246d4996e2",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.6783418051444455
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 12
+      },
+      {
+        "diagnostics": {
+          "log_probability": -49.29629015873014,
+          "mean_count": 14.180383998070793,
+          "p_at_capacity": 1.4597695987292063e-264,
+          "p_at_reference": 0.015206528596438913,
+          "posterior_count_rps_strict": 1.6402951216418191,
+          "signed_count_error": -1.819616001929207,
+          "tail_stop_push": 0.9834256655845739,
+          "total_stop_push": 0.8654210357163037
+        },
+        "gold_event_sha256": "cf30e2262c9a65aaff34af789ffc3b0e4c1d537c129b9c757f81346c059b85e1",
+        "id": "263917",
+        "labelled_facts": 3,
+        "language": "ar",
+        "matching_sha256": "829ab3eeec6b05f94bf062621876e505963581749538794fdfdfafd26fc342b6",
+        "occurrence": "8064",
+        "record_sha256": "9701f4592679a8cbf5d64975dc1154b210f298310c6f1d5dd95672efff4f8a50",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 1.6402951216418191
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 16
+      },
+      {
+        "diagnostics": {
+          "log_probability": -118.07391757574831,
+          "mean_count": 13.954716366514958,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 1.8594993871425596e-9,
+          "posterior_count_rps_strict": 7.2583113972576765,
+          "signed_count_error": -8.045283633485042,
+          "tail_stop_push": 0.9781193083902714,
+          "total_stop_push": 0.6844294039540609
+        },
+        "gold_event_sha256": "d9f240a86c2c8400a7d19ba4fd93797584ae26636c68caab8d10a75b338dc6ff",
+        "id": "8611304",
+        "labelled_facts": 5,
+        "language": "fr",
+        "matching_sha256": "2add33a4c491f959f734ed84cc1485a99bda6cba3c4aed6cca8dc3c7d9a8ad73",
+        "occurrence": "8064",
+        "record_sha256": "9707660445acc5fcac89f6d58825a7af9735371ac003f50bfc71cf4124ac4095",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 7.2583113972576765
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 22
+      },
+      {
+        "diagnostics": {
+          "log_probability": -157.68544592138645,
+          "mean_count": 6.005741362593662,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 4.153929430753726e-9,
+          "posterior_count_rps_strict": 8.988536120664781,
+          "signed_count_error": -8.994258637406338,
+          "tail_stop_push": 0.9680799440851913,
+          "total_stop_push": 0.836839632490224
+        },
+        "gold_event_sha256": "365ceb413968fd2d645ecc2b66ab44617d460854494180af185a57d333fef8ea",
+        "id": "1249703",
+        "labelled_facts": 6,
+        "language": "ru",
+        "matching_sha256": "6167f9c5e330bd19d5f66cab259b80222430f2181da40e6fd40e58710df61eeb",
+        "occurrence": "8064",
+        "record_sha256": "98766f0371ef2b4329a52733f660a06e05b7ae84aa7d63b770e388a84dbfd302",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 8.988536120664781
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 15
+      },
+      {
+        "diagnostics": {
+          "log_probability": -19.181527315716252,
+          "mean_count": 1.0291028210979014,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 3.5269635441740137e-10,
+          "posterior_count_rps_strict": 2.942640516920722,
+          "signed_count_error": -2.9708971789020984,
+          "tail_stop_push": 0.9770427339456638,
+          "total_stop_push": 0.9770427278710562
+        },
+        "gold_event_sha256": "f4548cb3c354b94122f693e070d2151fb5a9b5c10ae03693ed8172764d37ea32",
+        "id": "457879-1",
+        "labelled_facts": 1,
+        "language": "de",
+        "matching_sha256": "f2e0473d9614cba61124e35aa43b614a9e6043c24b52e1e10f537aa96861e2f2",
+        "occurrence": "8064",
+        "record_sha256": "99b4f0adb5fe6fd40dafe8150bc52dac841ab813aeac39958b2687acce082ce6",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 2.942640516920722
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 4
+      },
+      {
+        "diagnostics": {
+          "log_probability": -41.07939112483773,
+          "mean_count": 4.82025623627312,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 0.0003312443435634786,
+          "posterior_count_rps_strict": 2.9718050288157833,
+          "signed_count_error": -3.17974376372688,
+          "tail_stop_push": 0.980986302039114,
+          "total_stop_push": 0.9193652829489672
+        },
+        "gold_event_sha256": "43fa5d17e4ae209cba4066c7bad30de56213362b1000735b3991425eeb19bf45",
+        "id": "402411",
+        "labelled_facts": 3,
+        "language": "ko",
+        "matching_sha256": "bfc5611c14664005828db06ce9e7932834b95242e0219c993bdeffd9a974735d",
+        "occurrence": "8064",
+        "record_sha256": "99ba06f8aa983ef8ab0dc8d55bc119ad9555182f2a26da6118782f1905994167",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 2.9718050288157833
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 8
+      },
+      {
+        "diagnostics": {
+          "log_probability": -39.18281636533472,
+          "mean_count": 3.43184410232278,
+          "p_at_capacity": 3.9507161208843416e-243,
+          "p_at_reference": 0.5831954845972765,
+          "posterior_count_rps_strict": 0.22536026885901173,
+          "signed_count_error": -0.5681558976772201,
+          "tail_stop_push": 0.9725211455115144,
+          "total_stop_push": 0.9413294514055537
+        },
+        "gold_event_sha256": "b07453973bdd226ae5f955c74ee281ce098307ea9b210af0ce9e99c1bc186185",
+        "id": "1579765-3",
+        "labelled_facts": 2,
+        "language": "en",
+        "matching_sha256": "284a5a3e5cc0e74632830d8937617f4134817f3c940ad284ccecfff2ccb070a6",
+        "occurrence": "8064",
+        "record_sha256": "9a296e36f64c516bfaa9312cb0f6e058598c12a691d1261ce07d508585ff2b9b",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.22536026885901173
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 4
+      },
+      {
+        "diagnostics": {
+          "log_probability": -123.0683020865902,
+          "mean_count": 22.022022946119193,
+          "p_at_capacity": 4.414719429740409e-208,
+          "p_at_reference": 8.23688415097993e-9,
+          "posterior_count_rps_strict": 4.80545279071804,
+          "signed_count_error": 5.022022946119193,
+          "tail_stop_push": 0.9729224562963836,
+          "total_stop_push": 0.6879872478003843
+        },
+        "gold_event_sha256": "d6baf02becbc46e4944f85e0544a5a108c92e9bb30efcad625566fa43b3879f6",
+        "id": "110125-0",
+        "labelled_facts": 9,
+        "language": "it",
+        "matching_sha256": "ece6539767f91738ba4095baf93433301df1e1598b1e67d286b6b4719da68e20",
+        "occurrence": "8064",
+        "record_sha256": "9aea16e2c342651b160d1cf36894aeb2c9d5d17f814b0d909daf26fbd9de1492",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 4.80545279071804
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 17
+      },
+      {
+        "diagnostics": {
+          "log_probability": -228.76824064140524,
+          "mean_count": 37.248649473426525,
+          "p_at_capacity": 1.2662101057369894e-152,
+          "p_at_reference": 0.0001289154924041093,
+          "posterior_count_rps_strict": 3.3667664456267845,
+          "signed_count_error": -4.751350526573475,
+          "tail_stop_push": 0.9838503566109978,
+          "total_stop_push": 0.4911493182562919
+        },
+        "gold_event_sha256": "dda4a81c34f549184b4b1fd9344148c0b3025a3338b65f02d579413fa7bcd008",
+        "id": "73544",
+        "labelled_facts": 18,
+        "language": "zh",
+        "matching_sha256": "bfd2557af79c14164ae2e3c3f41dbc281bdbea7aca5af494ecf3758f40a06dcb",
+        "occurrence": "8064",
+        "record_sha256": "9baf6e809f28c9f6c8719c5fe7b4c4a6cbb16b45771d671beb0624ac549c4237",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 3.3667664456267845
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 42
+      },
+      {
+        "diagnostics": {
+          "log_probability": -79.50632089268579,
+          "mean_count": 23.972423834477215,
+          "p_at_capacity": 2.100526335666595e-239,
+          "p_at_reference": 0.6521376064186348,
+          "posterior_count_rps_strict": 0.11067338245407746,
+          "signed_count_error": -0.027576165522784635,
+          "tail_stop_push": 0.9918347825827031,
+          "total_stop_push": 0.7798615250801236
+        },
+        "gold_event_sha256": "a65718a15c1a8e2afc61789c4d63227ab4fbf28ef6d984a03faf3b7d6b467246",
+        "id": "1948623",
+        "labelled_facts": 5,
+        "language": "it",
+        "matching_sha256": "67748b0e89065f9e93cb0835fcf719baf7532011f285f1ab8fe6b0bd3fbf70c4",
+        "occurrence": "8064",
+        "record_sha256": "9c7cb6196424f3258749f8c2c3a18e9fffc8436f8d58335126a950d5118ff69a",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.11067338245407746
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 24
+      },
+      {
+        "diagnostics": {
+          "log_probability": -7.494918360739053,
+          "mean_count": 2.6961482983870293,
+          "p_at_capacity": 1.4567375766551174e-86,
+          "p_at_reference": 0.4705663477450484,
+          "posterior_count_rps_strict": 0.5467293305201743,
+          "signed_count_error": 1.6961482983870293,
+          "tail_stop_push": 0.969473402177143,
+          "total_stop_push": 0.9578968557113609
+        },
+        "gold_event_sha256": "45256eeaba024a189487acd32a77d5a62901bef4fe37e5b88ba241efb56b62ce",
+        "id": "8545127-1",
+        "labelled_facts": 1,
+        "language": "es",
+        "matching_sha256": "7dc6ed474eb5a6c7674a3ff2a501520ea2c51e6fa64600235e7684db27c3f221",
+        "occurrence": "8064",
+        "record_sha256": "9d12d17e6d7b65014954105d7059cab1b58caea54c6c792266f121b46e197c52",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.5467293305201743
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 1
+      },
+      {
+        "diagnostics": {
+          "log_probability": -51.5798042030536,
+          "mean_count": 10.54244417583928,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 0.3210639604150152,
+          "posterior_count_rps_strict": 0.34605891823942647,
+          "signed_count_error": -0.4575558241607194,
+          "tail_stop_push": 0.9906657023177334,
+          "total_stop_push": 0.8639449196983102
+        },
+        "gold_event_sha256": "362f37cbb9eb2fd0bd4ee6a8964135f73d06ee3b693f6f77928109cd6b9f9e0d",
+        "id": "3081832",
+        "labelled_facts": 5,
+        "language": "zh",
+        "matching_sha256": "d9643bf94c243d50278b60104a75397c949ca9c8d308eca11dce375c7b2e3b30",
+        "occurrence": "8064",
+        "record_sha256": "9ebd9dd4fb8e6077eee55778c821a6f037ba7fe82f736922e0818d212ee51326",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.34605891823942647
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 11
+      },
+      {
+        "diagnostics": {
+          "log_probability": -129.66136935348274,
+          "mean_count": 8.3208922582553,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 3.727105827377015e-48,
+          "posterior_count_rps_strict": 35.40560454259966,
+          "signed_count_error": -36.6791077417447,
+          "tail_stop_push": 0.9818675846793806,
+          "total_stop_push": 0.8437313189599339
+        },
+        "gold_event_sha256": "7f14c57c322642f7a75a18fce44554b9b8b2230baf341a734e956a289a65943c",
+        "id": "132050",
+        "labelled_facts": 5,
+        "language": "de",
+        "matching_sha256": "1f43caf640407c5b4f5488a4fbba7a488915b0a42036b7a45b28532e04d31fdd",
+        "occurrence": "8064",
+        "record_sha256": "a108ad6ec7ce1cbb1c1edccb787f93a80edc4cb3269084c72269d1fbd9269372",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 35.40560454259966
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 45
+      },
+      {
+        "diagnostics": {
+          "log_probability": -41.33047021724604,
+          "mean_count": 8.791831048159606,
+          "p_at_capacity": 7.574214591519807e-186,
+          "p_at_reference": 0.0005985733795284676,
+          "posterior_count_rps_strict": 7.856805596820374,
+          "signed_count_error": -8.208168951840394,
+          "tail_stop_push": 0.9849596597484491,
+          "total_stop_push": 0.8536964993137061
+        },
+        "gold_event_sha256": "281f512a95e74fec669d73f13ebb0f7272b4b2701cdbdc568c2ffc70f30e0848",
+        "id": "2656238-0",
+        "labelled_facts": 3,
+        "language": "de",
+        "matching_sha256": "cbd007f368bbba90b57c612d6f68f2683b92d4d7f2ebef093f7d9a89a41b42bf",
+        "occurrence": "8064",
+        "record_sha256": "a36fd9feb9d989fae532b630b2a20258326e2ff1ab89e728a54cab9280951a7a",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 7.856805596820374
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 17
+      },
+      {
+        "diagnostics": {
+          "log_probability": -79.29405355783511,
+          "mean_count": 10.389680752163503,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 0.638604153700703,
+          "posterior_count_rps_strict": 0.1309697083463799,
+          "signed_count_error": 0.3896807521635033,
+          "tail_stop_push": 0.9821281191044869,
+          "total_stop_push": 0.8309450200444745
+        },
+        "gold_event_sha256": "406c02dc01ba186770b15b542e5b6c1c4e9b8d58dccb7268e673388dbe60ed64",
+        "id": "279258",
+        "labelled_facts": 4,
+        "language": "zh",
+        "matching_sha256": "8b21d058c6751d2c9f8e2d85b3cec4404cec870f69ccc3c6d44dabc15940344e",
+        "occurrence": "8064",
+        "record_sha256": "a5c19d2dcfadd67002f412cdb6ba1317df229652a8e410762c05d1d3dc9819d3",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.1309697083463799
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 10
+      },
+      {
+        "diagnostics": {
+          "log_probability": -18.443479935265223,
+          "mean_count": 11.618031944694275,
+          "p_at_capacity": 2.6638810264279654e-98,
+          "p_at_reference": 4.018838295540752e-12,
+          "posterior_count_rps_strict": 7.221716373067118,
+          "signed_count_error": 7.618031944694275,
+          "tail_stop_push": 0.9858531111998355,
+          "total_stop_push": 0.8925087792893639
+        },
+        "gold_event_sha256": "1123a8f85f2a73e500453070113fa9fd10032cd4c0f5853207ef09abc4fecdc8",
+        "id": "8609823-1",
+        "labelled_facts": 2,
+        "language": "es",
+        "matching_sha256": "cb3647256e3c9e837eccf68db1d7bfadc7ab95112d367eae1173901e23274273",
+        "occurrence": "8064",
+        "record_sha256": "a717f3b3893dcd63bd11c168743e87a4ef6d6f46fc0055052be5da8c2e31c77f",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 7.221716373067118
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 4
+      },
+      {
+        "diagnostics": {
+          "log_probability": -91.85115107885139,
+          "mean_count": 9.22679427084887,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 4.582708923235578e-25,
+          "posterior_count_rps_strict": 14.597278750356654,
+          "signed_count_error": -14.77320572915113,
+          "tail_stop_push": 0.9686891046714581,
+          "total_stop_push": 0.8653259035816058
+        },
+        "gold_event_sha256": "be6d4e57db1f5b59ebbf5fb304d45ad1ee456d5edc01ce1c695981ac3df77075",
+        "id": "590387",
+        "labelled_facts": 3,
+        "language": "vi",
+        "matching_sha256": "79543f4bce461089a96f7c5b5d1904f2f006111b9a205f900654ca60d56129f8",
+        "occurrence": "8064",
+        "record_sha256": "a8a705c4a0a183908d6181b87f340178bdef1a97c00eaa9315ce3dcc66b2d02b",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 14.597278750356654
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 24
+      },
+      {
+        "diagnostics": {
+          "log_probability": -203.92671228088713,
+          "mean_count": 25.432746908835284,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 7.751837436917892e-14,
+          "posterior_count_rps_strict": 22.887972363516145,
+          "signed_count_error": -24.567253091164716,
+          "tail_stop_push": 0.968513399165827,
+          "total_stop_push": 0.5866645030798662
+        },
+        "gold_event_sha256": "f4600f74d7719bde63285777ee6b2c71bf5cfc99978ef44d229afb09f60aa3f6",
+        "id": "10972-0",
+        "labelled_facts": 14,
+        "language": "en",
+        "matching_sha256": "a91d6f82a52e3134a38b4aecebf56c8b53b3a80cd0e86ee901ed86a678c7de90",
+        "occurrence": "8064",
+        "record_sha256": "a9cc0c960c55626ec2e14295b9b7c8c8628db1fd4ac8d3b44af59bca817aa8ce",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 22.887972363516145
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 50
+      },
+      {
+        "diagnostics": {
+          "log_probability": -94.63321715663749,
+          "mean_count": 7.7190890075979235,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 2.72740872514941e-19,
+          "posterior_count_rps_strict": 11.068243055958895,
+          "signed_count_error": -11.280910992402077,
+          "tail_stop_push": 0.9804368293663941,
+          "total_stop_push": 0.8750723909581362
+        },
+        "gold_event_sha256": "dd3dc9e0c0495eef6929de56014a3bd1174d2e4226bdb959ac35f8662d2f0164",
+        "id": "1370923",
+        "labelled_facts": 4,
+        "language": "nl",
+        "matching_sha256": "82c86ba6d4d0c4c048e87cb9a8d2efa1f9943738328bcf81d5406830b3518647",
+        "occurrence": "8064",
+        "record_sha256": "aa3a347fa6a769f55b834f445dd7097864b15bed7e76a16edb3bbe384253f964",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 11.068243055958895
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 19
+      },
+      {
+        "diagnostics": {
+          "log_probability": -43.30546706587358,
+          "mean_count": 2.7327432311755255,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 0.16390421219118864,
+          "posterior_count_rps_strict": 0.8959355024571879,
+          "signed_count_error": -1.2672567688244745,
+          "tail_stop_push": 0.9812389409295066,
+          "total_stop_push": 0.9580036988788199
+        },
+        "gold_event_sha256": "a772fee7794aa6cd97beec0f74dd719502ede15b3beb488c714ba13109ffcac2",
+        "id": "10793300",
+        "labelled_facts": 2,
+        "language": "de",
+        "matching_sha256": "af3733c56bfb975c615522235600a4f52d2837a1f4bed843968e2622e020a368",
+        "occurrence": "8064",
+        "record_sha256": "ac424d39617cc4e416b41bba1e14adbb726c959df573ce98dd5bc6787a185c8c",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.8959355024571879
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 4
+      },
+      {
+        "diagnostics": {
+          "log_probability": -10.315084034320224,
+          "mean_count": 1.002307754945899,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 2.1919687455702318e-17,
+          "posterior_count_rps_strict": 3.9953898101508685,
+          "signed_count_error": -3.9976922450541013,
+          "tail_stop_push": 0.9685371391788024,
+          "total_stop_push": 0.9685261243484415
+        },
+        "gold_event_sha256": "75810dc55f8361ad3ab22c87369da1a949c3be4e57ac123cbd7c2fc8197f369e",
+        "id": "429253",
+        "labelled_facts": 1,
+        "language": "fr",
+        "matching_sha256": "c08a6ea575c3f5fd40a63689a81d027fe212cc99934b8f2008f82d3080dbb574",
+        "occurrence": "8064",
+        "record_sha256": "acb82ce33eab078f59974541286df69f1008bbe35888fcbc4a7eef93ed4db4bf",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 3.9953898101508685
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 5
+      },
+      {
+        "diagnostics": {
+          "log_probability": -75.31318447297033,
+          "mean_count": 12.320308378813786,
+          "p_at_capacity": 4.45949940314381e-304,
+          "p_at_reference": 4.2563171601031493e-10,
+          "posterior_count_rps_strict": 11.317008503373312,
+          "signed_count_error": -12.679691621186214,
+          "tail_stop_push": 0.9854321335694852,
+          "total_stop_push": 0.7948682486296783
+        },
+        "gold_event_sha256": "d1fa358a401b56f2a6032435b6bfbac0bfefe4275d198aa2e82726baa29bdb2f",
+        "id": "216014",
+        "labelled_facts": 5,
+        "language": "pl",
+        "matching_sha256": "878f569e52c725773f56a0a77344a07562ee0c02054cca8ee7c3a63bb63240f2",
+        "occurrence": "8064",
+        "record_sha256": "af26eab731b763896407d8df585702ae3602df971f794502a521ec14e6c04a5c",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 11.317008503373312
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 25
+      },
+      {
+        "diagnostics": {
+          "log_probability": -94.43492007249331,
+          "mean_count": 9.603790434372101,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 3.2878909034225653e-18,
+          "posterior_count_rps_strict": 22.336467974344508,
+          "signed_count_error": -23.3962095656279,
+          "tail_stop_push": 0.9777711203838776,
+          "total_stop_push": 0.86034627162672
+        },
+        "gold_event_sha256": "a0a55f878804b923c750e81c0de92ff1a76063c80ba44b41b5d9369c376ff577",
+        "id": "7598247",
+        "labelled_facts": 6,
+        "language": "it",
+        "matching_sha256": "1de701bfb99b6c3ee06823d70ceca8df595a69daadfa9b5a8d00f0638a2f2eae",
+        "occurrence": "8064",
+        "record_sha256": "b2e6d2e29db9507fd031ff702de10ed533bd9202adefaed3d380a7be379406d4",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 22.336467974344508
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 33
+      },
+      {
+        "diagnostics": {
+          "log_probability": -14.092306918337759,
+          "mean_count": 1.3293047788121526,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 0.255568180943039,
+          "posterior_count_rps_strict": 0.502310935150867,
+          "signed_count_error": -0.6706952211878474,
+          "tail_stop_push": 0.9789545218739069,
+          "total_stop_push": 0.9784509742195135
+        },
+        "gold_event_sha256": "d7479a55d011ed156cb83409049cf65d6fa476ff7e5a4ed236b373c5963a40a1",
+        "id": "2611311-3",
+        "labelled_facts": 1,
+        "language": "it",
+        "matching_sha256": "da765cf3424bd7df2be2ea9f5be897c099359df474a9a8172bf21a10bc2bc32c",
+        "occurrence": "8064",
+        "record_sha256": "b5e3d78f97cbd9b6a06b77650027a57859d7616334d0669f9cd771974a4658a0",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.502310935150867
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 2
+      },
+      {
+        "diagnostics": {
+          "log_probability": -25.148403058261408,
+          "mean_count": 1.0059112140553448,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 1.0286989874552236e-15,
+          "posterior_count_rps_strict": 4.988210239897853,
+          "signed_count_error": -4.994088785944655,
+          "tail_stop_push": 0.9668813832822625,
+          "total_stop_push": 0.9668813832822625
+        },
+        "gold_event_sha256": "7788ec2924e0fe1f75a92ea41e8385b0fa424dc8d1d4537e640cbf46acad60d7",
+        "id": "9504434",
+        "labelled_facts": 1,
+        "language": "es",
+        "matching_sha256": "83d57760531a39f2f7baec589a670b27369706ee9bb9e60aba2a5feea68f8c1c",
+        "occurrence": "8064",
+        "record_sha256": "b79a3c62dbceec0aaaf07ad9c4159be4604fd16246894a6326c1efa65ceedbf3",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 4.988210239897853
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 6
+      },
+      {
+        "diagnostics": {
+          "log_probability": -25.42250522319469,
+          "mean_count": 12.562941084426473,
+          "p_at_capacity": 2.3828636425252636e-156,
+          "p_at_reference": 0.00005282922368319557,
+          "posterior_count_rps_strict": 5.094739515439043,
+          "signed_count_error": 5.562941084426473,
+          "tail_stop_push": 0.9780319502640288,
+          "total_stop_push": 0.8745784685706751
+        },
+        "gold_event_sha256": "74d35298605194e8d480467578b8f4c0c6c7e0634ae5c4d7c6024fe8bda4af52",
+        "id": "1242102",
+        "labelled_facts": 2,
+        "language": "pl",
+        "matching_sha256": "0b95233a1419a0dd40de5bc0f97de8111f7acdf2cee2244f6cdce62cc8e5701c",
+        "occurrence": "8064",
+        "record_sha256": "b7f9db482e6c4c7721f8971381ba88688bbe405d729a278874be1c8857500694",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 5.094739515439043
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 7
+      },
+      {
+        "diagnostics": {
+          "log_probability": -16.362000167450084,
+          "mean_count": 7.732475782943209,
+          "p_at_capacity": 1.2443645679143763e-202,
+          "p_at_reference": 0.13804645280592576,
+          "posterior_count_rps_strict": 0.9026291467375197,
+          "signed_count_error": -1.267524217056791,
+          "tail_stop_push": 0.9814324642654141,
+          "total_stop_push": 0.9239326152310717
+        },
+        "gold_event_sha256": "75a63d5c19b2ba05cb9c53d15f98083e249f2cb65afd5d2ad3aa3d9319e9cde2",
+        "id": "1961416",
+        "labelled_facts": 2,
+        "language": "sv",
+        "matching_sha256": "8f3935ac4ccfb196d2f3d298f286030729b9d78b9a2ca5b7db8ec9239f45471a",
+        "occurrence": "8064",
+        "record_sha256": "b85bb844af3d8b6017bbcff42ef908f250252df4a7ca3562bcfc381bc17b99b4",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.9026291467375197
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 9
+      },
+      {
+        "diagnostics": {
+          "log_probability": -75.6015143370078,
+          "mean_count": 9.134081202220102,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 1.1471563685168806e-6,
+          "posterior_count_rps_strict": 5.736554287741965,
+          "signed_count_error": -5.865918797779898,
+          "tail_stop_push": 0.9812908176405273,
+          "total_stop_push": 0.8745362336721962
+        },
+        "gold_event_sha256": "16f9279000362e794dfb2000e33c956b31a85ee70403aa8e356c32c149c56685",
+        "id": "49788",
+        "labelled_facts": 4,
+        "language": "ru",
+        "matching_sha256": "0568832718368227a407fcd52c3eac442392888caea8dd9b5ccadec085639a06",
+        "occurrence": "8064",
+        "record_sha256": "bc8c92387823472ac88000a82ba36c42e1626d029881c9c052551d43b72ef897",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 5.736554287741965
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 15
+      },
+      {
+        "diagnostics": {
+          "log_probability": -63.872812876264646,
+          "mean_count": 5.099077245320203,
+          "p_at_capacity": 9.540898046722684e-284,
+          "p_at_reference": 7.257160295281998e-16,
+          "posterior_count_rps_strict": 13.810579709977059,
+          "signed_count_error": -13.900922754679797,
+          "tail_stop_push": 0.9890625694234374,
+          "total_stop_push": 0.927723284947853
+        },
+        "gold_event_sha256": "c2cdf8bd3646504c1762e356750210249406f5c442e9b88626701d5213ede17f",
+        "id": "420563",
+        "labelled_facts": 3,
+        "language": "el",
+        "matching_sha256": "c0e92d0758c097893a4c8a71e187df1610c6bab525875d497897e7ecbffa5e90",
+        "occurrence": "8064",
+        "record_sha256": "bd10ccefc3048a8c1aeb15ac0fccddce53b95975deda637f3d737a331613b677",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 13.810579709977059
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 19
+      },
+      {
+        "diagnostics": {
+          "log_probability": -19.68593259150348,
+          "mean_count": 7.327684385986286,
+          "p_at_capacity": 2.6596697181611245e-250,
+          "p_at_reference": 0.0007646106931353565,
+          "posterior_count_rps_strict": 6.251728310840022,
+          "signed_count_error": -6.672315614013714,
+          "tail_stop_push": 0.9785485150782411,
+          "total_stop_push": 0.9091696226189352
+        },
+        "gold_event_sha256": "384d27b3ddec5096828b5cbb105ec166a63816787a25d23ab2c7d3634ee93233",
+        "id": "1556943",
+        "labelled_facts": 2,
+        "language": "es",
+        "matching_sha256": "903cbd7c1cfeaa64fe0737b9cfabd26fb7a5203726eb14c146a9643a7b24c4b3",
+        "occurrence": "8064",
+        "record_sha256": "bf9e3b4fcd7616e6a5745733930a601797bd4c30d9cceb6323f5f04ab8651828",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 6.251728310840022
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 14
+      },
+      {
+        "diagnostics": {
+          "log_probability": -74.05681246146214,
+          "mean_count": 5.96747584116156,
+          "p_at_capacity": 2.79383540358787e-302,
+          "p_at_reference": 5.2503014852745956e-17,
+          "posterior_count_rps_strict": 16.9872898601194,
+          "signed_count_error": -17.03252415883844,
+          "tail_stop_push": 0.9862265064285248,
+          "total_stop_push": 0.9109097569853072
+        },
+        "gold_event_sha256": "23ea955d28356cf73abb139e65a8d3d5bf5bc243764ec00c071afce1449e0988",
+        "id": "944447",
+        "labelled_facts": 4,
+        "language": "fr",
+        "matching_sha256": "5c89bbc13fe5e99fd5bef3376b8bcf5ea3993510b50374e5d551e315b509b473",
+        "occurrence": "8064",
+        "record_sha256": "bffd38c042cafe1447daf2c2a7f58d3f58116ca9260884f5d17852d0343a2db1",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 16.9872898601194
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 23
+      },
+      {
+        "diagnostics": {
+          "log_probability": -37.40154036994325,
+          "mean_count": 12.715751526893492,
+          "p_at_capacity": 7.205450185502494e-229,
+          "p_at_reference": 3.2611536818026606e-15,
+          "posterior_count_rps_strict": 5.21064101595098,
+          "signed_count_error": 5.7157515268934915,
+          "tail_stop_push": 0.9785537137784943,
+          "total_stop_push": 0.8396761716095316
+        },
+        "gold_event_sha256": "a787d7018be98318bc5b66a8f1634e334476a9db69cfe1a24a6111f47c59f1f5",
+        "id": "21608906",
+        "labelled_facts": 4,
+        "language": "en",
+        "matching_sha256": "a585dfdb105f842a4fc6e2315266510380445a642bb82a0cd0661c962d60f96b",
+        "occurrence": "8064",
+        "record_sha256": "c1b6f133048ca280a417755b097d4b81832c0b19445840bdc831d7dcb5e5818f",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 5.21064101595098
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 7
+      },
+      {
+        "diagnostics": {
+          "log_probability": -67.23648459323562,
+          "mean_count": 10.174183576076556,
+          "p_at_capacity": 9.124196696450957e-255,
+          "p_at_reference": 0.008324412551379563,
+          "posterior_count_rps_strict": 4.296378014142655,
+          "signed_count_error": -4.825816423923444,
+          "tail_stop_push": 0.9827515978448476,
+          "total_stop_push": 0.8641296257573342
+        },
+        "gold_event_sha256": "43d97815321cf0e5caf134e1a1995c7485da3ca9742c3edd650ab34ade641aaa",
+        "id": "473729",
+        "labelled_facts": 3,
+        "language": "pt",
+        "matching_sha256": "4a9465f3e211f58e7cb894ed39951f5d2da21f3ba63f37280cdc6da50cae3e1f",
+        "occurrence": "8064",
+        "record_sha256": "c47175d8ace786f641cf1cd08beb8b4cc437f9fedfd32deb17cbeae5e0bf9a1c",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 4.296378014142655
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 15
+      },
+      {
+        "diagnostics": {
+          "log_probability": -40.569887157938346,
+          "mean_count": 14.191507258650581,
+          "p_at_capacity": 1.507231860076908e-303,
+          "p_at_reference": 2.7773625995918384e-20,
+          "posterior_count_rps_strict": 10.975419357133559,
+          "signed_count_error": 11.191507258650581,
+          "tail_stop_push": 0.988624811429835,
+          "total_stop_push": 0.8344668663067678
+        },
+        "gold_event_sha256": "82a744429a03538046811c2482d096769791e2235b24179c14c22bdc0f46fd00",
+        "id": "65943-0",
+        "labelled_facts": 3,
+        "language": "it",
+        "matching_sha256": "546ab77183255693e1b8163a2a5385110e20d17919226462c9ec0fba4de37a9d",
+        "occurrence": "8064",
+        "record_sha256": "c481cc6356d07c2eb4d05025a9625508aabceaa9c49d812329eaa29fa9c9a6c2",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 10.975419357133559
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 3
+      },
+      {
+        "diagnostics": {
+          "log_probability": -9.670489432879673,
+          "mean_count": 1.3828387454853106,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 0.2850924603433279,
+          "posterior_count_rps_strict": 0.4466965719786969,
+          "signed_count_error": -0.6171612545146894,
+          "tail_stop_push": 0.9788898808462414,
+          "total_stop_push": 0.9788441840379041
+        },
+        "gold_event_sha256": "1a3ed5d2b643edd8657e464e59e33e44791fd462a1c64fc0ad88b523cf167a17",
+        "id": "2948442-0",
+        "labelled_facts": 1,
+        "language": "it",
+        "matching_sha256": "b4ab07f87f5119f7b876f376afebfb149ce3b9654524136e31561dad01031e24",
+        "occurrence": "8064",
+        "record_sha256": "c96a7f810d51feeb589fd14226b8d1df5b2a11d92448eb077f4c5168604fa18b",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.4466965719786969
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 2
+      },
+      {
+        "diagnostics": {
+          "log_probability": -69.9119307689179,
+          "mean_count": 13.956848977647537,
+          "p_at_capacity": 1.1403750954267738e-140,
+          "p_at_reference": 0.4794781539492586,
+          "posterior_count_rps_strict": 0.14273147528978536,
+          "signed_count_error": -0.04315102235246293,
+          "tail_stop_push": 0.9816886833002455,
+          "total_stop_push": 0.8024247325793251
+        },
+        "gold_event_sha256": "012c2a2d6a89c51bc4ba7d1b15a7bbb57b38e5801f9f9a2eeabfdb34b525a965",
+        "id": "3106799",
+        "labelled_facts": 9,
+        "language": "zh",
+        "matching_sha256": "8d4b6fa2ba825fb750b892857c342051fa286115f8f20e451f06436c82d14a69",
+        "occurrence": "8064",
+        "record_sha256": "ca466cc5ab5e217e246495ef93d5794ef20bd787f6fbf47351a64613a0cae7de",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.14273147528978536
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 14
+      },
+      {
+        "diagnostics": {
+          "log_probability": -30.267456927570812,
+          "mean_count": 7.760577100120296,
+          "p_at_capacity": 3.597530344e-315,
+          "p_at_reference": 2.798194661491377e-6,
+          "posterior_count_rps_strict": 6.839739633636528,
+          "signed_count_error": -7.239422899879704,
+          "tail_stop_push": 0.9813644979040659,
+          "total_stop_push": 0.9020844503155865
+        },
+        "gold_event_sha256": "52cbd25fcd8df7a4460f08cd3e3c0755e344dbfb2cfa8837ace3241ba68f5d6a",
+        "id": "3155146",
+        "labelled_facts": 3,
+        "language": "sv",
+        "matching_sha256": "0c68000532c629440ba07c73fbe14c4dfefed299b84f4b7eaf552f532d85d54f",
+        "occurrence": "8064",
+        "record_sha256": "cab56045ccb17c85299b5f5f5ab7fb3486cd762fca9523cd4775ea938f6906b4",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 6.839739633636528
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 15
+      },
+      {
+        "diagnostics": {
+          "log_probability": -33.112739790215954,
+          "mean_count": 7.882285704957434,
+          "p_at_capacity": 2.392117256679451e-252,
+          "p_at_reference": 2.0821991666017003e-6,
+          "posterior_count_rps_strict": 4.738890003628639,
+          "signed_count_error": 4.882285704957434,
+          "tail_stop_push": 0.9834208777457192,
+          "total_stop_push": 0.8629654884984795
+        },
+        "gold_event_sha256": "d4e057e1fa89b4e90d917cddeba3a44019d244fb5561f7081d6e68d551deb02f",
+        "id": "1196974-1",
+        "labelled_facts": 3,
+        "language": "it",
+        "matching_sha256": "ac8f1ed449e92ee4f4e0b440fb973c347d2a87557da8afc9184f158a5c6e99ba",
+        "occurrence": "8064",
+        "record_sha256": "cdb84fb9c68ca10680f2af07f7d5f1a37bf04be78ae4c0047ebb9d98dcbca2c9",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 4.738890003628639
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 3
+      },
+      {
+        "diagnostics": {
+          "log_probability": -70.21798135702467,
+          "mean_count": 41.53320049432989,
+          "p_at_capacity": 8.905904810916489e-198,
+          "p_at_reference": 8.262085125345417e-8,
+          "posterior_count_rps_strict": 27.645270825340017,
+          "signed_count_error": 28.53320049432989,
+          "tail_stop_push": 0.9754591943087781,
+          "total_stop_push": 0.591613042411536
+        },
+        "gold_event_sha256": "e5d05476af7c80d593d8b3394cd3ab577d6c7817923be72df6561f465daf762d",
+        "id": "526175",
+        "labelled_facts": 6,
+        "language": "ca",
+        "matching_sha256": "3d82bc1172528f1e23dad05455c66a6b9591e40d76dee157a22bf62f3a30928a",
+        "occurrence": "8064",
+        "record_sha256": "cdcc8ce1bce0a0790e21fcf0ebae8e6db2aeee43a13516e18d7e507d887c0d72",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 27.645270825340017
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 13
+      },
+      {
+        "diagnostics": {
+          "log_probability": -67.77714605351626,
+          "mean_count": 4.826743366306566,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 1.1161139546933139e-39,
+          "posterior_count_rps_strict": 15.96459733882487,
+          "signed_count_error": -16.173256633693434,
+          "tail_stop_push": 0.9890657436317823,
+          "total_stop_push": 0.9232346517233132
+        },
+        "gold_event_sha256": "30e29fa174567d0983e86870f5bb0b591a0e95816bd6c52b9c005655bdd4a047",
+        "id": "52075062",
+        "labelled_facts": 4,
+        "language": "en",
+        "matching_sha256": "c0c7cd92a3e8ce767b4cc83326a0abe97bc889507c4515b2af80c881d84cb81f",
+        "occurrence": "8064",
+        "record_sha256": "ce1c6db05f861e8eccb91162a11b7887f17469e067485cbbcd5faa0bff25e66c",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 15.96459733882487
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 21
+      },
+      {
+        "diagnostics": {
+          "log_probability": -7.9923110287226065,
+          "mean_count": 1.12040863894746,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 1.962253319221429e-17,
+          "posterior_count_rps_strict": 10.773661815881894,
+          "signed_count_error": -10.87959136105254,
+          "tail_stop_push": 0.986150685280269,
+          "total_stop_push": 0.9857529128188018
+        },
+        "gold_event_sha256": "ca33261d8fc9edbc905234d3ef855eebabc24c72878906fb8de684d0fcbe9b03",
+        "id": "382337-0",
+        "labelled_facts": 1,
+        "language": "es",
+        "matching_sha256": "85b789416a3d66410e94ec8ecb0f0cb1efc2444ad354357014bdd9f37d6d32cf",
+        "occurrence": "8064",
+        "record_sha256": "ce6910104d056b155c0d0f527ba7cf86f2c41a510b64b8462411fd96fd72a59e",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 10.773661815881894
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 12
+      },
+      {
+        "diagnostics": {
+          "log_probability": -1163.8819355752712,
+          "mean_count": 78.86169224706828,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 5.731665453253311e-170,
+          "posterior_count_rps_strict": 123.01515781405892,
+          "signed_count_error": -123.13830775293172,
+          "tail_stop_push": 0.9790346350753273,
+          "total_stop_push": -0.24164719054735664
+        },
+        "gold_event_sha256": "eab6d5508d3349f1b13c35826c488cecc732f3deed47675674dd08c5c1f83243",
+        "id": "931451",
+        "labelled_facts": 49,
+        "language": "ja",
+        "matching_sha256": "bda271c0bcfa9ccc559263ca889741cc3df96292530930a3174a1484597f7e31",
+        "occurrence": "8064",
+        "record_sha256": "cfa22f7f5943b8b049857baa67357d901e8b5c0a53fbb39100e075d6f56e671f",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 123.01515781405892
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 202
+      },
+      {
+        "diagnostics": {
+          "log_probability": -115.87107855575047,
+          "mean_count": 15.968101803165162,
+          "p_at_capacity": 3.820509177490652e-251,
+          "p_at_reference": 0.0003849432280497188,
+          "posterior_count_rps_strict": 4.453891579413855,
+          "signed_count_error": -6.031898196834838,
+          "tail_stop_push": 0.9832991508587815,
+          "total_stop_push": 0.8252898585570095
+        },
+        "gold_event_sha256": "1bc3fa932c6326d1f17612d723357a63306ceb0a541cedac97574d91893318d7",
+        "id": "3791306",
+        "labelled_facts": 7,
+        "language": "it",
+        "matching_sha256": "15e5d82148d23d16088a2df62d93bcbc69409ec05cd0a281efe63eb92dd1d32a",
+        "occurrence": "8064",
+        "record_sha256": "d0c6957deb09d7703f5fb4da3043c4399486e2b2ca9e0f6f4dd70606b3a273cb",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 4.453891579413855
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 22
+      },
+      {
+        "diagnostics": {
+          "log_probability": -36.36186751127373,
+          "mean_count": 8.006414462372373,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 0.005884818754609836,
+          "posterior_count_rps_strict": 0.9872768541910664,
+          "signed_count_error": -0.9935855376276272,
+          "tail_stop_push": 0.9798151767418661,
+          "total_stop_push": 0.8929065530600947
+        },
+        "gold_event_sha256": "3fb6d19ded8a0f3331556f91f5a8264a53ee42b4b3436f48440f131e621d240a",
+        "id": "21228-2",
+        "labelled_facts": 4,
+        "language": "en",
+        "matching_sha256": "31012a10b199b334fb0c0073cca5f31932c6f4ea58d6d7bc3fd9c81162e757c8",
+        "occurrence": "8064",
+        "record_sha256": "d1b7e0270d7f8120db173889268c5b9db4c08ad8105e816b23a0165a23681ade",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.9872768541910664
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 9
+      },
+      {
+        "diagnostics": {
+          "log_probability": -71.17015513921504,
+          "mean_count": 13.261315049895682,
+          "p_at_capacity": 5.588862811629225e-173,
+          "p_at_reference": 2.840177304545888e-10,
+          "posterior_count_rps_strict": 16.51331452940961,
+          "signed_count_error": -16.738684950104318,
+          "tail_stop_push": 0.9875855284688516,
+          "total_stop_push": 0.8606973952056755
+        },
+        "gold_event_sha256": "f5526fa6f069fd985cfbe0b102199c95484ea712650b732a51d8696b7d8ec1c8",
+        "id": "556546",
+        "labelled_facts": 6,
+        "language": "ru",
+        "matching_sha256": "a2700b7783aa536b861e4edaca5fa4563c175f80776e4a24e1cb4a9edbec6e5b",
+        "occurrence": "8064",
+        "record_sha256": "d4b3dbf2e7c72b7acde12e8202898f484a3bdce08ab206d2e02de6e80d9597dd",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 16.51331452940961
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 30
+      },
+      {
+        "diagnostics": {
+          "log_probability": -19.499315650853184,
+          "mean_count": 7.03064826714102,
+          "p_at_capacity": 1.890920527476155e-256,
+          "p_at_reference": 0.026144995325889465,
+          "posterior_count_rps_strict": 2.3864927442111923,
+          "signed_count_error": -2.9693517328589802,
+          "tail_stop_push": 0.9763105391832199,
+          "total_stop_push": 0.9206686746148537
+        },
+        "gold_event_sha256": "5cba83ccc95663ad45ea5894ada1bc9bedd8014dd45c6c5d603de44661d602f9",
+        "id": "4251115",
+        "labelled_facts": 2,
+        "language": "sv",
+        "matching_sha256": "a605abdbe058f9876d79e1933fc60b6dcde18dd4b29b900e1ef9fad2c8812e1a",
+        "occurrence": "8064",
+        "record_sha256": "d6b96c914d4cb933d9129e6a5075b75e43a5843a5b2630920eae0bd484af62fb",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 2.3864927442111923
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 10
+      },
+      {
+        "diagnostics": {
+          "log_probability": -146.7240298452318,
+          "mean_count": 15.073993557191665,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 7.88584010040041e-7,
+          "posterior_count_rps_strict": 3.856885989704443,
+          "signed_count_error": -3.926006442808335,
+          "tail_stop_push": 0.9792533526341507,
+          "total_stop_push": 0.7807830165996492
+        },
+        "gold_event_sha256": "02c78ed94199ddeb54fa4adb333fe1586e9bc3082cd39405631afc644474a092",
+        "id": "1229251",
+        "labelled_facts": 8,
+        "language": "zh",
+        "matching_sha256": "eef0df4c038236bfe932be57716e93e7e15b93adb1151b4c5fbb22c2fcf03b0c",
+        "occurrence": "8064",
+        "record_sha256": "d6fa8e8f8b75368f8f7e71404949284942fe0ea7d810c136d123a1a1e2f74715",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 3.856885989704443
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 19
+      },
+      {
+        "diagnostics": {
+          "log_probability": -67.59353106752539,
+          "mean_count": 18.500441844439354,
+          "p_at_capacity": 6.261997875562221e-222,
+          "p_at_reference": 6.1657745708771095e-22,
+          "posterior_count_rps_strict": 8.06483604335601,
+          "signed_count_error": 8.500441844439354,
+          "tail_stop_push": 0.9884231032160801,
+          "total_stop_push": 0.8512635029251459
+        },
+        "gold_event_sha256": "7f3e433295e3b06cc81f149be942718e7f05c829403c0a51932b44fd81b55481",
+        "id": "160227-1",
+        "labelled_facts": 7,
+        "language": "en",
+        "matching_sha256": "1305f8da21358c2345b7fa8a47904b2d57a5aef3d612f5cc08a782b9a1d97a29",
+        "occurrence": "8064",
+        "record_sha256": "d6fceecc909739d82f84aeb61cb8656b07a06ca1c36b8992ee213945babdec3f",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 8.06483604335601
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 10
+      },
+      {
+        "diagnostics": {
+          "log_probability": -33.57058759957397,
+          "mean_count": 1.330126217932982,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 1.2508238850644047e-16,
+          "posterior_count_rps_strict": 13.367037708654951,
+          "signed_count_error": -13.669873782067018,
+          "tail_stop_push": 0.9637374596487256,
+          "total_stop_push": 0.9614308683339345
+        },
+        "gold_event_sha256": "8863c2f15f6d9032042afe6a45a580735e50e5c7ef959af9c8f1c45cf0ffd245",
+        "id": "2010363",
+        "labelled_facts": 1,
+        "language": "en",
+        "matching_sha256": "e805ead3078e32e7af7bf3d370100fe76730e00001338a01929fea992fdf15af",
+        "occurrence": "8064",
+        "record_sha256": "d9385f65fd03ad30c5371118d570a8a3b24d2af31bd785f00b2089b8e1bc7c50",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 13.367037708654951
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 15
+      },
+      {
+        "diagnostics": {
+          "log_probability": -26.917069365046288,
+          "mean_count": 7.068354089992668,
+          "p_at_capacity": 4.471732241772337e-107,
+          "p_at_reference": 0.3421737869580445,
+          "posterior_count_rps_strict": 0.2244854501692598,
+          "signed_count_error": 0.06835408999266779,
+          "tail_stop_push": 0.9798609171715776,
+          "total_stop_push": 0.9222371075904128
+        },
+        "gold_event_sha256": "eeee08360ed0fbbacb51adb71034730b6c523ad5e2111246c2e04e6a92374092",
+        "id": "425780",
+        "labelled_facts": 3,
+        "language": "pt",
+        "matching_sha256": "f3d7a4a81a59ce56f1af51f102c4bcc0b69b31febbca1b054b6b49a365e0634b",
+        "occurrence": "8064",
+        "record_sha256": "dab2569c1e3181674cf415231318b67870f2957ac99e409de9797e19daf02241",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.2244854501692598
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 7
+      },
+      {
+        "diagnostics": {
+          "log_probability": -70.7383656141372,
+          "mean_count": 17.939527026826546,
+          "p_at_capacity": 6.762670217633201e-153,
+          "p_at_reference": 0.0014157292325989836,
+          "posterior_count_rps_strict": 2.5067547400954835,
+          "signed_count_error": -2.0604729731734537,
+          "tail_stop_push": 0.9835753584557988,
+          "total_stop_push": 0.7921236714424084
+        },
+        "gold_event_sha256": "f85d9c62188309510aa1c500a4c210a61c712a253e31706d312080bec761e3ae",
+        "id": "6849184",
+        "labelled_facts": 6,
+        "language": "sv",
+        "matching_sha256": "3154df6ada6a6ac890adb309d62c5b1c711f2e4efc2852616435546a0de58d4e",
+        "occurrence": "8064",
+        "record_sha256": "daf94ccd10885948b952e634af263826bcc7fe90d5299bf565e9a565c4cd28e2",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 2.5067547400954835
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 20
+      },
+      {
+        "diagnostics": {
+          "log_probability": -5.487337017315523,
+          "mean_count": 1.1051178795126924,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 0.10511787603577344,
+          "posterior_count_rps_strict": 0.8008140126793024,
+          "signed_count_error": -0.8948821204873076,
+          "tail_stop_push": 0.9806914536768816,
+          "total_stop_push": 0.980570718021685
+        },
+        "gold_event_sha256": "ac9a0933bf78c1a26515b9b635028dd4a8e6b818cc7a05bb3675151b6c2f8157",
+        "id": "4393032",
+        "labelled_facts": 1,
+        "language": "ja",
+        "matching_sha256": "0d5c9038d6ef6407611b01b2b2b963eb83631fb5cd9f70ad4b606a90f99244ca",
+        "occurrence": "8064",
+        "record_sha256": "dc7131f82c169e6c477ce6e9b717278b28f9a6273760156c26905225e1194f04",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.8008140126793024
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 2
+      },
+      {
+        "diagnostics": {
+          "log_probability": -35.20322375916821,
+          "mean_count": 11.260441829539026,
+          "p_at_capacity": 4.379271019519138e-113,
+          "p_at_reference": 0.16935484500233774,
+          "posterior_count_rps_strict": 0.6245818929117312,
+          "signed_count_error": -0.7395581704609739,
+          "tail_stop_push": 0.9861290243090344,
+          "total_stop_push": 0.8891270941337268
+        },
+        "gold_event_sha256": "84d2014cbb29595cf3474c7dd2b60830a381603e5011d31479d068e05c3da510",
+        "id": "649016",
+        "labelled_facts": 5,
+        "language": "pt",
+        "matching_sha256": "c488d0e8e41794195ab7f084e80c27865ad69558b53b1b901f8bebd74f0140e8",
+        "occurrence": "8064",
+        "record_sha256": "e14fbe81b19fda1fb5b1a716a0dbb9d14af9a5bd2ecee448718ea4e75f8d5953",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 0.6245818929117312
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 12
+      },
+      {
+        "diagnostics": {
+          "log_probability": -33.37425497401934,
+          "mean_count": 3.076769040035761,
+          "p_at_capacity": 4.056381432071037e-223,
+          "p_at_reference": 2.338063109190185e-9,
+          "posterior_count_rps_strict": 15.85230736171819,
+          "signed_count_error": -15.92323095996424,
+          "tail_stop_push": 0.9802747023231545,
+          "total_stop_push": 0.9558045584764667
+        },
+        "gold_event_sha256": "3c9a2f1db0fc415b717d6a1da589d1df71d52271c8766ef50d4c7323cc241177",
+        "id": "7120586",
+        "labelled_facts": 3,
+        "language": "sv",
+        "matching_sha256": "0992d7a8e91c40299c699fad0e70173b39a404248c44b749c600ec2623c547ad",
+        "occurrence": "8064",
+        "record_sha256": "e30a455b055a8bce2c9d9f879947f2a58e1c21e58ffc95bc1459c61934cd77c6",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 15.85230736171819
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 19
+      },
+      {
+        "diagnostics": {
+          "log_probability": -54.49596336395526,
+          "mean_count": 5.5979125053951275,
+          "p_at_capacity": 1.83878e-317,
+          "p_at_reference": 0.0005309914362019154,
+          "posterior_count_rps_strict": 2.141280681446058,
+          "signed_count_error": -2.4020874946048725,
+          "tail_stop_push": 0.987821223087102,
+          "total_stop_push": 0.9437997449746922
+        },
+        "gold_event_sha256": "ac11847f5ce8b986b655dcd59df08710ef03b8743b9206c01a832abae749f315",
+        "id": "5635189",
+        "labelled_facts": 5,
+        "language": "es",
+        "matching_sha256": "5a82dc60609c31333daaefc6dde43c6de9f771694dd563702b4ba13cd08a0bb3",
+        "occurrence": "8064",
+        "record_sha256": "e5645077cbadb78adabcda6c256af195a6f3b10c1960ae5c08c249a4e370a30a",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 2.141280681446058
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 8
+      },
+      {
+        "diagnostics": {
+          "log_probability": -31.617463478590242,
+          "mean_count": 3.8046300861432183,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 0.0001695329248136822,
+          "posterior_count_rps_strict": 2.471754012724585,
+          "signed_count_error": -3.1953699138567817,
+          "tail_stop_push": 0.96969526314064,
+          "total_stop_push": 0.9462150355416918
+        },
+        "gold_event_sha256": "2338e0146634067fb2caf6c11478ab8793fd293cc6ca3e0c38545165eb83a7fb",
+        "id": "22199-1",
+        "labelled_facts": 2,
+        "language": "en",
+        "matching_sha256": "cb00bfe9c8489d720bca7343ec00e2ec05dbb223a9233df6be3517533597b4b3",
+        "occurrence": "8064",
+        "record_sha256": "e7627a06ba532177a7c05a2b6b78a4fb6a95a68d712c366ebb01fa21c07deca3",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 2.471754012724585
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 7
+      },
+      {
+        "diagnostics": {
+          "log_probability": -21.79426164598068,
+          "mean_count": 6.960111320157705,
+          "p_at_capacity": 2.338686527005483e-166,
+          "p_at_reference": 0.005164729824531679,
+          "posterior_count_rps_strict": 2.7034405791513962,
+          "signed_count_error": -3.039888679842295,
+          "tail_stop_push": 0.9816492629836416,
+          "total_stop_push": 0.9098429134172884
+        },
+        "gold_event_sha256": "e7c3730d9ca46dbd58f27c214c0743e01c487facd340075f792ae64a77d118a3",
+        "id": "2210181-0",
+        "labelled_facts": 2,
+        "language": "de",
+        "matching_sha256": "778f2e37fc171725665392552d452feb86a6d2b9754f66e315c4644c7644ed8e",
+        "occurrence": "8064",
+        "record_sha256": "e7a4c234fb9ae811e47027150cb73949b47cf0eea26446febd1ed8f67cc3be59",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 2.7034405791513962
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 10
+      },
+      {
+        "diagnostics": {
+          "log_probability": -7.557245191662002,
+          "mean_count": 4.010765352916058,
+          "p_at_capacity": 3.280495266213139e-179,
+          "p_at_reference": 4.0986308274667093e-7,
+          "posterior_count_rps_strict": 10.411995436509166,
+          "signed_count_error": -10.989234647083942,
+          "tail_stop_push": 0.9740059277858142,
+          "total_stop_push": 0.951508927636896
+        },
+        "gold_event_sha256": "e3726bc9ed864da0a9f5afc825bc34e26cc8b36adb31ac2351ec464b1aea979a",
+        "id": "5655192",
+        "labelled_facts": 2,
+        "language": "pt",
+        "matching_sha256": "011868b838c0e670a35972ec76563ae192c798016e4b9f43d2a052b5b6f61dbc",
+        "occurrence": "8064",
+        "record_sha256": "e7f08ab2fb2d7056055927aef518ad45c83107f7fb5d4ba379813beacffb780e",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 10.411995436509166
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 15
+      },
+      {
+        "diagnostics": {
+          "log_probability": -57.539642129856595,
+          "mean_count": 24.167122120009616,
+          "p_at_capacity": 3.559746712016331e-251,
+          "p_at_reference": 3.146246302399572e-8,
+          "posterior_count_rps_strict": 5.978668565104443,
+          "signed_count_error": 6.167122120009616,
+          "tail_stop_push": 0.9844758964845354,
+          "total_stop_push": 0.7969028949012351
+        },
+        "gold_event_sha256": "a2a08cd0f5f610c82c03f061f175fd7dc0747825b26f6f3c6cba7d5abf88c447",
+        "id": "559997-0",
+        "labelled_facts": 5,
+        "language": "de",
+        "matching_sha256": "a9af4627820ab05cd8728e499c342175c9fc8d102955e3aa23a9708aec9f7401",
+        "occurrence": "8064",
+        "record_sha256": "e9b27856124ae1046c297d5237193eac465aafc429464b3c80506a06f7423f3a",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 5.978668565104443
+            },
+            "pool": 0
+          }
+        ],
+        "source": "redfm",
+        "strict_reference": 18
+      },
+      {
+        "diagnostics": {
+          "log_probability": -57.52377765945144,
+          "mean_count": 7.489991760616846,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 0.014940365076544731,
+          "posterior_count_rps_strict": 1.2464435005516137,
+          "signed_count_error": -1.5100082393831542,
+          "tail_stop_push": 0.9772037898206586,
+          "total_stop_push": 0.8721324674631
+        },
+        "gold_event_sha256": "799475927010f32118c0304921d09090671947b8bf2c44b548ec88566df9cec6",
+        "id": "1204831",
+        "labelled_facts": 3,
+        "language": "ca",
+        "matching_sha256": "217f80a6200d184bfa370f042e5dc0655789a43823633a6174d12d71bdea5f74",
+        "occurrence": "8064",
+        "record_sha256": "eb98450c4e63e0fbc23b2dcca86a8add64032d5f69d8c3998ed28b8325d9b168",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 1.2464435005516137
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 9
+      },
+      {
+        "diagnostics": {
+          "log_probability": -27.81885951586943,
+          "mean_count": 8.150588223451994,
+          "p_at_capacity": 4.171425685075925e-284,
+          "p_at_reference": 0.0003787972338994086,
+          "posterior_count_rps_strict": 7.482442886274446,
+          "signed_count_error": -7.849411776548006,
+          "tail_stop_push": 0.9775522172019775,
+          "total_stop_push": 0.9082321899331549
+        },
+        "gold_event_sha256": "ef55435d1b19cc3adc56a2ec2d50ec88028c9d8db0fa40b399fcf4ed4983caac",
+        "id": "185355",
+        "labelled_facts": 3,
+        "language": "it",
+        "matching_sha256": "1b98aeae08864059ab353bd035e5f20bbaaf57d35c95be885294190cfcee3e68",
+        "occurrence": "8064",
+        "record_sha256": "f3d86c65ae900683be02c70b7c6d8e7fa0801684e6059d9ee34df4936e994c49",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 7.482442886274446
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 16
+      },
+      {
+        "diagnostics": {
+          "log_probability": -22.146838905541536,
+          "mean_count": 7.885858881599601,
+          "p_at_capacity": 3.314181044255749e-234,
+          "p_at_reference": 0.016738674441946766,
+          "posterior_count_rps_strict": 1.6949498047517955,
+          "signed_count_error": -2.114141118400399,
+          "tail_stop_push": 0.9829354686212541,
+          "total_stop_push": 0.9242995606182448
+        },
+        "gold_event_sha256": "31f0def6c9476b403424b2f1e31cc85a776cf515fa300ce209e4535d4d2c34ff",
+        "id": "2799388",
+        "labelled_facts": 3,
+        "language": "pt",
+        "matching_sha256": "12b0f27b19f31623283f372e0f195e5813a3b7e19853147e75b8d656605614e9",
+        "occurrence": "8064",
+        "record_sha256": "f585fe414d9eb9f4e1fd64e62e903d94c740a1b703f46adcfd60ba5ccba5f3c5",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 1.6949498047517955
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 10
+      },
+      {
+        "diagnostics": {
+          "log_probability": -23.459117759879984,
+          "mean_count": 7.166468058067011,
+          "p_at_capacity": 2.2861362849119762e-178,
+          "p_at_reference": 8.556596578725197e-21,
+          "posterior_count_rps_strict": 30.66100183234912,
+          "signed_count_error": -30.83353194193299,
+          "tail_stop_push": 0.9785258572282713,
+          "total_stop_push": 0.9019485567324269
+        },
+        "gold_event_sha256": "b30b5e8d7dd8e3e5489701a96ab3c9cf644680936f688709e1e6024306e646b2",
+        "id": "19857672",
+        "labelled_facts": 3,
+        "language": "en",
+        "matching_sha256": "79b75a569a369251bbedb301e60b7fcc22a54b3f52d57bb7dd2759319d7e41c8",
+        "occurrence": "8064",
+        "record_sha256": "f58f3bca05821710534eea9906ca7e8ec6d6ad3d2da34545cdf77e7fd4deb884",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 30.66100183234912
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 38
+      },
+      {
+        "diagnostics": {
+          "log_probability": -58.35908710123683,
+          "mean_count": 2.0000215319886796,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 1.3996667905718924e-55,
+          "posterior_count_rps_strict": 25.999956936487816,
+          "signed_count_error": -25.99997846801132,
+          "tail_stop_push": 0.9903619210196213,
+          "total_stop_push": 0.9791025985115486
+        },
+        "gold_event_sha256": "fa5ae96df6c551f73a9f524b2cb7ba1e4f0927473c2c0814072651e090ee7afe",
+        "id": "449728",
+        "labelled_facts": 2,
+        "language": "el",
+        "matching_sha256": "ed6744d5ba5228bb64360540cba7568de5c5f8b8b97ba9d59340dfe4d3ca0acd",
+        "occurrence": "8064",
+        "record_sha256": "f6a4097a0afc46cccc240883ce4b8b753d6a9f8e218bbbb53227878fe6ca157d",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 25.999956936487816
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 28
+      },
+      {
+        "diagnostics": {
+          "log_probability": -55.498428989405724,
+          "mean_count": 5.440787542567507,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 3.785459788831583e-14,
+          "posterior_count_rps_strict": 9.26516272584369,
+          "signed_count_error": -9.559212457432494,
+          "tail_stop_push": 0.987344838682477,
+          "total_stop_push": 0.9388230720299762
+        },
+        "gold_event_sha256": "e591d8aa94441c8845c159af49838e63fde512a97ecb443f7c392e7f81159d4e",
+        "id": "682123",
+        "labelled_facts": 4,
+        "language": "ko",
+        "matching_sha256": "068b733454ac9a5156e07ff1589a87bf14adaf8ffa2cca4cd0d98976f91387c1",
+        "occurrence": "8064",
+        "record_sha256": "f92bf081f94b7ea04250bb0ba3c45780612184a1deaf070d01f29465c6d51e45",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 9.26516272584369
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 15
+      },
+      {
+        "diagnostics": {
+          "log_probability": -242.17116493341624,
+          "mean_count": 13.953457286344271,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 0.0,
+          "posterior_count_rps_strict": 121.70559628146903,
+          "signed_count_error": -122.04654271365573,
+          "tail_stop_push": 0.9859732425269644,
+          "total_stop_push": 0.7587804823594767
+        },
+        "gold_event_sha256": "13cddd31e9d8e283bf397b098ae608153c3d19820b46c5b388f2dc84bc2c942d",
+        "id": "47146",
+        "labelled_facts": 9,
+        "language": "pl",
+        "matching_sha256": "9619669e9d8d0f6bc6d6ef72453177a26d3a9d2a268f773db2db6064b76feb85",
+        "occurrence": "8064",
+        "record_sha256": "f98196e829cf96dbeb988de1ba8fa66cc9b404407d97434757802b6474ff0978",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 121.70559628146903
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 136
+      },
+      {
+        "diagnostics": {
+          "log_probability": -34.994426947264756,
+          "mean_count": 2.0000310046704017,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 2.990687364477411e-20,
+          "posterior_count_rps_strict": 8.999937991620714,
+          "signed_count_error": -8.9999689953296,
+          "tail_stop_push": 0.9655416284550805,
+          "total_stop_push": 0.9405524215432741
+        },
+        "gold_event_sha256": "850dfb731e1a8a863024aabb8df8278dc0bc8854dd7762a8af70484b841659f9",
+        "id": "1194024",
+        "labelled_facts": 2,
+        "language": "es",
+        "matching_sha256": "c7712c8d17385341936dd566b65dca423e97a9649030d1942b0247b6e0809942",
+        "occurrence": "8064",
+        "record_sha256": "fa0bd1dde2d1e3c4ce85c4acd26ebf4c9e5c9541891aac78da8f908ee8719821",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 8.999937991620714
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 11
+      },
+      {
+        "diagnostics": {
+          "log_probability": -101.46093337255742,
+          "mean_count": 12.178594562144657,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 0.0011148848991565992,
+          "posterior_count_rps_strict": 6.407601775111655,
+          "signed_count_error": -6.8214054378553435,
+          "tail_stop_push": 0.991435842718058,
+          "total_stop_push": 0.8116121540099007
+        },
+        "gold_event_sha256": "3e54a4e6431a2f7477ed78b89e539e503950ddf5ee4b82979507f778d17e6018",
+        "id": "149413",
+        "labelled_facts": 5,
+        "language": "de",
+        "matching_sha256": "d3379a6fd9e81fd96403cb9992d8adbbb8fc10f12a3eddbd8665afb7019dfcae",
+        "occurrence": "8064",
+        "record_sha256": "fc79024ca1b9a35389c5c485645f1263731426af0b9421b16d0763f4fab57990",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 6.407601775111655
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 19
+      },
+      {
+        "diagnostics": {
+          "log_probability": -17.85738816246944,
+          "mean_count": 2.000000000301481,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 6.140549176005038e-24,
+          "posterior_count_rps_strict": 1.9999999993970508,
+          "signed_count_error": -1.999999999698519,
+          "tail_stop_push": 0.9674812628949986,
+          "total_stop_push": 0.9567855608540095
+        },
+        "gold_event_sha256": "4b6f4252cc31130c801edde10efbae9140c5d9292a92258c5699dac0fa338fd8",
+        "id": "799051",
+        "labelled_facts": 2,
+        "language": "ko",
+        "matching_sha256": "2181c79729bb363158d5e03da1fd1fb305bb1400b4be1d906a6f766beda3c984",
+        "occurrence": "8064",
+        "record_sha256": "fe063b2619fddd3fbdcbec30c9a42f7175cdf7afe770dd804af55fe0edabc8e8",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 1.9999999993970508
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 4
+      },
+      {
+        "diagnostics": {
+          "log_probability": -8.880645434947535,
+          "mean_count": 1.1481228827419399,
+          "p_at_capacity": 0.0,
+          "p_at_reference": 1.0265878983780342e-11,
+          "posterior_count_rps_strict": 2.7256904300391334,
+          "signed_count_error": -2.85187711725806,
+          "tail_stop_push": 0.9861333959949898,
+          "total_stop_push": 0.9850824651261298
+        },
+        "gold_event_sha256": "4351f6270fb323ca0ad73d3e4faeb2b4f30ee90849e43ba9d9c5e1f0d9c429e5",
+        "id": "1722880",
+        "labelled_facts": 1,
+        "language": "ko",
+        "matching_sha256": "f94cb7ce0a73ae318fcf1b688270e4cd5a510bf16dc47d3bea1be38bbbf4f358",
+        "occurrence": "8064",
+        "record_sha256": "ff4f9ae54652e9792fb53b53207fc99a6d68bc15c5a019273bc0679485a56256",
+        "replicates": [
+          {
+            "fresh": 0,
+            "measurements": {
+              "posterior_count_rps_strict": 2.7256904300391334
+            },
+            "pool": 0
+          }
+        ],
+        "source": "sredfm",
+        "strict_reference": 4
+      }
+    ]
+  },
+  "completion_law": "h053_event_posterior_given_source_observation",
+  "completion_replicates": {
+    "fresh_scores": 1,
+    "pools": 1
+  },
+  "evaluator_sha256": "f01161a32da2d3d6981e05c29af4f70d7a7f5be8510331c5b5da480e023d78fa",
+  "format": "dre-completion-diagnostic-1",
+  "labelling_rates_sha256": "6e33959c69d8917ad1cfb2d8e1efa501f5d6e60bd90249a160a7661eb5d31144",
+  "model_sha256": "536c13e59bb389994f7d38c6bf778e205b2c3cebe7eb8c156954d8f2d27c3e5d",
+  "rate_relations_without_a_native_label": {
+    "redfm": [],
+    "sredfm": []
+  },
+  "semantics": "posterior_count_rps_strict = sum over c = 0..Q of (F(c) - 1[c >= R])^2, F the chain count law given the record's source labels (in order, mention alternatives) and source negatives, one all-hidden temperature-1 frame with the record's entities supplied, no update; control: today's event (leftmost subsequence, gaps avoid the next label); treatment: H056 form A with the pinned fit-half chances; R the frozen strict reference count"
+}

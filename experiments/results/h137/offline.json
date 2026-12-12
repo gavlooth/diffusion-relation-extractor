@@ -1,0 +1,396 @@
+{
+  "source": "launch-a frames, cohort indices 2-17 (16 documents); CPU-only",
+  "calls": {
+    "0": {
+      "rows": 64,
+      "revealed": 7,
+      "remasked": 0,
+      "net": 7
+    },
+    "1": {
+      "rows": 64,
+      "revealed": 50,
+      "remasked": 1,
+      "net": 49
+    },
+    "2": {
+      "rows": 64,
+      "revealed": 201,
+      "remasked": 36,
+      "net": 165
+    },
+    "3": {
+      "rows": 64,
+      "revealed": 798,
+      "remasked": 169,
+      "net": 629,
+      "fully_held_slots_remasked": 5
+    },
+    "4": {
+      "rows": 64,
+      "revealed": 1618,
+      "remasked": 596,
+      "net": 1022,
+      "fully_held_slots_remasked": 21
+    },
+    "5": {
+      "rows": 64,
+      "revealed": 1845,
+      "remasked": 957,
+      "net": 888,
+      "fully_held_slots_remasked": 34
+    },
+    "6": {
+      "rows": 64,
+      "revealed": 1965,
+      "remasked": 1000,
+      "net": 965,
+      "fully_held_slots_remasked": 55
+    },
+    "7": {
+      "rows": 61,
+      "revealed": 2108,
+      "remasked": 977,
+      "net": 1131,
+      "fully_held_slots_remasked": 60,
+      "terminal_reveals": 340
+    },
+    "8": {
+      "rows": 59,
+      "revealed": 1722,
+      "remasked": 828,
+      "net": 894,
+      "fully_held_slots_remasked": 66,
+      "terminal_reveals": 157
+    },
+    "9": {
+      "rows": 56,
+      "revealed": 1552,
+      "remasked": 720,
+      "net": 832,
+      "fully_held_slots_remasked": 98,
+      "terminal_reveals": 309
+    },
+    "10": {
+      "rows": 48,
+      "revealed": 1451,
+      "remasked": 501,
+      "net": 950,
+      "fully_held_slots_remasked": 88,
+      "terminal_reveals": 478
+    },
+    "11": {
+      "rows": 35,
+      "revealed": 1748,
+      "remasked": 344,
+      "net": 1404,
+      "fully_held_slots_remasked": 88,
+      "terminal_reveals": 1114
+    },
+    "12": {
+      "rows": 24,
+      "revealed": 1205,
+      "remasked": 190,
+      "net": 1015,
+      "fully_held_slots_remasked": 54,
+      "terminal_reveals": 881
+    },
+    "13": {
+      "rows": 14,
+      "revealed": 1068,
+      "remasked": 87,
+      "net": 981,
+      "fully_held_slots_remasked": 29,
+      "terminal_reveals": 910
+    },
+    "14": {
+      "revealed": 931,
+      "net": 895,
+      "terminal_reveals": 866,
+      "rows": 6,
+      "remasked": 36,
+      "fully_held_slots_remasked": 13
+    },
+    "15": {
+      "rows": 3,
+      "revealed": 284,
+      "remasked": 15,
+      "net": 269,
+      "terminal_reveals": 252,
+      "fully_held_slots_remasked": 5
+    },
+    "16": {
+      "rows": 2,
+      "revealed": 122,
+      "remasked": 7,
+      "net": 115,
+      "fully_held_slots_remasked": 3,
+      "terminal_reveals": 114
+    },
+    "17": {
+      "rows": 2,
+      "revealed": 7,
+      "remasked": 5,
+      "net": 2,
+      "fully_held_slots_remasked": 2
+    },
+    "18": {
+      "rows": 1,
+      "revealed": 92,
+      "remasked": 2,
+      "net": 90,
+      "terminal_reveals": 89
+    },
+    "19": {
+      "rows": 1,
+      "revealed": 7,
+      "remasked": 5,
+      "net": 2,
+      "fully_held_slots_remasked": 3
+    },
+    "20": {
+      "rows": 1,
+      "revealed": 3,
+      "remasked": 3,
+      "net": 0,
+      "fully_held_slots_remasked": 2
+    },
+    "21": {
+      "rows": 1,
+      "revealed": 3,
+      "remasked": 1,
+      "net": 2,
+      "fully_held_slots_remasked": 1
+    },
+    "22": {
+      "rows": 1,
+      "revealed": 1,
+      "remasked": 1,
+      "net": 0
+    },
+    "23": {
+      "revealed": 43,
+      "net": 43,
+      "terminal_reveals": 43
+    }
+  },
+  "pooled": {
+    "documents": 16,
+    "calls_with_records": 24,
+    "revealed_fields": 18831,
+    "remasked_fields": 6481,
+    "net_progress": 12350,
+    "slots_fully_held_then_remasked": 510,
+    "returned_same_field_values": 4250,
+    "returned_changed_field_values": 1103,
+    "field_events_not_classified_same_or_changed": 1128,
+    "note": "return_same and return_changed are exact field-event totals; they cannot be linked to specific slots/facts, so whole-fact same/different/never outcomes are not identifiable."
+  },
+  "remasked_fields_by_kind": {
+    "all": {
+      "relation": 1981,
+      "subject_start": 1173,
+      "subject_end": 1239,
+      "object_start": 1015,
+      "object_end": 1073
+    },
+    "per_call": {
+      "1": {
+        "subject_end": 1
+      },
+      "2": {
+        "object_end": 5,
+        "relation": 8,
+        "subject_start": 11,
+        "subject_end": 4,
+        "object_start": 8
+      },
+      "3": {
+        "object_end": 43,
+        "object_start": 38,
+        "subject_end": 32,
+        "subject_start": 30,
+        "relation": 26
+      },
+      "4": {
+        "object_end": 105,
+        "relation": 149,
+        "subject_end": 109,
+        "subject_start": 119,
+        "object_start": 114
+      },
+      "5": {
+        "object_start": 181,
+        "object_end": 208,
+        "subject_end": 188,
+        "subject_start": 167,
+        "relation": 213
+      },
+      "6": {
+        "object_start": 170,
+        "subject_start": 187,
+        "object_end": 182,
+        "relation": 292,
+        "subject_end": 169
+      },
+      "7": {
+        "object_start": 154,
+        "relation": 278,
+        "subject_start": 187,
+        "subject_end": 193,
+        "object_end": 165
+      },
+      "8": {
+        "relation": 247,
+        "object_start": 131,
+        "subject_start": 146,
+        "object_end": 134,
+        "subject_end": 170
+      },
+      "9": {
+        "relation": 242,
+        "object_start": 100,
+        "subject_start": 128,
+        "subject_end": 151,
+        "object_end": 99
+      },
+      "10": {
+        "object_start": 49,
+        "relation": 192,
+        "subject_end": 102,
+        "subject_start": 91,
+        "object_end": 67
+      },
+      "11": {
+        "relation": 148,
+        "subject_end": 66,
+        "subject_start": 54,
+        "object_start": 35,
+        "object_end": 41
+      },
+      "12": {
+        "relation": 91,
+        "object_start": 19,
+        "subject_end": 32,
+        "subject_start": 31,
+        "object_end": 17
+      },
+      "13": {
+        "relation": 50,
+        "subject_start": 14,
+        "subject_end": 12,
+        "object_start": 9,
+        "object_end": 2
+      },
+      "14": {
+        "relation": 20,
+        "object_end": 3,
+        "subject_end": 6,
+        "object_start": 4,
+        "subject_start": 3
+      },
+      "15": {
+        "relation": 8,
+        "object_start": 2,
+        "subject_start": 1,
+        "object_end": 1,
+        "subject_end": 3
+      },
+      "16": {
+        "relation": 6,
+        "object_end": 1
+      },
+      "17": {
+        "subject_start": 1,
+        "relation": 4
+      },
+      "18": {
+        "relation": 2
+      },
+      "19": {
+        "subject_start": 3,
+        "relation": 2
+      },
+      "20": {
+        "relation": 2,
+        "object_start": 1
+      },
+      "21": {
+        "subject_end": 1
+      },
+      "22": {
+        "relation": 1
+      }
+    }
+  },
+  "rank": {
+    "evicted_fields_with_held_score": 6481,
+    "held_score": {
+      "n": 6481,
+      "median": -0.27587890625,
+      "p10": -1.4811553955078125,
+      "p90": -0.014942169189453125,
+      "mean": -0.6155821911598628
+    },
+    "nearest_higher_candidate_score": {
+      "n": 6481,
+      "median": -0.18438720703125,
+      "p10": -1.1081123352050781,
+      "p90": -0.004669189453125,
+      "mean": -0.40143410534608565
+    },
+    "nearest_higher_candidate_minus_held": {
+      "n": 6481,
+      "median": 0.04782168618738497,
+      "p10": 0.0021171596574460737,
+      "p90": 0.5107183944835664,
+      "mean": 0.21414808581377712
+    },
+    "higher_scoring_selected_count": {
+      "n": 6481,
+      "median": 21,
+      "p10": 10.0,
+      "p90": 35.0,
+      "mean": 21.540965900324025
+    },
+    "nearest_higher_candidate_field_kind": {
+      "object_end": 964,
+      "subject_start": 1234,
+      "relation": 1977,
+      "object_start": 985,
+      "subject_end": 1321
+    },
+    "nearest_higher_candidate_family_pair": {
+      "pointer->pointer": 3399,
+      "relation->pointer": 1105,
+      "pointer->relation": 1101,
+      "relation->relation": 876
+    },
+    "same_field_kind_nearest_higher_candidate": 1841,
+    "note": "Candidate is the lowest selected score strictly above the evicted held field, not necessarily a candidate in a retained place; equal-score ties preserve held fields. Family counts classify this nearest candidate only. No replay seeds are saved to infer stochastic noise."
+  },
+  "two_family_counterfactual_replay": {
+    "baseline_remasked_fields": 6481,
+    "family_stratified_remasked_fields": 6493,
+    "baseline_evictions_no_longer_remasked": 669,
+    "baseline_kept_fields_remasked": 681,
+    "families": "relation vs all four pointer endpoints; replay is call-local, uses recorded held/selected scores and existing tie order; no downstream trajectory is simulated."
+  },
+  "exact_span_duplicates": {
+    "count": 1306,
+    "duplicates_after_twin_remask": 589,
+    "first_twin_field_re_masked_before_duplicate_completion": {
+      "object_end": 90,
+      "subject_end": 90,
+      "relation": 200,
+      "subject_start": 99,
+      "object_start": 110
+    }
+  },
+  "right_facts": {
+    "pooled_right_fact_keys_earlier_calls": 727,
+    "pooled_right_fact_keys_last_call": 217,
+    "earlier_right_keys_absent_last": 516,
+    "note": "pooled readouts are not slot/trajectory histories; absence is not causally attributable to re-masking."
+  }
+}

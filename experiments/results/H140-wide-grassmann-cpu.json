@@ -1,0 +1,339 @@
+{
+  "id": "H140-wide-grassmann",
+  "registration_commit": "3969e217",
+  "base_commits": {
+    "v21": "ec74b32f",
+    "v22": "f39009d3"
+  },
+  "method": {
+    "cpu": "Intel Core Ultra 9 185H, one logical CPU (CPU 0), FP32 Burn NdArray autodiff, opt-level 1 for the probe, seed 140",
+    "inputs": "Uniform random [-0.2,0.2], all slots valid, sixteen 128-token documents in the packed encoder case, 16 relay tokens per document where enabled.",
+    "timing": "Three forward and backward repetitions of the actual operators, with initialized parameters, nonzero output weights and a mean scalar loss. The v21 baseline uses the operator source from ec74b32f linked against the same CPU backend. Parameter initialization, encoder wrappers, slot gather/scatter and optimizer updates are outside the timed interval.",
+    "memory": "Heap high-water is the maximum live allocation counted by the process Rust allocator, including weights, intermediates, tape, gradients and heap overhead. Named FP32 activation size is shape volume times four, and excludes other live buffers.",
+    "scope": "The four-row case combines the 2,048 padded-token and 16-document production microbatch settings. The 4,096-token case separately covers the configured individual document cap. The operator probe does not scan the training corpus."
+  },
+  "cases": {
+    "encoder_g": {
+      "implementation": "v22",
+      "shape": [
+        1,
+        512,
+        640
+      ],
+      "documents": 1,
+      "relay_rows": 0,
+      "manifold_dim": 1024,
+      "samples": [
+        {
+          "forward_s": 0.212896831,
+          "backward_s": 0.349701126,
+          "resident_before": 17659697,
+          "forward_heap_peak": 90076365,
+          "update_heap_peak": 97826521
+        },
+        {
+          "forward_s": 0.194839603,
+          "backward_s": 0.340181905,
+          "resident_before": 17659945,
+          "forward_heap_peak": 90074545,
+          "update_heap_peak": 97824481
+        },
+        {
+          "forward_s": 0.204134467,
+          "backward_s": 0.352297787,
+          "resident_before": 17659945,
+          "forward_heap_peak": 90074545,
+          "update_heap_peak": 97824481
+        }
+      ],
+      "median_forward_s": 0.204134467,
+      "median_backward_s": 0.349701126,
+      "median_forward_backward_s": 0.556432254,
+      "forward_backward_range_s": [
+        0.535021508,
+        0.5625979569999999
+      ],
+      "peak_host_heap_bytes": 97826521,
+      "parameters_bytes": 16292896,
+      "source_and_relay_io_bytes": 2621440,
+      "named_activation": {
+        "buffer": "[B,T,3072] source features",
+        "bytes": 6291456
+      }
+    },
+    "encoder_r_packed": {
+      "implementation": "v22",
+      "shape": [
+        4,
+        512,
+        640
+      ],
+      "documents": 16,
+      "relay_rows": 16,
+      "manifold_dim": 1024,
+      "samples": [
+        {
+          "forward_s": 0.834556885,
+          "backward_s": 1.620505041,
+          "resident_before": 27574508,
+          "forward_heap_peak": 382869104,
+          "update_heap_peak": 411645812
+        },
+        {
+          "forward_s": 0.792309744,
+          "backward_s": 1.579032185,
+          "resident_before": 27568980,
+          "forward_heap_peak": 382867876,
+          "update_heap_peak": 411645388
+        },
+        {
+          "forward_s": 0.759218577,
+          "backward_s": 1.5972619639999999,
+          "resident_before": 27568980,
+          "forward_heap_peak": 382867876,
+          "update_heap_peak": 411645388
+        }
+      ],
+      "median_forward_s": 0.792309744,
+      "median_backward_s": 1.5972619639999999,
+      "median_forward_backward_s": 2.3713419289999997,
+      "forward_backward_range_s": [
+        2.356480541,
+        2.455061926
+      ],
+      "peak_host_heap_bytes": 411645812,
+      "parameters_bytes": 21544992,
+      "source_and_relay_io_bytes": 11796480,
+      "named_activation": {
+        "buffer": "[B,T,3072] source features",
+        "bytes": 25165824
+      }
+    },
+    "encoder_r_long": {
+      "implementation": "v22",
+      "shape": [
+        1,
+        4096,
+        640
+      ],
+      "documents": 1,
+      "relay_rows": 1,
+      "manifold_dim": 1024,
+      "samples": [
+        {
+          "forward_s": 1.652174611,
+          "backward_s": 2.55060461,
+          "resident_before": 32272006,
+          "forward_heap_peak": 524071130,
+          "update_heap_peak": 563884898
+        },
+        {
+          "forward_s": 1.663151322,
+          "backward_s": 2.559196715,
+          "resident_before": 32266478,
+          "forward_heap_peak": 524069614,
+          "update_heap_peak": 563884186
+        },
+        {
+          "forward_s": 1.630530745,
+          "backward_s": 2.547752209,
+          "resident_before": 32266478,
+          "forward_heap_peak": 524069614,
+          "update_heap_peak": 563884186
+        }
+      ],
+      "median_forward_s": 1.652174611,
+      "median_backward_s": 2.55060461,
+      "median_forward_backward_s": 4.202779221,
+      "forward_backward_range_s": [
+        4.178282954,
+        4.222348037
+      ],
+      "peak_host_heap_bytes": 563884898,
+      "parameters_bytes": 21544992,
+      "source_and_relay_io_bytes": 21053440,
+      "named_activation": {
+        "buffer": "[B,T,3072] source features",
+        "bytes": 50331648
+      }
+    },
+    "slots_v21": {
+      "implementation": "v21 unfactored",
+      "shape": [
+        11,
+        256,
+        512
+      ],
+      "documents": 11,
+      "relay_rows": 0,
+      "manifold_dim": 512,
+      "samples": [
+        {
+          "forward_s": 0.979138078,
+          "backward_s": 1.554105781,
+          "resident_before": 14486933,
+          "forward_heap_peak": 577078553,
+          "update_heap_peak": 623084497
+        },
+        {
+          "forward_s": 0.987406362,
+          "backward_s": 1.6239442149999999,
+          "resident_before": 14486445,
+          "forward_heap_peak": 577077617,
+          "update_heap_peak": 623084025
+        },
+        {
+          "forward_s": 0.949296146,
+          "backward_s": 1.6066826189999999,
+          "resident_before": 14486445,
+          "forward_heap_peak": 577077617,
+          "update_heap_peak": 623084025
+        }
+      ],
+      "median_forward_s": 0.979138078,
+      "median_backward_s": 1.6066826189999999,
+      "median_forward_backward_s": 2.555978765,
+      "forward_backward_range_s": [
+        2.533243859,
+        2.6113505769999996
+      ],
+      "peak_host_heap_bytes": 623084497,
+      "parameters_bytes": 8672544,
+      "source_and_relay_io_bytes": 11534336,
+      "named_activation": {
+        "buffer": "[B*4,16,L,128] weighted residual or values; L=256 slots",
+        "bytes": 92274688
+      }
+    },
+    "slots_v22_narrow": {
+      "implementation": "v22 factored at v21 width",
+      "shape": [
+        11,
+        256,
+        512
+      ],
+      "documents": 11,
+      "relay_rows": 0,
+      "manifold_dim": 512,
+      "samples": [
+        {
+          "forward_s": 0.585817919,
+          "backward_s": 0.836142467,
+          "resident_before": 14486933,
+          "forward_heap_peak": 214242353,
+          "update_heap_peak": 263953317
+        },
+        {
+          "forward_s": 0.561744355,
+          "backward_s": 0.832634775,
+          "resident_before": 14486445,
+          "forward_heap_peak": 214243029,
+          "update_heap_peak": 263952845
+        },
+        {
+          "forward_s": 0.554762545,
+          "backward_s": 0.817431234,
+          "resident_before": 14486445,
+          "forward_heap_peak": 214243029,
+          "update_heap_peak": 263952845
+        }
+      ],
+      "median_forward_s": 0.561744355,
+      "median_backward_s": 0.832634775,
+      "median_forward_backward_s": 1.39437913,
+      "forward_backward_range_s": [
+        1.3721937789999998,
+        1.4219603859999999
+      ],
+      "peak_host_heap_bytes": 263953317,
+      "parameters_bytes": 8672544,
+      "source_and_relay_io_bytes": 11534336,
+      "named_activation": {
+        "buffer": "[B,M,1536] readout features",
+        "bytes": 17301504
+      }
+    },
+    "slots_v22": {
+      "implementation": "v22 factored",
+      "shape": [
+        11,
+        256,
+        512
+      ],
+      "documents": 11,
+      "relay_rows": 0,
+      "manifold_dim": 1024,
+      "samples": [
+        {
+          "forward_s": 1.220594976,
+          "backward_s": 1.6997023690000002,
+          "resident_before": 27349685,
+          "forward_heap_peak": 396365297,
+          "update_heap_peak": 495097189
+        },
+        {
+          "forward_s": 1.169895622,
+          "backward_s": 1.616581006,
+          "resident_before": 27349197,
+          "forward_heap_peak": 396365973,
+          "update_heap_peak": 495096717
+        },
+        {
+          "forward_s": 1.215721797,
+          "backward_s": 1.641755999,
+          "resident_before": 27349197,
+          "forward_heap_peak": 396365973,
+          "update_heap_peak": 495096717
+        }
+      ],
+      "median_forward_s": 1.215721797,
+      "median_backward_s": 1.641755999,
+      "median_forward_backward_s": 2.857477796,
+      "forward_backward_range_s": [
+        2.786476628,
+        2.9202973450000003
+      ],
+      "peak_host_heap_bytes": 495097189,
+      "parameters_bytes": 21535296,
+      "source_and_relay_io_bytes": 11534336,
+      "named_activation": {
+        "buffer": "[B,M,3072] readout features",
+        "bytes": 34603008
+      }
+    }
+  },
+  "slot_comparisons": {
+    "v22_to_native_v21_median_time_ratio": 1.1179583473573969,
+    "v22_to_native_v21_peak_heap_ratio": 0.7945907679998014,
+    "v22_1024_to_512_median_time_ratio_at_same_factored_kernel": 2.049283250531726
+  },
+  "independent_review_followup": {
+    "code_fixes": "Corrected the encoder coordinate-contraction cost and the shared Gram inverse accuracy description.",
+    "conditioning_probe": "For eight identical coordinates each 1/sqrt(8), each with route weight 0.5, the Gram matrix is length/16 times the all-ones matrix plus the initial ridge times identity. At the smallest scaled eigenvalue x, six Newton-Schulz steps give inverse residual (1-x)^64. This is an analytical inverse diagnostic, and a response or gradient error on real inputs still requires a separate measurement.",
+    "ridge": 0.2269280110429725,
+    "witness": [
+      {
+        "length": 128,
+        "min_eigenvalue_after_preconditioning_and_scaling": 0.003533067853880302,
+        "inverse_residual_on_smallest_eigenvector": 0.7973060047256677
+      },
+      {
+        "length": 256,
+        "min_eigenvalue_after_preconditioning_and_scaling": 0.0017697181491040813,
+        "inverse_residual_on_smallest_eigenvector": 0.892827129514195
+      },
+      {
+        "length": 512,
+        "min_eigenvalue_after_preconditioning_and_scaling": 0.0008856500291348677,
+        "inverse_residual_on_smallest_eigenvector": 0.9448711436368509
+      },
+      {
+        "length": 4096,
+        "min_eigenvalue_after_preconditioning_and_scaling": 0.00011079241094557139,
+        "inverse_residual_on_smallest_eigenvector": 0.9929339754491859
+      }
+    ]
+  },
+  "native_gpu_hardest_batch_replay": "Pending full-update seconds, extraction seconds, peak VRAM and document counts for the native v21/v22 comparison.",
+  "quality_verdict": null
+}

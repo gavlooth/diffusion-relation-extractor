@@ -1,0 +1,18 @@
+{
+  "command": [
+    "/home/christos/.bun/bin/bun",
+    "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/tools/decide.mjs",
+    "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+    "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/test-15/control/report.json",
+    "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/test-15/treatment/report.json",
+    "--test-index",
+    "15"
+  ],
+  "gpu_environment": null,
+  "start": "2026-11-15T09:53:48.616Z",
+  "end": "2026-11-15T09:53:48.693Z",
+  "seconds": 0.077,
+  "code": 0,
+  "signal": null,
+  "killed": false
+}

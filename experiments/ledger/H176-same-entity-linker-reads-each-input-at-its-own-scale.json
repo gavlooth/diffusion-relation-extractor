@@ -1,0 +1,126 @@
+{
+  "id": "H176-same-entity-linker-reads-each-input-at-its-own-scale",
+  "created": "2026-12-10T12:00:00Z",
+  "status": "registered",
+  "claim": "The same-entity linker reads 4,632 inputs through one 512-wide layer: the sum, absolute difference and product of the raw start, end and interior-mean vectors of two mentions (4,608 numbers whose scale is set by an unnormalised projection of the encoder) beside 24 lexical and distance numbers, 14 of them a one-hot of hand-set token-gap buckets. The six lexical rows added later carry 2.58 times the weight RMS of the other first-layer rows at step 12424, so the lexical numbers are used but share one layer and one scale with 4,608 vector numbers. Letting the linker read each mention block at a learned scale (with the block's size kept as its own number), each kind of lexical number through its own widened path, the gap as ln(1 + gap), through a trunk no narrower than what it reads, lets it use each input at its own scale. The trained linker is embedded so that link scores are the same at load with the buckets present; after a fit on the same known-pair labels the link loss on known pairs is no higher than today's linker's on the same documents.",
+  "mechanism": "CHANGE OF THE LINKER'S INPUT LAYOUT AND ITS MLP (plan section 6, third item; design brief .agents/network-redesigns/08-same-entity-linker.md). The linker is not a paper mechanism: it groups mentions into entities after the circuit (S0 section 9 entity IDs); facts, EMPTY and their scores stay the circuit's (D8), the last call and the circuit's output are unchanged, source spans are unchanged (D1), the same linker runs in training and extraction (D6). No property D1-D10 is weakened. (1) The mention pool is unchanged: start token, end token, mean of the strict interior (zero for one or two tokens). (2) Each 512-wide block v is read at a learned scale: rho = RMS(v) per mention and block, beta in [0, 1] a learned exponent per block (start, end, interior), the read block (v / rho) * rho^(1 - beta), computed without forming a reciprocal power; beta = 1 reads the block normalised, beta = 0 reads it as it is. The range [0, 1] is kept by projecting beta after each update: it interpolates between those two defined readings, so it is not a hand-set number; the gradient into the range is kept. A fresh linker starts at beta = 1, a converted one at beta = 0. An all-zero block (the interior of a one- or two-token mention) is decided before the RMS and the logarithm: it is read as zero and its size numbers are 0, so no division or logarithm of zero is formed and values and gradients stay finite. The RMS is taken on the block divided by its largest absolute entry, so tiny and large blocks neither underflow nor overflow. Tests at tiny and large blocks for both starting values. (3) The block sizes are their own plain numbers: per block ln rho (0 for an all-zero block) and a flag that the block is all zero; per pair their sum, absolute difference and product (18 numbers). (4) The pair's vector part is the sum, absolute difference and product of the scaled 1,536-wide mention vectors (4,608 numbers), not normalised again. The sum's share of the first layer is computed once per mention and added per pair (the same function). (5) Plain numbers: the 24 numbers the old first layer reads stay as its raw entry (5 text-match flags, 5 overlap ratios, the 14-bucket one-hot of the token gap). Beside them four kinds, each widened by two GELU layers of its own to 512 (one block's width): the flags (5), the ratios (5), ln(1 + token gap) (1), the block sizes (18). The 14 hand-set buckets stay ONLY as inputs the embedded old weights read. Their removal is decided by the plan's start-up rule (PLAN.md rule 2) and waits until fits are allowed: a linker without the bucket rows is fitted to reproduce the frozen old linker's scores on recorded pairs, then replayed on held-out pairs with the same keys; the buckets are removed in a second change only when that replay reproduces the old scores and grouping. (6) The join is 4,608 + 24 + 4 x 512 = 6,680 numbers. Two hidden layers of 7,168 units each (the join rounded up to whole 512-unit groups); each layer is GELU then LayerNorm applied independently per 512-unit group, so the old group is untouched by the new ones; then one logit. The old dropout (0.1, hand-set) goes: this changes training, not the scores at load (dropout is off at inference). Swap symmetry is exact: every pair input is symmetric in the two mentions. PARITY AT LOAD, with the buckets present: the old linker is group 0 of each hidden layer. Its biases, LayerNorm gains, biases and settings and the precision are copied; sum, absolute difference and product are kept. The old first-layer weights fill the first 512 units' rows for the 4,632 old inputs; those units' rows for the widened kinds are zero; the other units start with ordinary initial weights. The old second layer fills group 0 from group 0; group 0's rows from the other groups are zero; the other units start with ordinary weights. The old output reads group 0; its rows for the other groups are zero. beta = 0. So the new units start with ordinary activations and zero connections into the old path, and every link score at load is the old one; the first layer's sum is computed once per mention, which changes only the rounding. A test asserts it; on the step-12400 snapshot the largest score difference is reported in each precision the run uses (fp32 in the run). Adam moments are mapped by weight index into the same places, zero for new entries; parameter IDs and clocks are verified; the new entries inherit the old clock, and the conversion report says so. Deleted in the same change: the shared LearnedOutputMlp module and its dropout, the unused entity-type input, the test-only single loss; the gap buckets in the second step above. Model identity: the next identity (number assigned at merge); convert_bundle migrate from v28 embeds the old linker as above.",
+  "retired_mechanisms": [
+    "The linker's 512-unit trunk over raw mention vectors and raw lexical numbers with dropout 0.1 after each hidden layer (LearnedOutputMlp, learned_output.rs); embedded as group 0 of the wider trunk",
+    "The optional entity-type input of the linker, which no caller supplies",
+    "SameEntityLinker::training_loss and LinkLoss, used only by tests",
+    "Second change, after the replay of mechanism (5): the one-hot of 14 hand-set token-gap buckets (plan::distance_bucket, DISTANCE_BUCKETS)"
+  ],
+  "code_facts": [
+    "crates/dre-relations/src/same_entity.rs:472-541 mention_vectors: per mention [h_start; h_end; strict interior mean] from a document-local prefix sum, interior exactly 0 for 1-2 tokens; [used, 3h]; h is the configured width (model.rs:175, denoiser.hidden), 512 in the run.",
+    "crates/dre-relations/src/same_entity.rs:309-311 input_width = 9h + LINK_HOST_FEATURES + 3 x entity_types = 4,608 + 24 + 0 = 4,632 at the run width; learned_output.rs:65-68 symmetric_features = [a + b; |a - b|; a * b].",
+    "crates/dre-relations/src/same_entity.rs:38-50 and plan.rs:20-21: LINK_HOST_FEATURES = 4 + 14 + 6 = 24: exact, case-folded, trigram Jaccard (0..1), acronym, 14 one-hot gap buckets, token IoU, byte IoU (0..1), same single token, alphanumeric match, word Jaccard, character Jaccard (0..1). Five flags, five ratios in [0, 1], one one-hot; all symmetric (same_entity_features.rs:107-142, the bucket cuts at 119-134).",
+    "crates/dre-relations/src/learned_output.rs:6,21-27,31-37: first layer 4,632 -> 512, GELU, LayerNorm, dropout 0.1, 512 -> 512, GELU, LayerNorm, dropout 0.1; same_entity.rs:317 one logit. The first layer (512) is narrower than its input (4,632). LearnedOutputMlp has no other production caller (lib.rs:46 re-export; learned_output.rs:173 builds a test instance). The projection runs in BF16 when the precision is mixed (dre-core/src/lib.rs:35-46); the run is fp32.",
+    "src/model.rs:58-66: h_final is a linear projection of the encoder output with no normalisation, so the blocks' scale is not fixed.",
+    "src/model.rs:175 and every production caller (src/extract.rs:1419, src/train/production_triplet.rs:2346-2353) give no entity types; same_entity.rs training_loss is called only from tests.",
+    "src/train/production_triplet.rs:2302-2353: training deduplicates the annotated spans, drops those with an unknown identity, and scores every remaining within-document pair on the detached encoder output with a mean BCE per document and no noise-level weight.",
+    "src/extract.rs:1075-1077,1359-1377,1404-1454: at each extraction readout the linker scores the inventory's pairs missing from the document's cache and clusters by positive summed gain 2p - 1. The cache persists across the readouts' changing inventories. At 8 trajectories x 256 slots, 4,096 endpoints and 8,386,560 pairs are per-readout ceilings; the 4,096-pair tile (learned_output.rs:8) limits the tile size only.",
+    "src/train/production_loop.rs:206,252-273: the linker's parameters are in the auxiliary group by the prefix same_entity_linker., outside the global clip; new tensors keep that prefix.",
+    "Scan of the training data on the GPU host (python, 11,915,691 training documents, mean 10.9 distinct annotated mention spans, at most 100 per document = 4,950 pairs). Run settings (slot-born-v28-h172 options.json): microbatches of at most 128 documents and 8,192 tokens. The hardest legal batches for the linker come from the trainer's own scan (prod_train --scan-hardest, with the linker's mention pairs added as a quantity)."
+  ],
+  "prior_evidence": "docs/hand_set_values_measured.md:125: the six added lexical rows have 2.58x the RMS of the other first-layer rows at step 12424 (use, not a causal finding). No held-out link result for the present layout. Plan rule 3 (sizes) and section 6 third item; owner 2026-12-10: \"the cadidates are reasonable. folder all and build everything\".",
+  "signature": [
+    {
+      "metric": "stage:held_out_link_loss",
+      "direction": "down",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "stage:wrong_merges",
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:wrong_splits",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "decision": null,
+  "confounders": [
+    "The embedded linker gives the old scores at load; the new paths connect into the old path at zero, so any effect needs the fit, which waits for the trainer's GPU fault.",
+    "The fit uses the frozen encoder of the snapshot; a linker fitted alone can differ from one trained with the rest of the model.",
+    "Three documents: the per-pair loss is averaged per document; wrong merges and splits on ambiguous aliases are few and reported as counts.",
+    "A lower per-pair loss can move many pairs across the merge boundary at once; wrong merges and splits are reported beside the loss."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 15,
+      "cost_basis": "Cost before build on the GPU host, fp32 as the run, today's linker and the candidate on the same inputs (matched), forward and with gradient: training on the hardest legal batches found by the trainer's own scan (prod_train --scan-hardest with the linker's mention pairs as a quantity: the batch packed from the documents with the most pairs, and the token and fact batches), the per-document BCE with gradient into the linker; extraction on changing inventories as the cache sees them (readouts whose inventory grows to the 4,096-endpoint ceiling, only missing pairs scored, the cache kept across readouts) and on the three documents' real inventories. Wall time, host peak (VmHWM) and GPU peak per case; every case must fit and finish (crates/dre-relations/src/same_entity_tests.rs linker_inputs_cost_gpu). Beside today's seconds per update and per extraction. Separately, shape (b), with its exact widths stated in the report: each 512 block first narrowed by a linear layer, then a join and GELU layers at least as wide as that join; it gives up the exact embedding (a narrowed block cannot feed the old weights) and would need a fit before use, so it is a fallback only if (a) does not fit or finish.",
+      "purpose": "Cost admission: every case fits and finishes; seconds and peaks reported.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H176-same-entity-linker-reads-each-input-at-its-own-scale/inputs/test-0/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H176-same-entity-linker-reads-each-input-at-its-own-scale/inputs/test-0/candidate.json"
+      },
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:cost_cases_failed",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0
+      ],
+      "cost_minutes": 20,
+      "cost_basis": "The step-12400 snapshot copied to the part's scratch and migrated. Now: link scores of every pair on three documents from the converted copy beside the unconverted snapshot (largest difference), and the three-document extraction of both (same documents and keys: groups, facts, TP and FP, first and last call, linker seconds and inventory sizes). When fits are allowed again (the trainer's GPU fault): the candidate and the old linker each fitted on the known-pair BCE over training documents with the snapshot's encoder frozen, same budget (12-minute wall limit each), then scored on held-out documents' known pairs.",
+      "purpose": "Signature: paired held-out link BCE per document of the fitted candidate against an equally fitted old linker (same documents, same fit budget, same frozen encoder), direction down, min_effect 0. Guardrails, reported separately: wrong merges and wrong splits of cluster_mentions against the gold entities. Required at load on the three documents (no fit): grouping and emitted facts identical between the converted and the unconverted snapshot, and the largest link-score difference. Reported beside it: first-call and last-call gold log-probability and F1 (D9), and the cost.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H176-same-entity-linker-reads-each-input-at-its-own-scale/inputs/test-1/fixed.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H176-same-entity-linker-reads-each-input-at-its-own-scale/test-1/three-documents-verdict.json"
+      },
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "signature": [
+        {
+          "metric": "stage:held_out_link_loss",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "stage:wrong_merges",
+          "direction": "not_up",
+          "tolerance": 0
+        },
+        {
+          "metric": "stage:wrong_splits",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "One critic pass (codex exec, another vendor; .agents/learned-parts/h176-critic.md, verdict revise), adopted by Main's direction: items 1-2 (code facts: run width, production callers, clip lines, the training span rule, per-readout ceilings, the cache across changing inventories); item 3 (parity at load with the buckets present; GELU then LayerNorm per group; ordinary new units with zero connections into the old path; Adam moments mapped by weight index with inherited clocks reported; dropout removal changes training only; largest score difference per precision); item 4 (zero block decided before RMS and log; (v/rho)*rho^(1-beta); beta projected to [0,1]; tiny and large blocks at both starting values); item 5 (bucket removal by the plan's start-up rule: bucket-free fit to frozen old scores, then held-out replay, after fits are allowed); item 6 (cost on scan-found hardest legal batches and changing inventories, matched, wall time and host and GPU peaks, every case must fit and finish; the 16.4 s rule dropped; shape (b) separate, giving up the embedding); item 7 (signature: paired held-out loss against an equally fitted old linker, down; wrong merges and splits separately; parity at load on three documents; first and last call beside it). No further review round."
+  }
+}

@@ -1,0 +1,1616 @@
+{
+ "test": "H055 tier 1: labelling chance per source from the FullLabelling checked sample",
+ "data": {
+  "checked_sample": "/home/christos/dre-scratch/experiments/labelling-model/fl/checked",
+  "tasks": "/home/christos/dre-scratch/experiments/labelling-model/fl/tasks.json",
+  "documents": 230,
+  "adjudicator": {
+   "model": "gpt-6.2-sol",
+   "reasoning_effort": "high"
+  },
+  "note": "230 training documents of tranche 1's pool, 10 per language (REDFM de, en, es, fr, it; SREDFM 18 languages), drawn by checked-sample.mjs (seed full-labelling-checked-v1); per-document counts from score.json, verdicts from adjudication/verdicts.jsonl, open listing from open.jsonl, source labels from pool-tasks/tasks.json"
+ },
+ "definitions": {
+  "labeller_confirmed": "source facts + labeller TRUE facts the adjudicator confirmed (unresolved TRUE counted at the document's confirmed share)",
+  "listed_entities": "labeller_confirmed + UNSURE decisions the adjudicator judged true (sample weighted to the document's UNSURE population) + FALSE decisions judged true (weighted likewise) + facts of the open listing the labeller never decided",
+  "all_entities": "listed_entities + facts the adjudicator found with an entity the source did not list",
+  "per_relation": "listed_entities without the open listing's undecided facts (their relation is not in score.json); relations with at least 20 complete facts; excludes_pooled = the relation's 95% interval excludes the source's pooled value"
+ },
+ "per_source": {
+  "redfm": {
+   "documents": 50,
+   "source_facts_per_document": 3.36,
+   "complete_facts_per_document": {
+    "labeller_confirmed": 12.48,
+    "listed_entities": 19.328452380952385,
+    "all_entities": 21.808452380952385
+   },
+   "pi": {
+    "labeller_confirmed": {
+     "value": 0.2692307692307692,
+     "ci95": [
+      0.21638330757341576,
+      0.3367521367521368
+     ],
+     "numerator": 168,
+     "denominator": 624,
+     "documents": 50
+    },
+    "listed_entities": {
+     "value": 0.17383699086592055,
+     "ci95": [
+      0.13431529312900475,
+      0.235798610214151
+     ],
+     "numerator": 168,
+     "denominator": 966.4226190476192,
+     "documents": 50
+    },
+    "all_entities": {
+     "value": 0.15406870424857114,
+     "ci95": [
+      0.1196039603960396,
+      0.20619786285373512
+     ],
+     "numerator": 168,
+     "denominator": 1090.4226190476193,
+     "documents": 50
+    }
+   }
+  },
+  "sredfm": {
+   "documents": 180,
+   "source_facts_per_document": 4.055555555555555,
+   "complete_facts_per_document": {
+    "labeller_confirmed": 22.251760185492792,
+    "listed_entities": 48.928830291312906,
+    "all_entities": 56.70105251353512
+   },
+   "pi": {
+    "labeller_confirmed": {
+     "value": 0.18225774148867588,
+     "ci95": [
+      0.1630316329549881,
+      0.20639971183599165
+     ],
+     "numerator": 730,
+     "denominator": 4005.3168333887024,
+     "documents": 180
+    },
+    "listed_entities": {
+     "value": 0.08288682830571573,
+     "ci95": [
+      0.06907221796561165,
+      0.09868094596107167
+     ],
+     "numerator": 730,
+     "denominator": 8807.189452436323,
+     "documents": 180
+    },
+    "all_entities": {
+     "value": 0.07152522529608164,
+     "ci95": [
+      0.06046594127907127,
+      0.08400942991995558
+     ],
+     "numerator": 730,
+     "denominator": 10206.189452436322,
+     "documents": 180
+    }
+   }
+  },
+  "all": {
+   "documents": 230,
+   "source_facts_per_document": 3.9043478260869566,
+   "complete_facts_per_document": {
+    "labeller_confirmed": 20.12746449299436,
+    "listed_entities": 42.49396552819105,
+    "all_entities": 49.115704658625845
+   },
+   "pi": {
+    "labeller_confirmed": {
+     "value": 0.1939811061371351,
+     "ci95": [
+      0.18037396122548974,
+      0.2144032295113448
+     ],
+     "numerator": 898,
+     "denominator": 4629.316833388702,
+     "documents": 230
+    },
+    "listed_entities": {
+     "value": 0.09188005349834345,
+     "ci95": [
+      0.08117003135728776,
+      0.10926908406027806
+     ],
+     "numerator": 898,
+     "denominator": 9773.612071483942,
+     "documents": 230
+    },
+    "all_entities": {
+     "value": 0.07949285983421728,
+     "ci95": [
+      0.07020782890440466,
+      0.09390457448952078
+     ],
+     "numerator": 898,
+     "denominator": 11296.612071483944,
+     "documents": 230
+    }
+   }
+  }
+ },
+ "per_language": {
+  "redfm/de": {
+   "pi_listed_entities": {
+    "value": 0.25458996328029376,
+    "ci95": [
+     0.19217081850533807,
+     0.3395225464190981
+    ],
+    "numerator": 26,
+    "denominator": 102.125,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.20135527589545016,
+    "ci95": [
+     0.14864864864864866,
+     0.2690815006468305
+    ],
+    "numerator": 26,
+    "denominator": 129.125,
+    "documents": 10
+   }
+  },
+  "redfm/en": {
+   "pi_listed_entities": {
+    "value": 0.17903930131004367,
+    "ci95": [
+     0.128,
+     0.2537764350453172
+    ],
+    "numerator": 41,
+    "denominator": 229,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.15129151291512916,
+    "ci95": [
+     0.09962264150943397,
+     0.2120838471023428
+    ],
+    "numerator": 41,
+    "denominator": 271,
+    "documents": 10
+   }
+  },
+  "redfm/es": {
+   "pi_listed_entities": {
+    "value": 0.15737410071942445,
+    "ci95": [
+     0.10451939741367816,
+     0.24549098196392788
+    ],
+    "numerator": 25,
+    "denominator": 158.85714285714286,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.14135702746365106,
+    "ci95": [
+     0.09586802583456541,
+     0.2246808510638298
+    ],
+    "numerator": 25,
+    "denominator": 176.85714285714286,
+    "documents": 10
+   }
+  },
+  "redfm/fr": {
+   "pi_listed_entities": {
+    "value": 0.1420865675569004,
+    "ci95": [
+     0.08302774510482253,
+     0.2928490351872872
+    ],
+    "numerator": 45,
+    "denominator": 316.7083333333333,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.130924960601285,
+    "ci95": [
+     0.0782041998551774,
+     0.2626865671641791
+    ],
+    "numerator": 45,
+    "denominator": 343.7083333333333,
+    "documents": 10
+   }
+  },
+  "redfm/it": {
+   "pi_listed_entities": {
+    "value": 0.19407490217998882,
+    "ci95": [
+     0.08148687082479,
+     0.38065359477124183
+    ],
+    "numerator": 31,
+    "denominator": 159.73214285714286,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.18264071541294055,
+    "ci95": [
+     0.0755608028335301,
+     0.36099919419822724
+    ],
+    "numerator": 31,
+    "denominator": 169.73214285714286,
+    "documents": 10
+   }
+  },
+  "sredfm/ar": {
+   "pi_listed_entities": {
+    "value": 0.15457532180750794,
+    "ci95": [
+     0.10928305512189262,
+     0.20675303752433374
+    ],
+    "numerator": 41,
+    "denominator": 265.24285714285713,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.12193567574457238,
+    "ci95": [
+     0.08156314421439455,
+     0.16958165918222642
+    ],
+    "numerator": 41,
+    "denominator": 336.24285714285713,
+    "documents": 10
+   }
+  },
+  "sredfm/ca": {
+   "pi_listed_entities": {
+    "value": 0.06318906023488556,
+    "ci95": [
+     0.04100749724844393,
+     0.17337461300309598
+    ],
+    "numerator": 47,
+    "denominator": 743.7996359700904,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.0569145322337031,
+    "ci95": [
+     0.037044240981161713,
+     0.1498345342314643
+    ],
+    "numerator": 47,
+    "denominator": 825.7996359700904,
+    "documents": 10
+   }
+  },
+  "sredfm/de": {
+   "pi_listed_entities": {
+    "value": 0.057803468208092484,
+    "ci95": [
+     0.034938534060449215,
+     0.10952380952380952
+    ],
+    "numerator": 30,
+    "denominator": 519,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.05309734513274336,
+    "ci95": [
+     0.033227848101265826,
+     0.09191176470588236
+    ],
+    "numerator": 30,
+    "denominator": 565,
+    "documents": 10
+   }
+  },
+  "sredfm/el": {
+   "pi_listed_entities": {
+    "value": 0.11109979460542173,
+    "ci95": [
+     0.08746074925202374,
+     0.15898339334720646
+    ],
+    "numerator": 51,
+    "denominator": 459.04675324675327,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.09478730183250622,
+    "ci95": [
+     0.0727392139486552,
+     0.13698415106976355
+    ],
+    "numerator": 51,
+    "denominator": 538.0467532467533,
+    "documents": 10
+   }
+  },
+  "sredfm/en": {
+   "pi_listed_entities": {
+    "value": 0.0663275036793779,
+    "ci95": [
+     0.030723160096467063,
+     0.13660073827933897
+    ],
+    "numerator": 36,
+    "denominator": 542.7612679955703,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.050296099565173454,
+    "ci95": [
+     0.026406997854431426,
+     0.08982002424543843
+    ],
+    "numerator": 36,
+    "denominator": 715.7612679955703,
+    "documents": 10
+   }
+  },
+  "sredfm/es": {
+   "pi_listed_entities": {
+    "value": 0.1432070849820991,
+    "ci95": [
+     0.10579559997562314,
+     0.18030548901424415
+    ],
+    "numerator": 38,
+    "denominator": 265.35,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.11643940554619273,
+    "ci95": [
+     0.07590759075907591,
+     0.1535102229868325
+    ],
+    "numerator": 38,
+    "denominator": 326.35,
+    "documents": 10
+   }
+  },
+  "sredfm/fr": {
+   "pi_listed_entities": {
+    "value": 0.16553536238230784,
+    "ci95": [
+     0.12709556375960784,
+     0.2125418860698899
+    ],
+    "numerator": 36,
+    "denominator": 217.47619047619048,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.1420251737741875,
+    "ci95": [
+     0.10573241726543242,
+     0.18846022533287812
+    ],
+    "numerator": 36,
+    "denominator": 253.47619047619048,
+    "documents": 10
+   }
+  },
+  "sredfm/hi": {
+   "pi_listed_entities": {
+    "value": 0.11267605633802817,
+    "ci95": [
+     0.09195402298850575,
+     0.14883720930232558
+    ],
+    "numerator": 31,
+    "denominator": 275.125,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.08133814365365694,
+    "ci95": [
+     0.05892751915144372,
+     0.10747271200671704
+    ],
+    "numerator": 31,
+    "denominator": 381.125,
+    "documents": 10
+   }
+  },
+  "sredfm/it": {
+   "pi_listed_entities": {
+    "value": 0.0874624184920542,
+    "ci95": [
+     0.06452077482537626,
+     0.13104824833092438
+    ],
+    "numerator": 40,
+    "denominator": 457.33928571428567,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.0785331136275988,
+    "ci95": [
+     0.05880015891934843,
+     0.11598746081504702
+    ],
+    "numerator": 40,
+    "denominator": 509.33928571428567,
+    "documents": 10
+   }
+  },
+  "sredfm/ja": {
+   "pi_listed_entities": {
+    "value": 0.08864585080871976,
+    "ci95": [
+     0.07342563113258779,
+     0.13033569846939602
+    ],
+    "numerator": 58,
+    "denominator": 654.2889426957224,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.07658899626018217,
+    "ci95": [
+     0.06313117166740273,
+     0.10623626125447923
+    ],
+    "numerator": 58,
+    "denominator": 757.2889426957224,
+    "documents": 10
+   }
+  },
+  "sredfm/ko": {
+   "pi_listed_entities": {
+    "value": 0.12835798774987672,
+    "ci95": [
+     0.09297501470633766,
+     0.17425717294864843
+    ],
+    "numerator": 23,
+    "denominator": 179.1863553113553,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.1012384743286139,
+    "ci95": [
+     0.06759203379601691,
+     0.1517941819404742
+    ],
+    "numerator": 23,
+    "denominator": 227.1863553113553,
+    "documents": 10
+   }
+  },
+  "sredfm/nl": {
+   "pi_listed_entities": {
+    "value": 0.10811970395795345,
+    "ci95": [
+     0.0668581875163228,
+     0.14904942965779466
+    ],
+    "numerator": 42,
+    "denominator": 388.4583333333333,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.09004019651630192,
+    "ci95": [
+     0.054844606946983544,
+     0.12412723041117145
+    ],
+    "numerator": 42,
+    "denominator": 466.4583333333333,
+    "documents": 10
+   }
+  },
+  "sredfm/pl": {
+   "pi_listed_entities": {
+    "value": 0.05221949870884588,
+    "ci95": [
+     0.03256518850859834,
+     0.08763037701248452
+    ],
+    "numerator": 52,
+    "denominator": 995.7966140182672,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.048336274089738895,
+    "ci95": [
+     0.030148706457526993,
+     0.08289515434477132
+    ],
+    "numerator": 52,
+    "denominator": 1075.796614018267,
+    "documents": 10
+   }
+  },
+  "sredfm/pt": {
+   "pi_listed_entities": {
+    "value": 0.07335119124883471,
+    "ci95": [
+     0.03227920129668586,
+     0.19382881674268845
+    ],
+    "numerator": 37,
+    "denominator": 504.42261904761904,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.07109606432501057,
+    "ci95": [
+     0.03190558551225964,
+     0.17892452375210996
+    ],
+    "numerator": 37,
+    "denominator": 520.422619047619,
+    "documents": 10
+   }
+  },
+  "sredfm/ru": {
+   "pi_listed_entities": {
+    "value": 0.050222190087930545,
+    "ci95": [
+     0.02517915940344761,
+     0.17180605237734664
+    ],
+    "numerator": 43,
+    "denominator": 856.1952380952381,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.04364617117225979,
+    "ci95": [
+     0.023525284521807324,
+     0.10816832572681208
+    ],
+    "numerator": 43,
+    "denominator": 985.1952380952381,
+    "documents": 10
+   }
+  },
+  "sredfm/sv": {
+   "pi_listed_entities": {
+    "value": 0.11031101578060365,
+    "ci95": [
+     0.07923994340004044,
+     0.15333621559302493
+    ],
+    "numerator": 30,
+    "denominator": 271.9583333333333,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.09464966478243725,
+    "ci95": [
+     0.06889311724952432,
+     0.1347976530765759
+    ],
+    "numerator": 30,
+    "denominator": 316.95833333333326,
+    "documents": 10
+   }
+  },
+  "sredfm/vi": {
+   "pi_listed_entities": {
+    "value": 0.12935085623257667,
+    "ci95": [
+     0.0805856222236126,
+     0.19886035180444298
+    ],
+    "numerator": 29,
+    "denominator": 224.19642857142858,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.10097618603494374,
+    "ci95": [
+     0.059880239520958084,
+     0.16486104569006121
+    ],
+    "numerator": 29,
+    "denominator": 287.19642857142856,
+    "documents": 10
+   }
+  },
+  "sredfm/zh": {
+   "pi_listed_entities": {
+    "value": 0.0668323570761003,
+    "ci95": [
+     0.028690158844840403,
+     0.18842182890855455
+    ],
+    "numerator": 66,
+    "denominator": 987.5455974842768,
+    "documents": 10
+   },
+   "pi_all_entities": {
+    "value": 0.05900519402019974,
+    "ci95": [
+     0.0258151769962166,
+     0.16303119840097333
+    ],
+    "numerator": 66,
+    "denominator": 1118.5455974842769,
+    "documents": 10
+   }
+  }
+ },
+ "per_relation": {
+  "redfm": [
+   {
+    "relation": "(pooled over the relation-labelled facts)",
+    "value": 0.17807501813937346,
+    "ci95": [
+     0.13751315495742578,
+     0.24409560981168626
+    ],
+    "numerator": 168,
+    "denominator": 943.4226190476192,
+    "documents": 50
+   },
+   {
+    "relation": "redfm:part of",
+    "value": 0.07467687888942078,
+    "ci95": [
+     0.015113350125944584,
+     0.14744925946242457
+    ],
+    "numerator": 13,
+    "denominator": 174.08333333333334,
+    "documents": 50,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "redfm:country",
+    "value": 0.12228743005322779,
+    "ci95": [
+     0.06102212051868802,
+     0.24174174174174176
+    ],
+    "numerator": 16,
+    "denominator": 130.83928571428572,
+    "documents": 50,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "redfm:location",
+    "value": 0.0945945945945946,
+    "ci95": [
+     0.011496612605214535,
+     0.22208121827411165
+    ],
+    "numerator": 9,
+    "denominator": 95.14285714285714,
+    "documents": 50,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "redfm:instance of",
+    "value": 0.19718309859154928,
+    "ci95": [
+     0.10144927536231885,
+     0.3090909090909091
+    ],
+    "numerator": 14,
+    "denominator": 71,
+    "documents": 50,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "redfm:owned by",
+    "value": 0.45103857566765576,
+    "ci95": [
+     0.23333333333333334,
+     0.6436781609195402
+    ],
+    "numerator": 19,
+    "denominator": 42.125,
+    "documents": 50,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "redfm:named after",
+    "value": 0.10969637610186092,
+    "ci95": [
+     0.018276762402088774,
+     0.25257731958762886
+    ],
+    "numerator": 4,
+    "denominator": 36.464285714285715,
+    "documents": 50,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "redfm:inception",
+    "value": 0.08633093525179857,
+    "ci95": [
+     0,
+     0.4
+    ],
+    "numerator": 3,
+    "denominator": 34.75,
+    "documents": 50,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "redfm:notable work",
+    "value": 0.062465142219743454,
+    "ci95": [
+     0,
+     0.2134146341463415
+    ],
+    "numerator": 2,
+    "denominator": 32.01785714285714,
+    "documents": 50,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "redfm:follows",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 31.410714285714285,
+    "documents": 50,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "redfm:genre",
+    "value": 0.06504065040650407,
+    "ci95": [
+     0,
+     0.5
+    ],
+    "numerator": 2,
+    "denominator": 30.75,
+    "documents": 50,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "redfm:participant",
+    "value": 0.1,
+    "ci95": [
+     0,
+     0.5
+    ],
+    "numerator": 3,
+    "denominator": 30,
+    "documents": 50,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "redfm:member of",
+    "value": 0.2608695652173913,
+    "ci95": [
+     0,
+     0.8
+    ],
+    "numerator": 6,
+    "denominator": 23,
+    "documents": 50,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "redfm:manufacturer",
+    "value": 0.47904191616766467,
+    "ci95": [
+     0.20512820512820512,
+     0.8666666666666667
+    ],
+    "numerator": 10,
+    "denominator": 20.875,
+    "documents": 50,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "redfm:characters",
+    "value": 0.05,
+    "ci95": [
+     0,
+     0.6
+    ],
+    "numerator": 1,
+    "denominator": 20,
+    "documents": 50,
+    "excludes_pooled": false
+   }
+  ],
+  "sredfm": [
+   {
+    "relation": "(pooled over the relation-labelled facts)",
+    "value": 0.08540819225574998,
+    "ci95": [
+     0.07098801937343682,
+     0.10212492560532775
+    ],
+    "numerator": 730,
+    "denominator": 8547.189452436323,
+    "documents": 180
+   },
+   {
+    "relation": "sredfm:territory overlaps",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 1081.3571428571427,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:significant place",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 678.4707918050942,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:significant person",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 559.0988095238096,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:country",
+    "value": 0.3056204757633564,
+    "ci95": [
+     0.19549537419938068,
+     0.41125155777105216
+    ],
+    "numerator": 144,
+    "denominator": 471.17261904761904,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:part of",
+    "value": 0.03124842452917152,
+    "ci95": [
+     0.014524866423103432,
+     0.05278332156350171
+    ],
+    "numerator": 14,
+    "denominator": 448.0225870885267,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:located in the administrative territorial entity",
+    "value": 0.24169381107491855,
+    "ci95": [
+     0.19574052999512276,
+     0.30177291588079974
+    ],
+    "numerator": 106,
+    "denominator": 438.5714285714286,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:location",
+    "value": 0.006371238409465839,
+    "ci95": [
+     0,
+     0.04650132860938884
+    ],
+    "numerator": 2,
+    "denominator": 313.91071428571433,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:subclass of",
+    "value": 0.0668239354940669,
+    "ci95": [
+     0.03278688524590164,
+     0.09922749067661162
+    ],
+    "numerator": 15,
+    "denominator": 224.47046689328565,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:used by",
+    "value": 0.004594230958553473,
+    "ci95": [
+     0,
+     0.0218351962568235
+    ],
+    "numerator": 1,
+    "denominator": 217.66428571428574,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:country of origin",
+    "value": 0.0566842138084497,
+    "ci95": [
+     0.021947308321756447,
+     0.416
+    ],
+    "numerator": 11,
+    "denominator": 194.05755608028335,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:contains settlement",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 184.71785714285713,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:standards body",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 167.91666666666666,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:partner in business or sport",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 130.75,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:start time",
+    "value": 0.0400266844563042,
+    "ci95": [
+     0.012477255003899143,
+     0.10350492880613361
+    ],
+    "numerator": 5,
+    "denominator": 124.91666666666667,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:instance of",
+    "value": 0.305439931103775,
+    "ci95": [
+     0.1964598947536278,
+     0.39368998628257884
+    ],
+    "numerator": 38,
+    "denominator": 124.41071428571428,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:point in time",
+    "value": 0.18120311810560377,
+    "ci95": [
+     0.10146459308470482,
+     0.2962336013542108
+    ],
+    "numerator": 22,
+    "denominator": 121.41071428571428,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:located in the statistical territorial entity",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 103.39912280701753,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:time period",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 102.64285714285714,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:work location",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 86.9047619047619,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:country of citizenship",
+    "value": 0.3896665234908748,
+    "ci95": [
+     0.29719392653853494,
+     0.6311356375254139
+    ],
+    "numerator": 33,
+    "denominator": 84.6877984394592,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:diplomatic relation",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 79.15,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:date of birth",
+    "value": 0.30654603512506656,
+    "ci95": [
+     0.22956521739130434,
+     0.37209302325581395
+    ],
+    "numerator": 24,
+    "denominator": 78.29166666666666,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:allegiance",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 71.78571428571428,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:date of death",
+    "value": 0.14188661095412733,
+    "ci95": [
+     0.07265157734255893,
+     0.2091286307053942
+    ],
+    "numerator": 10,
+    "denominator": 70.47881355932203,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:has quality",
+    "value": 0.014365604638038069,
+    "ci95": [
+     0,
+     0.05236907730673316
+    ],
+    "numerator": 1,
+    "denominator": 69.61071428571428,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:use",
+    "value": 0.04343105320304017,
+    "ci95": [
+     0,
+     0.21052631578947367
+    ],
+    "numerator": 3,
+    "denominator": 69.075,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:affiliation",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 66.76785714285714,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:indigenous to",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 66.69642857142857,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:league",
+    "value": 0.015469613259668509,
+    "ci95": [
+     0,
+     0.02345058626465662
+    ],
+    "numerator": 1,
+    "denominator": 64.64285714285714,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:relative",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 62.71822033898305,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:significant event",
+    "value": 0.016271186440677966,
+    "ci95": [
+     0,
+     0.050034746351633075
+    ],
+    "numerator": 1,
+    "denominator": 61.458333333333336,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:shares border with",
+    "value": 0.1509942703067071,
+    "ci95": [
+     0.01818772328678142,
+     0.3617021276595745
+    ],
+    "numerator": 8,
+    "denominator": 52.98214285714286,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:inception",
+    "value": 0.161804745235317,
+    "ci95": [
+     0.04086444007858546,
+     0.314410480349345
+    ],
+    "numerator": 8,
+    "denominator": 49.44230769230769,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:occupation",
+    "value": 0.5237724084177708,
+    "ci95": [
+     0.30485762144053596,
+     0.7302798982188295
+    ],
+    "numerator": 24,
+    "denominator": 45.82142857142857,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:field of work",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 45.70833333333333,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:residence",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 45.089285714285715,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:contributor to the creative work or subject",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 43.625,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:participating team",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 42.25,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:follows",
+    "value": 0.3333333333333333,
+    "ci95": [
+     0.2,
+     0.55
+    ],
+    "numerator": 14,
+    "denominator": 42,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:operating area",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 41.55714285714286,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:different from",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 41.035714285714285,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:sport",
+    "value": 0.3662258392675483,
+    "ci95": [
+     0.22148978246539225,
+     0.875
+    ],
+    "numerator": 15,
+    "denominator": 40.958333333333336,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:language used",
+    "value": 0.02608695652173913,
+    "ci95": [
+     0,
+     0.14285714285714285
+    ],
+    "numerator": 1,
+    "denominator": 38.333333333333336,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:participant",
+    "value": 0.08080808080808081,
+    "ci95": [
+     0.0196078431372549,
+     0.24778761061946902
+    ],
+    "numerator": 3,
+    "denominator": 37.125,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:end time",
+    "value": 0.0848199259508583,
+    "ci95": [
+     0.025648854961832064,
+     0.2195121951219512
+    ],
+    "numerator": 3,
+    "denominator": 35.36904761904762,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:facet of",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 34.708333333333336,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:notable work",
+    "value": 0.05815160955347872,
+    "ci95": [
+     0,
+     0.19495213228894692
+    ],
+    "numerator": 2,
+    "denominator": 34.39285714285714,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:employer",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 32.47619047619048,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:member of",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 31.82142857142857,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:continent",
+    "value": 0.31620553359683795,
+    "ci95": [
+     0.053691275167785234,
+     0.8333333333333334
+    ],
+    "numerator": 10,
+    "denominator": 31.625,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:named after",
+    "value": 0.06376195536663125,
+    "ci95": [
+     0,
+     0.16326530612244897
+    ],
+    "numerator": 2,
+    "denominator": 31.366666666666667,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:genre",
+    "value": 0.22966507177033493,
+    "ci95": [
+     0.09467455621301775,
+     0.5714285714285714
+    ],
+    "numerator": 6,
+    "denominator": 26.125,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:replaces",
+    "value": 0.07734806629834254,
+    "ci95": [
+     0,
+     0.36363636363636365
+    ],
+    "numerator": 2,
+    "denominator": 25.857142857142858,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:interested in",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 25.82857142857143,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:place of birth",
+    "value": 0.6233766233766234,
+    "ci95": [
+     0.4482758620689655,
+     0.8148148148148148
+    ],
+    "numerator": 16,
+    "denominator": 25.666666666666668,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:taxon rank",
+    "value": 0.84,
+    "ci95": [
+     0.6666666666666666,
+     1
+    ],
+    "numerator": 21,
+    "denominator": 25,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:located on terrain feature",
+    "value": 0.04060913705583756,
+    "ci95": [
+     0,
+     0.18604651162790697
+    ],
+    "numerator": 1,
+    "denominator": 24.625,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:capital",
+    "value": 0.20833333333333334,
+    "ci95": [
+     0.06060606060606061,
+     0.4090909090909091
+    ],
+    "numerator": 5,
+    "denominator": 24,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:publication date",
+    "value": 0.08333333333333333,
+    "ci95": [
+     0,
+     0.22727272727272727
+    ],
+    "numerator": 2,
+    "denominator": 24,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:cast member",
+    "value": 0.6086956521739131,
+    "ci95": [
+     0,
+     0.9714285714285714
+    ],
+    "numerator": 14,
+    "denominator": 23,
+    "documents": 180,
+    "excludes_pooled": false
+   },
+   {
+    "relation": "sredfm:child",
+    "value": 0.6123054114158636,
+    "ci95": [
+     0.47058823529411764,
+     1
+    ],
+    "numerator": 14,
+    "denominator": 22.864406779661017,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:depicts",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 22.375,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:connects with",
+    "value": 0,
+    "ci95": [
+     0,
+     0
+    ],
+    "numerator": 0,
+    "denominator": 20.625,
+    "documents": 180,
+    "excludes_pooled": true
+   },
+   {
+    "relation": "sredfm:location of formation",
+    "value": 0.048582995951417,
+    "ci95": [
+     0,
+     0.34782608695652173
+    ],
+    "numerator": 1,
+    "denominator": 20.583333333333336,
+    "documents": 180,
+    "excludes_pooled": false
+   }
+  ]
+ }
+}

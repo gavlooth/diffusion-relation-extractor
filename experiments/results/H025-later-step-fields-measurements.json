@@ -1,0 +1,2917 @@
+{
+  "id": "H025-later-step-fields",
+  "started": "2026-11-14T16:47:33.187Z",
+  "finished": "2026-11-14T16:47:34.363Z",
+  "entry_path": "/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H025-later-step-fields.json",
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 20261106
+  },
+  "descriptive_baseline_individual_factors": {
+    "label": "Descriptive baseline follow-up; no new registered verdict",
+    "computed_at": "2026-11-14T17:33:27.736Z",
+    "method": "Original pinned baseline reports parsed without mutation or serialization. Read-only in-memory views permute the selected saved factor into index0, preserving all five factor values and their sum, so the committed decide.mjs relation-component path supplies the same fixed-slot identity checks, target weighting, canonical-document clustering and paired bootstrap. Verdict/pass fields discarded; saved factor meanings unchanged.",
+    "code_commit": "dbe7b41f",
+    "bootstrap": {"resamples": 2000, "seed": 20261106, "unit": "target-bearing canonical-document clusters"},
+    "means_steps": [1, 2, 3, 4],
+    "units": "natural-log probability per fixed gold target; intervals are paired treatment-step minus control-step",
+    "conditioning_order": "R; SS given R; SE given R,SS; OS given R,SS,SE; OE given R,SS,SE,OS. Endpoints include token and byte jointly; R includes inseparable EMPTY competition.",
+    "remote_evidence": "/home/christos/dre-scratch/self-evidence-test-20261114/later-step-fields/baseline-individual-factors-descriptive.json",
+    "native": {
+      "canonical_target_bearing_documents": 51,
+      "R": {"source_field":"training_factor_log_p[0]","means":[-2.061197753829755,-2.017962719890604,-2.064530008019314,-2.126581789925593],"step_2_to_3":{"delta":-0.04656728812871025,"ci95":[-0.08382159550799309,-0.003049940144420788]},"step_3_to_4":{"delta":-0.062051781906279135,"ci95":[-0.09639537496309093,-0.023378730185593388]}},
+      "SS": {"source_field":"training_factor_log_p[1]","means":[-0.9110757685266435,-0.9019267641751011,-0.9304503988894839,-0.9847164685308174],"step_2_to_3":{"delta":-0.028523634714382795,"ci95":[-0.06395085022947912,-0.00030926719417095986]},"step_3_to_4":{"delta":-0.054266069641333514,"ci95":[-0.08199927754793833,-0.025701635635433366]}},
+      "SE_given_SS": {"source_field":"training_factor_log_p[2]","means":[-0.616958374157548,-0.6067326408251147,-0.6402202916854038,-0.6771217907567181],"step_2_to_3":{"delta":-0.03348765086028915,"ci95":[-0.06417309187396074,-0.0058738799493388725]},"step_3_to_4":{"delta":-0.03690149907131424,"ci95":[-0.05825337496511279,-0.013442081605878536]}},
+      "OS": {"source_field":"training_factor_log_p[3]","means":[-0.8349150209995928,-0.8198254678450291,-0.838272243834714,-0.8863902538503725],"step_2_to_3":{"delta":-0.018446775989684916,"ci95":[-0.06133101584842363,0.014019857812593677]},"step_3_to_4":{"delta":-0.04811801001565852,"ci95":[-0.09333144007122994,-0.012386724283606616]}},
+      "OE_given_OS": {"source_field":"training_factor_log_p[4]","means":[-0.5939634176496845,-0.5739872616436656,-0.5894101678680966,-0.6312761315589167],"step_2_to_3":{"delta":-0.015422906224430988,"ci95":[-0.052240603808752444,0.010203070337806213]},"step_3_to_4":{"delta":-0.041865963690820074,"ci95":[-0.0740523228148731,-0.017051588126413494]}}
+    },
+    "redocred": {
+      "canonical_target_bearing_documents": 39,
+      "R": {"source_field":"training_factor_log_p[0]","means":[-2.114421515469739,-1.7983497191961317,-1.881438062444241,-2.0124170048919416],"step_2_to_3":{"delta":-0.08308834324810932,"ci95":[-0.11701787091600005,-0.052568630173557576]},"step_3_to_4":{"delta":-0.13097894244770059,"ci95":[-0.16769638529257475,-0.09915896457735858]}},
+      "SS": {"source_field":"training_factor_log_p[1]","means":[-1.0523638427444069,-1.0455219410309062,-1.0772948288681847,-1.123724268440664],"step_2_to_3":{"delta":-0.031772887837278496,"ci95":[-0.04940064758536135,-0.016561578756989277]},"step_3_to_4":{"delta":-0.04642943957247936,"ci95":[-0.06546284341765032,-0.030261772221862732]}},
+      "SE_given_SS": {"source_field":"training_factor_log_p[2]","means":[-0.6746665871447654,-0.6730999100311474,-0.6941660579611402,-0.7210759741140234],"step_2_to_3":{"delta":-0.02106614792999273,"ci95":[-0.03832690126627398,-0.005267444118574911]},"step_3_to_4":{"delta":-0.026909916152883184,"ci95":[-0.040372768321490976,-0.015467999009258868]}},
+      "OS": {"source_field":"training_factor_log_p[3]","means":[-0.6587729091977218,-0.6573869305291747,-0.6648026108038938,-0.6895911756480574],"step_2_to_3":{"delta":-0.007415680274719061,"ci95":[-0.018169297919677734,0.002688340613568884]},"step_3_to_4":{"delta":-0.024788564844163585,"ci95":[-0.0392012176085359,-0.012380488379382847]}},
+      "OE_given_OS": {"source_field":"training_factor_log_p[4]","means":[-0.3935048787552165,-0.4018969327439214,-0.4026217352737471,-0.4149511061563491],"step_2_to_3":{"delta":-0.0007248025298257077,"ci95":[-0.011206637997893157,0.0075357216142679165]},"step_3_to_4":{"delta":-0.012329370882601998,"ci95":[-0.022245573156729266,-0.0038533160774105344]}}
+    }
+  },
+  "provenance": {
+    "native_baseline": {
+      "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json",
+      "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760",
+      "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd"
+    },
+    "redocred_baseline": {
+      "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json",
+      "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228",
+      "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd"
+    },
+    "native_graph": {
+      "path": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/treatment/report.json",
+      "sha256": "c4f7515618657c854815ef6e5a84e848f898153cc6e447d9dff2fb5bc7766623",
+      "evaluator_sha256": "728eb26f52f4e5a39f765af4a4f5e9f61d11112d21230ad123518302ede7e331"
+    },
+    "redocred_graph": {
+      "path": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/treatment/report.json",
+      "sha256": "8e5fa3001162d3f9018630ade7c7cd00cec62975043e70a71a933b33d6021b3f",
+      "evaluator_sha256": "728eb26f52f4e5a39f765af4a4f5e9f61d11112d21230ad123518302ede7e331"
+    },
+    "native_query": {
+      "path": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-0/treatment/report.json",
+      "sha256": "1f1c55e0dffb95716dc0ac9805c8a446dfa1c40b6b75e19e01ff4ac5ed4a4b68",
+      "evaluator_sha256": "93bec5503af3bba276286bedd3057a7617ba9df627542bf181d91e5dbca92ec5"
+    },
+    "redocred_query": {
+      "path": "/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/recovered-q-redocred.json",
+      "sha256": "7be175416ee08cbe7c0a6831c7361949c700b03536ad7a993b992816f9cabc7b",
+      "evaluator_sha256": "93bec5503af3bba276286bedd3057a7617ba9df627542bf181d91e5dbca92ec5"
+    }
+  },
+  "decision": {
+    "id": "H025-later-step-fields",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] fixed_target_gold_log_p: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect; endpoints treatment-control point estimate (-0.021456354761610008) is not strictly greater than relation treatment-control point estimate (0.14939983885216335); no CI on the difference is required"
+    ],
+    "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f",
+    "n_documents": 40,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -2.949342524359094,
+        "treatment": -2.970798879120704,
+        "point_estimate": -0.021456354761610008,
+        "ci95": [
+          -0.03879266616893555,
+          -0.005728371283179196
+        ],
+        "n_documents": 39,
+        "step": 4,
+        "treatment_step": 4,
+        "component": "endpoints",
+        "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+        "effect_greater_than_component": "relation",
+        "comparison_point_estimate": 0.14939983885216335,
+        "effect_greater_than_component_passed": false,
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect",
+          "endpoints treatment-control point estimate (-0.021456354761610008) is not strictly greater than relation treatment-control point estimate (0.14939983885216335); no CI on the difference is required"
+        ]
+      }
+    ],
+    "guardrails": []
+  },
+  "cohorts": {
+    "native": {
+      "levels": {
+        "1": {
+          "joint": -5.018110340655836,
+          "relation": -2.061197753829755,
+          "subject": -1.5280341426841915,
+          "object": -1.4288784386492772,
+          "endpoints": -2.956912581333469
+        },
+        "2": {
+          "joint": -4.920434851721838,
+          "relation": -2.017962719890604,
+          "subject": -1.5086594050002158,
+          "object": -1.3938127294886948,
+          "endpoints": -2.9024721344889106
+        },
+        "3": {
+          "joint": -5.062883108397556,
+          "relation": -2.064530008019314,
+          "subject": -1.5706706905748877,
+          "object": -1.4276824117028106,
+          "endpoints": -2.998353102277698
+        },
+        "4": {
+          "joint": -5.306086434044093,
+          "relation": -2.126581789925593,
+          "subject": -1.6618382592875354,
+          "object": -1.517666385409289,
+          "endpoints": -3.1795046446968245
+        }
+      },
+      "comparisons": {
+        "baseline_2_to_3": {
+          "joint": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -4.920434851721838,
+            "treatment": -5.062883108397556,
+            "point_estimate": -0.14244825667571792,
+            "ci95": [
+              -0.23064446500279498,
+              -0.05115606754159683
+            ],
+            "n_documents": 51,
+            "step": 2,
+            "treatment_step": 3,
+            "component": "joint",
+            "aggregation": "sum training_joint_log_p / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "relation": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.017962719890604,
+            "treatment": -2.064530008019314,
+            "point_estimate": -0.04656728812871025,
+            "ci95": [
+              -0.08382159550799309,
+              -0.003049940144420788
+            ],
+            "n_documents": 51,
+            "step": 2,
+            "treatment_step": 3,
+            "component": "relation",
+            "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "subject": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.5086594050002158,
+            "treatment": -1.5706706905748877,
+            "point_estimate": -0.06201128557467195,
+            "ci95": [
+              -0.10580645978181456,
+              -0.016452277092619805
+            ],
+            "n_documents": 51,
+            "step": 2,
+            "treatment_step": 3,
+            "component": "subject",
+            "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "object": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.3938127294886948,
+            "treatment": -1.4276824117028106,
+            "point_estimate": -0.03386968221411579,
+            "ci95": [
+              -0.08885431415695784,
+              0.010806939135610465
+            ],
+            "n_documents": 51,
+            "step": 2,
+            "treatment_step": 3,
+            "component": "object",
+            "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "endpoints": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.9024721344889106,
+            "treatment": -2.998353102277698,
+            "point_estimate": -0.09588096778878752,
+            "ci95": [
+              -0.17848123158621543,
+              -0.021106499155941587
+            ],
+            "n_documents": 51,
+            "step": 2,
+            "treatment_step": 3,
+            "component": "endpoints",
+            "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          }
+        },
+        "baseline_3_to_4": {
+          "joint": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -5.062883108397556,
+            "treatment": -5.306086434044093,
+            "point_estimate": -0.24320332564653668,
+            "ci95": [
+              -0.32804127754400003,
+              -0.15239722792953947
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 4,
+            "component": "joint",
+            "aggregation": "sum training_joint_log_p / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "relation": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.064530008019314,
+            "treatment": -2.126581789925593,
+            "point_estimate": -0.062051781906279135,
+            "ci95": [
+              -0.09639537496309093,
+              -0.023378730185593388
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 4,
+            "component": "relation",
+            "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "subject": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.5706706905748877,
+            "treatment": -1.6618382592875354,
+            "point_estimate": -0.09116756871264764,
+            "ci95": [
+              -0.1306916145016629,
+              -0.04579791171475869
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 4,
+            "component": "subject",
+            "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "object": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.4276824117028106,
+            "treatment": -1.517666385409289,
+            "point_estimate": -0.08998397370647848,
+            "ci95": [
+              -0.15644991946221556,
+              -0.03645979351893449
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 4,
+            "component": "object",
+            "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "endpoints": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.998353102277698,
+            "treatment": -3.1795046446968245,
+            "point_estimate": -0.18115154241912634,
+            "ci95": [
+              -0.26654660369668937,
+              -0.10398566170433364
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 4,
+            "component": "endpoints",
+            "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          }
+        },
+        "graph_minus_baseline_3": {
+          "joint": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -5.062883108397556,
+            "treatment": -5.064348526917177,
+            "point_estimate": -0.001465418519621231,
+            "ci95": [
+              -0.012688724579770261,
+              0.010170347946618525
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "joint",
+            "aggregation": "sum training_joint_log_p / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "relation": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.064530008019314,
+            "treatment": -2.0503314716586494,
+            "point_estimate": 0.014198536360664704,
+            "ci95": [
+              -0.005944896261436139,
+              0.037980714483478444
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "relation",
+            "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "subject": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.5706706905748877,
+            "treatment": -1.5794585276965396,
+            "point_estimate": -0.008787837121651876,
+            "ci95": [
+              -0.028581758009765014,
+              0.009613373160240158
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "subject",
+            "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "object": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.4276824117028106,
+            "treatment": -1.434558528512781,
+            "point_estimate": -0.006876116809970467,
+            "ci95": [
+              -0.016755019378677988,
+              0.00423802731933696
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "object",
+            "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "endpoints": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.998353102277698,
+            "treatment": -3.0140170562093207,
+            "point_estimate": -0.015663953931622565,
+            "ci95": [
+              -0.04312617424115058,
+              0.009788245993384057
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "endpoints",
+            "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          }
+        },
+        "graph_minus_baseline_4": {
+          "joint": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -5.306086434044093,
+            "treatment": -5.303284925733164,
+            "point_estimate": 0.0028015083109291794,
+            "ci95": [
+              -0.016217009121456072,
+              0.01653400402539089
+            ],
+            "n_documents": 51,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "joint",
+            "aggregation": "sum training_joint_log_p / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "relation": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.126581789925593,
+            "treatment": -2.0992688579485934,
+            "point_estimate": 0.0273129319769998,
+            "ci95": [
+              -0.0033632480457550626,
+              0.06823538658915292
+            ],
+            "n_documents": 51,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "relation",
+            "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "subject": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.6618382592875354,
+            "treatment": -1.6785009087076352,
+            "point_estimate": -0.016662649420099873,
+            "ci95": [
+              -0.0444193430531709,
+              0.009624646289535606
+            ],
+            "n_documents": 51,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "subject",
+            "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "object": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.517666385409289,
+            "treatment": -1.525515158850544,
+            "point_estimate": -0.007848773441254897,
+            "ci95": [
+              -0.02025985974548336,
+              0.007129541473299498
+            ],
+            "n_documents": 51,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "object",
+            "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "endpoints": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -3.1795046446968245,
+            "treatment": -3.2040160675581792,
+            "point_estimate": -0.02451142286135477,
+            "ci95": [
+              -0.061177759521381346,
+              0.01020093455383618
+            ],
+            "n_documents": 51,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "endpoints",
+            "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          }
+        },
+        "query_minus_baseline_3": {
+          "joint": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -5.062883108397556,
+            "treatment": -5.138838946985613,
+            "point_estimate": -0.07595583858805721,
+            "ci95": [
+              -0.1948233519451864,
+              0.06530672046048495
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "joint",
+            "aggregation": "sum training_joint_log_p / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "relation": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.064530008019314,
+            "treatment": -2.070183569756872,
+            "point_estimate": -0.005653561737557933,
+            "ci95": [
+              -0.0909311998778603,
+              0.08280135133036849
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "relation",
+            "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "subject": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.5706706905748877,
+            "treatment": -1.5835301045495498,
+            "point_estimate": -0.01285941397466206,
+            "ci95": [
+              -0.06391919874566776,
+              0.0480381044351901
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "subject",
+            "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "object": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.4276824117028106,
+            "treatment": -1.4851252711163054,
+            "point_estimate": -0.05744285941349481,
+            "ci95": [
+              -0.11596950346944125,
+              0.0011938270766411953
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "object",
+            "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "endpoints": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.998353102277698,
+            "treatment": -3.0686553756658554,
+            "point_estimate": -0.07030227338815731,
+            "ci95": [
+              -0.14016210781839034,
+              0.021749939586276062
+            ],
+            "n_documents": 51,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "endpoints",
+            "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          }
+        },
+        "query_minus_baseline_4": {
+          "joint": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -5.306086434044093,
+            "treatment": -5.359057692866059,
+            "point_estimate": -0.05297125882196596,
+            "ci95": [
+              -0.18534862945988523,
+              0.1212431746809826
+            ],
+            "n_documents": 51,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "joint",
+            "aggregation": "sum training_joint_log_p / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "relation": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.126581789925593,
+            "treatment": -2.106568462789125,
+            "point_estimate": 0.020013327136468195,
+            "ci95": [
+              -0.059275628964335594,
+              0.1107436720052135
+            ],
+            "n_documents": 51,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "relation",
+            "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "subject": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.6618382592875354,
+            "treatment": -1.6548033275431386,
+            "point_estimate": 0.007034931744396733,
+            "ci95": [
+              -0.07129478308352298,
+              0.09769730613345826
+            ],
+            "n_documents": 51,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "subject",
+            "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "object": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.517666385409289,
+            "treatment": -1.5976859036644837,
+            "point_estimate": -0.0800195182551946,
+            "ci95": [
+              -0.16604881572126154,
+              0.002437099364433898
+            ],
+            "n_documents": 51,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "object",
+            "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "endpoints": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -3.1795046446968245,
+            "treatment": -3.252489231207622,
+            "point_estimate": -0.07298458651079764,
+            "ci95": [
+              -0.17426880096354366,
+              0.055538726002610735
+            ],
+            "n_documents": 51,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "endpoints",
+            "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          }
+        }
+      },
+      "split": {
+        "rule": "target-bearing canonical gold count <=median=few, >median=many; zero-target documents excluded",
+        "median": 4,
+        "few": {
+          "canonical_documents": 29,
+          "baseline_2_to_3": {
+            "joint": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -3.5521896983031183,
+              "treatment": -3.658766027612728,
+              "point_estimate": -0.10657632930960981,
+              "ci95": [
+                -0.214688463883575,
+                0.002240653071751822
+              ],
+              "n_documents": 29,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "joint",
+              "aggregation": "sum training_joint_log_p / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "relation": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.661986310535576,
+              "treatment": -1.743993107908682,
+              "point_estimate": -0.08200679737310579,
+              "ci95": [
+                -0.14703048891408924,
+                -0.018407596731402527
+              ],
+              "n_documents": 29,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "relation",
+              "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "subject": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -0.9302201038197382,
+              "treatment": -0.9378549025248504,
+              "point_estimate": -0.007634798705112189,
+              "ci95": [
+                -0.06253578340732606,
+                0.03793918779639943
+              ],
+              "n_documents": 29,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "subject",
+              "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "object": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -0.9599832854873966,
+              "treatment": -0.9769180199189578,
+              "point_estimate": -0.016934734431561127,
+              "ci95": [
+                -0.07475813159006657,
+                0.03926187259354064
+              ],
+              "n_documents": 29,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "object",
+              "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "endpoints": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.8902033893071348,
+              "treatment": -1.9147729224438081,
+              "point_estimate": -0.024569533136673316,
+              "ci95": [
+                -0.10499968208553545,
+                0.053707551139713754
+              ],
+              "n_documents": 29,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "endpoints",
+              "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            }
+          },
+          "baseline_3_to_4": {
+            "joint": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -3.658766027612728,
+              "treatment": -3.844412410040968,
+              "point_estimate": -0.18564638242823994,
+              "ci95": [
+                -0.273915157385645,
+                -0.10161136420419269
+              ],
+              "n_documents": 29,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "joint",
+              "aggregation": "sum training_joint_log_p / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "relation": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.743993107908682,
+              "treatment": -1.8257233099746373,
+              "point_estimate": -0.08173020206595538,
+              "ci95": [
+                -0.1234132204967798,
+                -0.04155640469789027
+              ],
+              "n_documents": 29,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "relation",
+              "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "subject": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -0.9378549025248504,
+              "treatment": -0.9658088586293161,
+              "point_estimate": -0.027953956104465716,
+              "ci95": [
+                -0.07724047072649538,
+                0.016206192994647768
+              ],
+              "n_documents": 29,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "subject",
+              "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "object": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -0.9769180199189578,
+              "treatment": -1.052880246550194,
+              "point_estimate": -0.07596222663123631,
+              "ci95": [
+                -0.14828859924510976,
+                -0.01632633693309087
+              ],
+              "n_documents": 29,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "object",
+              "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "endpoints": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.9147729224438081,
+              "treatment": -2.01868910517951,
+              "point_estimate": -0.10391618273570202,
+              "ci95": [
+                -0.18731705757176426,
+                -0.026002798068390964
+              ],
+              "n_documents": 29,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "endpoints",
+              "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            }
+          },
+          "graph_minus_baseline_4": {
+            "joint": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -3.844412410040968,
+              "treatment": -3.869945214793552,
+              "point_estimate": -0.025532804752583793,
+              "ci95": [
+                -0.061512640417747275,
+                0.00001682123909259505
+              ],
+              "n_documents": 29,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "joint",
+              "aggregation": "sum training_joint_log_p / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "relation": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.8257233099746373,
+              "treatment": -1.8265776666723468,
+              "point_estimate": -0.0008543566977095018,
+              "ci95": [
+                -0.007816582759736512,
+                0.005913344611196896
+              ],
+              "n_documents": 29,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "relation",
+              "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "subject": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -0.9658088586293161,
+              "treatment": -0.9787156431644689,
+              "point_estimate": -0.012906784535152815,
+              "ci95": [
+                -0.04668660073374785,
+                0.008754711155824256
+              ],
+              "n_documents": 29,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "subject",
+              "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "object": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.052880246550194,
+              "treatment": -1.0646519072935916,
+              "point_estimate": -0.011771660743397527,
+              "ci95": [
+                -0.02672558088028676,
+                0.0007107111886315281
+              ],
+              "n_documents": 29,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "object",
+              "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "endpoints": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -2.01868910517951,
+              "treatment": -2.0433675504580604,
+              "point_estimate": -0.02467844527855023,
+              "ci95": [
+                -0.058772863269991336,
+                0.00002243728661621113
+              ],
+              "n_documents": 29,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "endpoints",
+              "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            }
+          }
+        },
+        "many": {
+          "canonical_documents": 22,
+          "baseline_2_to_3": {
+            "joint": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -5.4492252491783475,
+              "treatment": -5.605537052662224,
+              "point_estimate": -0.1563118034838764,
+              "ci95": [
+                -0.27805064490322035,
+                -0.03866098248643173
+              ],
+              "n_documents": 22,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "joint",
+              "aggregation": "sum training_joint_log_p / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "relation": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -2.1555381437959285,
+              "treatment": -2.1884090032311527,
+              "point_estimate": -0.032870859435224276,
+              "ci95": [
+                -0.07838997641041526,
+                0.027124290021579362
+              ],
+              "n_documents": 22,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "relation",
+              "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "subject": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.732210825746294,
+              "treatment": -1.8152371787101678,
+              "point_estimate": -0.08302635296387373,
+              "ci95": [
+                -0.15368970095614093,
+                -0.030545311937136645
+              ],
+              "n_documents": 22,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "subject",
+              "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "object": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.5614762827259114,
+              "treatment": -1.601890872295604,
+              "point_estimate": -0.04041458956969257,
+              "ci95": [
+                -0.12410441687114582,
+                0.014065617025066783
+              ],
+              "n_documents": 22,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "object",
+              "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "endpoints": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -3.2936871084722057,
+              "treatment": -3.4171280510057715,
+              "point_estimate": -0.12344094253356586,
+              "ci95": [
+                -0.2546575013648747,
+                -0.030981860129091595
+              ],
+              "n_documents": 22,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "endpoints",
+              "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            }
+          },
+          "baseline_3_to_4": {
+            "joint": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -5.605537052662224,
+              "treatment": -5.870984607571871,
+              "point_estimate": -0.2654475549096471,
+              "ci95": [
+                -0.3865010833620602,
+                -0.144685593564392
+              ],
+              "n_documents": 22,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "joint",
+              "aggregation": "sum training_joint_log_p / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "relation": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -2.1884090032311527,
+              "treatment": -2.242855598602291,
+              "point_estimate": -0.05444659537113816,
+              "ci95": [
+                -0.09892987213146928,
+                0.0010790769118122938
+              ],
+              "n_documents": 22,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "relation",
+              "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "subject": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.8152371787101678,
+              "treatment": -1.930835129107137,
+              "point_estimate": -0.1155979503969693,
+              "ci95": [
+                -0.17029868527474332,
+                -0.06116060291442929
+              ],
+              "n_documents": 22,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "subject",
+              "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "object": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.601890872295604,
+              "treatment": -1.6972938786881666,
+              "point_estimate": -0.0954030063925626,
+              "ci95": [
+                -0.18925678471414242,
+                -0.03139024038816442
+              ],
+              "n_documents": 22,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "object",
+              "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "endpoints": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -3.4171280510057715,
+              "treatment": -3.628129007795304,
+              "point_estimate": -0.21100095678953235,
+              "ci95": [
+                -0.3364913824189668,
+                -0.11401348412880319
+              ],
+              "n_documents": 22,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "endpoints",
+              "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            }
+          },
+          "graph_minus_baseline_4": {
+            "joint": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -5.870984607571871,
+              "treatment": -5.857232640105961,
+              "point_estimate": 0.01375196746591012,
+              "ci95": [
+                -0.00242321562715162,
+                0.030051328061234957
+              ],
+              "n_documents": 22,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "joint",
+              "aggregation": "sum training_joint_log_p / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "relation": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -2.242855598602291,
+              "treatment": -2.204656757958737,
+              "point_estimate": 0.03819884064355383,
+              "ci95": [
+                -0.0038980677217265113,
+                0.0870318624725311
+              ],
+              "n_documents": 22,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "relation",
+              "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "subject": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.930835129107137,
+              "treatment": -1.9489493205117574,
+              "point_estimate": -0.01811419140462034,
+              "ci95": [
+                -0.05358943131864409,
+                0.017526456744770578
+              ],
+              "n_documents": 22,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "subject",
+              "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "object": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.6972938786881666,
+              "treatment": -1.7036265604184482,
+              "point_estimate": -0.006332681730281564,
+              "ci95": [
+                -0.021895479984290117,
+                0.014940832956778538
+              ],
+              "n_documents": 22,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "object",
+              "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "endpoints": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -3.628129007795304,
+              "treatment": -3.652575880930206,
+              "point_estimate": -0.024446873134901903,
+              "ci95": [
+                -0.07304592273151182,
+                0.024423498333625573
+              ],
+              "n_documents": 22,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "endpoints",
+              "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            }
+          }
+        }
+      },
+      "baseline_proposal_diagnostics": {
+        "counts": {
+          "boundary_no_answer": 0,
+          "decoded_spans": 4581,
+          "duplicate_removed": 0,
+          "emitted_positive_slots": 13820,
+          "fact_rejected": 0,
+          "fn_": 180,
+          "fp": 44,
+          "hard_repaired": 2,
+          "missing_span": 55,
+          "pair_covered": 228,
+          "pair_gold": 282,
+          "query_slots": 15616,
+          "retained_no_relation": 1796,
+          "span_gold": 734,
+          "span_matched": 530,
+          "tokens": 11955,
+          "tp": 107,
+          "unscored_positive_slots": 13660,
+          "wrong_boundary_or_no_answer": 64,
+          "wrong_relation": 61
+        },
+        "span_recall": 0.7220708446866485,
+        "pair_coverage": 0.8085106382978723,
+        "final_loss_stages": {
+          "beaten_by_boundary_variant": 19,
+          "beaten_by_empty": 18,
+          "beaten_by_non_entity_span": 6,
+          "beaten_by_other_entity_boundary_variant": 4,
+          "beaten_by_other_fact": 59,
+          "beaten_by_other_gold": 2,
+          "beaten_by_other_rated_pair": 2,
+          "beaten_by_same_pair_wrong_relation": 23,
+          "beaten_by_unrated_annotated_pair": 3,
+          "chosen_endpoint_widths": [
+            76,
+            719,
+            4864,
+            10832,
+            7548,
+            2527,
+            597,
+            312,
+            111,
+            43,
+            11
+          ],
+          "documents": 54,
+          "gold": 287,
+          "gold_all_factors_rank_one": 110,
+          "gold_joint_p_ge_1e_1": 124,
+          "gold_joint_p_ge_1e_2": 50,
+          "gold_joint_p_ge_1e_3": 31,
+          "gold_joint_p_ge_1e_4": 25,
+          "gold_joint_p_ge_1e_5": 17,
+          "gold_joint_p_ge_1e_6": 22,
+          "gold_joint_p_lt_1e_6": 18,
+          "gold_likelihood_unavailable": 0,
+          "gold_mention_widths": [
+            12,
+            60,
+            181,
+            284,
+            147,
+            46,
+            4,
+            0,
+            0,
+            0,
+            0
+          ],
+          "gold_mentions": 734,
+          "gold_mentions_in_pool": 681,
+          "gold_worst_factor_object_end": 8,
+          "gold_worst_factor_object_start": 17,
+          "gold_worst_factor_relation": 103,
+          "gold_worst_factor_subject_end": 14,
+          "gold_worst_factor_subject_start": 35,
+          "lost_after_selection": 0,
+          "only_illegal_in_pool": 0,
+          "output": 107,
+          "pair_not_in_pool": 46,
+          "pool_endpoint_widths": [
+            4944,
+            53375,
+            233505,
+            546286,
+            447370,
+            218550,
+            102646,
+            72075,
+            45647,
+            25007,
+            10965
+          ],
+          "pool_facts": 880185,
+          "pool_legal_facts": 880185,
+          "relation_not_in_pool": 41,
+          "removed_by_document_selection": 16,
+          "slots": 15616,
+          "slots_choosing_fact": 13820,
+          "slots_preferring_fact": 14039
+        },
+        "per_step": {
+          "1": {
+            "counts": [
+              93,
+              13,
+              194
+            ],
+            "emitted_slots": 11050,
+            "unjudged_slots": 10942,
+            "distinct_raw_facts": 11050
+          },
+          "2": {
+            "counts": [
+              91,
+              27,
+              196
+            ],
+            "emitted_slots": 12741,
+            "unjudged_slots": 12615,
+            "distinct_raw_facts": 12741
+          },
+          "3": {
+            "counts": [
+              100,
+              35,
+              187
+            ],
+            "emitted_slots": 13422,
+            "unjudged_slots": 13280,
+            "distinct_raw_facts": 13422
+          },
+          "4": {
+            "counts": [
+              107,
+              44,
+              180
+            ],
+            "emitted_slots": 13820,
+            "unjudged_slots": 13660,
+            "distinct_raw_facts": 13820
+          }
+        },
+        "per_step_gold_projection": {
+          "1": {
+            "gold": 287,
+            "selected": 93,
+            "reasons": {
+              "duplicate_or_ontology_selection": 15,
+              "does_not_beat_empty": 39,
+              "another_positive_tuple_ranks_higher": 32,
+              "proposal_missing": 108
+            }
+          },
+          "2": {
+            "gold": 287,
+            "selected": 91,
+            "reasons": {
+              "duplicate_or_ontology_selection": 20,
+              "another_positive_tuple_ranks_higher": 51,
+              "proposal_missing": 97,
+              "does_not_beat_empty": 28
+            }
+          },
+          "3": {
+            "gold": 287,
+            "selected": 100,
+            "reasons": {
+              "another_positive_tuple_ranks_higher": 53,
+              "proposal_missing": 90,
+              "duplicate_or_ontology_selection": 23,
+              "does_not_beat_empty": 21
+            }
+          },
+          "4": {
+            "gold": 287,
+            "selected": 107,
+            "reasons": {
+              "another_positive_tuple_ranks_higher": 58,
+              "duplicate_or_ontology_selection": 16,
+              "proposal_missing": 87,
+              "does_not_beat_empty": 19
+            }
+          }
+        },
+        "limit": "span_recall/pair_coverage and retained-pool loss stages are final-step diagnostics; per-step projection is shown only where present. Missing observations are not invented."
+      }
+    },
+    "redocred": {
+      "levels": {
+        "1": {
+          "joint": -4.893729735137855,
+          "relation": -2.114421515469739,
+          "subject": -1.727030429889172,
+          "object": -1.0522777879529384,
+          "endpoints": -2.7793082178421105
+        },
+        "2": {
+          "joint": -4.5762554353788545,
+          "relation": -1.7983497191961317,
+          "subject": -1.7186218510620537,
+          "object": -1.059283863273096,
+          "endpoints": -2.7779057143351498
+        },
+        "3": {
+          "joint": -4.72032329709421,
+          "relation": -1.881438062444241,
+          "subject": -1.771460886829325,
+          "object": -1.067424346077641,
+          "endpoints": -2.8388852329069656
+        },
+        "4": {
+          "joint": -4.961759529147132,
+          "relation": -2.0124170048919416,
+          "subject": -1.8448002425546874,
+          "object": -1.1045422818044064,
+          "endpoints": -2.949342524359094
+        }
+      },
+      "comparisons": {
+        "baseline_2_to_3": {
+          "joint": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -4.5762554353788545,
+            "treatment": -4.72032329709421,
+            "point_estimate": -0.14406786171535568,
+            "ci95": [
+              -0.19291956240088792,
+              -0.09550663063036356
+            ],
+            "n_documents": 39,
+            "step": 2,
+            "treatment_step": 3,
+            "component": "joint",
+            "aggregation": "sum training_joint_log_p / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "relation": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.7983497191961317,
+            "treatment": -1.881438062444241,
+            "point_estimate": -0.08308834324810932,
+            "ci95": [
+              -0.11701787091600005,
+              -0.052568630173557576
+            ],
+            "n_documents": 39,
+            "step": 2,
+            "treatment_step": 3,
+            "component": "relation",
+            "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "subject": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.7186218510620537,
+            "treatment": -1.771460886829325,
+            "point_estimate": -0.052839035767271225,
+            "ci95": [
+              -0.07708155493428809,
+              -0.029043114393151118
+            ],
+            "n_documents": 39,
+            "step": 2,
+            "treatment_step": 3,
+            "component": "subject",
+            "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "object": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.059283863273096,
+            "treatment": -1.067424346077641,
+            "point_estimate": -0.008140482804544824,
+            "ci95": [
+              -0.02506666522602704,
+              0.00703229558719398
+            ],
+            "n_documents": 39,
+            "step": 2,
+            "treatment_step": 3,
+            "component": "object",
+            "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "endpoints": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.7779057143351498,
+            "treatment": -2.8388852329069656,
+            "point_estimate": -0.06097951857181583,
+            "ci95": [
+              -0.09018427645772617,
+              -0.03188429421840652
+            ],
+            "n_documents": 39,
+            "step": 2,
+            "treatment_step": 3,
+            "component": "endpoints",
+            "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          }
+        },
+        "baseline_3_to_4": {
+          "joint": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -4.72032329709421,
+            "treatment": -4.961759529147132,
+            "point_estimate": -0.24143623205292197,
+            "ci95": [
+              -0.2873465177473602,
+              -0.19353742972813634
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 4,
+            "component": "joint",
+            "aggregation": "sum training_joint_log_p / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "relation": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.881438062444241,
+            "treatment": -2.0124170048919416,
+            "point_estimate": -0.13097894244770059,
+            "ci95": [
+              -0.16769638529257475,
+              -0.09915896457735858
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 4,
+            "component": "relation",
+            "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "subject": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.771460886829325,
+            "treatment": -1.8448002425546874,
+            "point_estimate": -0.07333935572536254,
+            "ci95": [
+              -0.09757463298968162,
+              -0.050577722886941304
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 4,
+            "component": "subject",
+            "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "object": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.067424346077641,
+            "treatment": -1.1045422818044064,
+            "point_estimate": -0.03711793572676547,
+            "ci95": [
+              -0.057422370140461934,
+              -0.018964624380937982
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 4,
+            "component": "object",
+            "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "endpoints": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.8388852329069656,
+            "treatment": -2.949342524359094,
+            "point_estimate": -0.11045729145212846,
+            "ci95": [
+              -0.14065868032047946,
+              -0.08014034582544816
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 4,
+            "component": "endpoints",
+            "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          }
+        },
+        "graph_minus_baseline_3": {
+          "joint": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -4.72032329709421,
+            "treatment": -4.645155435929992,
+            "point_estimate": 0.07516786116421859,
+            "ci95": [
+              0.057984305116812004,
+              0.09211366012062125
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "joint",
+            "aggregation": "sum training_joint_log_p / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "relation": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.881438062444241,
+            "treatment": -1.7946034937366324,
+            "point_estimate": 0.08683456870760864,
+            "ci95": [
+              0.07769590874910812,
+              0.09573346353265294
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "relation",
+            "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "subject": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.771460886829325,
+            "treatment": -1.7776891618034152,
+            "point_estimate": -0.0062282749740902865,
+            "ci95": [
+              -0.015247242620133012,
+              0.0017497674599743973
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "subject",
+            "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "object": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.067424346077641,
+            "treatment": -1.0728627800207335,
+            "point_estimate": -0.005438433943092624,
+            "ci95": [
+              -0.011775777353749262,
+              0.001814950634465649
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "object",
+            "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "endpoints": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.8388852329069656,
+            "treatment": -2.8505519418241487,
+            "point_estimate": -0.011666708917183133,
+            "ci95": [
+              -0.024725140353448492,
+              0.0004407390639521984
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "endpoints",
+            "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          }
+        },
+        "graph_minus_baseline_4": {
+          "joint": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -4.961759529147132,
+            "treatment": -4.833816043652184,
+            "point_estimate": 0.12794348549494838,
+            "ci95": [
+              0.10450551073469565,
+              0.15187870468142886
+            ],
+            "n_documents": 39,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "joint",
+            "aggregation": "sum training_joint_log_p / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "relation": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.0124170048919416,
+            "treatment": -1.8630171660397783,
+            "point_estimate": 0.14939983885216335,
+            "ci95": [
+              0.13390915391286004,
+              0.1647137390208973
+            ],
+            "n_documents": 39,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "relation",
+            "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "subject": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.8448002425546874,
+            "treatment": -1.8584538907604091,
+            "point_estimate": -0.01365364820572168,
+            "ci95": [
+              -0.026046821441965774,
+              -0.003019430605263111
+            ],
+            "n_documents": 39,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "subject",
+            "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "object": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.1045422818044064,
+            "treatment": -1.112344988360295,
+            "point_estimate": -0.00780270655588855,
+            "ci95": [
+              -0.016026223311265717,
+              0.0015178593036938048
+            ],
+            "n_documents": 39,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "object",
+            "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "endpoints": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.949342524359094,
+            "treatment": -2.970798879120704,
+            "point_estimate": -0.021456354761610008,
+            "ci95": [
+              -0.03879266616893555,
+              -0.005728371283179196
+            ],
+            "n_documents": 39,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "endpoints",
+            "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          }
+        },
+        "query_minus_baseline_3": {
+          "joint": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -4.72032329709421,
+            "treatment": -4.942738461379629,
+            "point_estimate": -0.22241516428541885,
+            "ci95": [
+              -0.2891838475194771,
+              -0.15450013820201575
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "joint",
+            "aggregation": "sum training_joint_log_p / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "relation": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.881438062444241,
+            "treatment": -2.06556249973629,
+            "point_estimate": -0.18412443729204897,
+            "ci95": [
+              -0.2500133775436964,
+              -0.12612042394609926
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "relation",
+            "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "subject": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.771460886829325,
+            "treatment": -1.8075728104155855,
+            "point_estimate": -0.036111923586260586,
+            "ci95": [
+              -0.06573420791736141,
+              -0.008170631943232368
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "subject",
+            "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "object": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.067424346077641,
+            "treatment": -1.0696031546028824,
+            "point_estimate": -0.002178808525241438,
+            "ci95": [
+              -0.018940426238435643,
+              0.014750873179562904
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "object",
+            "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "endpoints": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.8388852329069656,
+            "treatment": -2.8771759650184676,
+            "point_estimate": -0.038290732111502024,
+            "ci95": [
+              -0.0646987255134691,
+              -0.011687628310254898
+            ],
+            "n_documents": 39,
+            "step": 3,
+            "treatment_step": 3,
+            "component": "endpoints",
+            "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          }
+        },
+        "query_minus_baseline_4": {
+          "joint": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -4.961759529147132,
+            "treatment": -5.119874580009245,
+            "point_estimate": -0.1581150508621132,
+            "ci95": [
+              -0.22872974337901764,
+              -0.08434370388724279
+            ],
+            "n_documents": 39,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "joint",
+            "aggregation": "sum training_joint_log_p / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "relation": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.0124170048919416,
+            "treatment": -2.117671877405162,
+            "point_estimate": -0.1052548725132203,
+            "ci95": [
+              -0.16490584103515904,
+              -0.051871080552944905
+            ],
+            "n_documents": 39,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "relation",
+            "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "subject": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.8448002425546874,
+            "treatment": -1.8875857854944165,
+            "point_estimate": -0.04278554293972903,
+            "ci95": [
+              -0.08410690068331414,
+              -0.0018707290540562536
+            ],
+            "n_documents": 39,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "subject",
+            "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "object": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -1.1045422818044064,
+            "treatment": -1.1146169215189599,
+            "point_estimate": -0.010074639714553468,
+            "ci95": [
+              -0.03292134518777294,
+              0.011616354236121004
+            ],
+            "n_documents": 39,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "object",
+            "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          },
+          "endpoints": {
+            "metric": "fixed_target_gold_log_p",
+            "sources": [],
+            "direction": "up",
+            "control": -2.949342524359094,
+            "treatment": -3.0022027070133763,
+            "point_estimate": -0.05286018265428227,
+            "ci95": [
+              -0.09037154448359012,
+              -0.013377088397432723
+            ],
+            "n_documents": 39,
+            "step": 4,
+            "treatment_step": 4,
+            "component": "endpoints",
+            "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+            "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+            "min_effect": 0
+          }
+        }
+      },
+      "split": {
+        "rule": "target-bearing canonical gold count <=median=few, >median=many; zero-target documents excluded",
+        "median": 36,
+        "few": {
+          "canonical_documents": 20,
+          "baseline_2_to_3": {
+            "joint": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -4.428001376578196,
+              "treatment": -4.573238313860623,
+              "point_estimate": -0.14523693728242648,
+              "ci95": [
+                -0.22440100802593427,
+                -0.06935668478143646
+              ],
+              "n_documents": 20,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "joint",
+              "aggregation": "sum training_joint_log_p / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "relation": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.7214768493170922,
+              "treatment": -1.796222177817377,
+              "point_estimate": -0.07474532850028481,
+              "ci95": [
+                -0.11268325224222447,
+                -0.03643696268656523
+              ],
+              "n_documents": 20,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "relation",
+              "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "subject": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.7045198710860943,
+              "treatment": -1.7655972370535808,
+              "point_estimate": -0.061077365967486585,
+              "ci95": [
+                -0.10818181125386092,
+                -0.02052502504223287
+              ],
+              "n_documents": 20,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "subject",
+              "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "object": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.0020046514669312,
+              "treatment": -1.0114188925309187,
+              "point_estimate": -0.009414241063987472,
+              "ci95": [
+                -0.040848624128748366,
+                0.015956031340372264
+              ],
+              "n_documents": 20,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "object",
+              "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "endpoints": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -2.7065245225530252,
+              "treatment": -2.7770161295844993,
+              "point_estimate": -0.07049160703147406,
+              "ci95": [
+                -0.12569477721151076,
+                -0.018404804253027155
+              ],
+              "n_documents": 20,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "endpoints",
+              "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            }
+          },
+          "baseline_3_to_4": {
+            "joint": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -4.573238313860623,
+              "treatment": -4.819596742048795,
+              "point_estimate": -0.24635842818817189,
+              "ci95": [
+                -0.32007834903364757,
+                -0.1742691830407304
+              ],
+              "n_documents": 20,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "joint",
+              "aggregation": "sum training_joint_log_p / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "relation": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.796222177817377,
+              "treatment": -1.9243331119261613,
+              "point_estimate": -0.12811093410878427,
+              "ci95": [
+                -0.16406749308876292,
+                -0.09129570317370332
+              ],
+              "n_documents": 20,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "relation",
+              "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "subject": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.7655972370535808,
+              "treatment": -1.8433329486178007,
+              "point_estimate": -0.07773571156421988,
+              "ci95": [
+                -0.12257982903774534,
+                -0.04131585194179443
+              ],
+              "n_documents": 20,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "subject",
+              "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "object": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.0114188925309187,
+              "treatment": -1.0519306817034468,
+              "point_estimate": -0.04051178917252818,
+              "ci95": [
+                -0.07703691117982586,
+                -0.006773793281765198
+              ],
+              "n_documents": 20,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "object",
+              "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "endpoints": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -2.7770161295844993,
+              "treatment": -2.8952636303212476,
+              "point_estimate": -0.11824750073674828,
+              "ci95": [
+                -0.1743821960450683,
+                -0.06444361583665985
+              ],
+              "n_documents": 20,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "endpoints",
+              "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            }
+          },
+          "graph_minus_baseline_4": {
+            "joint": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -4.819596742048795,
+              "treatment": -4.693069892423048,
+              "point_estimate": 0.12652684962574678,
+              "ci95": [
+                0.08833063730345976,
+                0.1667109904363728
+              ],
+              "n_documents": 20,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "joint",
+              "aggregation": "sum training_joint_log_p / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "relation": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.9243331119261613,
+              "treatment": -1.7754166730174243,
+              "point_estimate": 0.14891643890873696,
+              "ci95": [
+                0.12531142905413375,
+                0.17442139054220818
+              ],
+              "n_documents": 20,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "relation",
+              "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "subject": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.8433329486178007,
+              "treatment": -1.8560822563408603,
+              "point_estimate": -0.0127493077230596,
+              "ci95": [
+                -0.03574748480434,
+                0.005979552813686872
+              ],
+              "n_documents": 20,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "subject",
+              "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "object": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.0519306817034468,
+              "treatment": -1.061570968325196,
+              "point_estimate": -0.009640286621749095,
+              "ci95": [
+                -0.019251910617258446,
+                0.00039888849200400136
+              ],
+              "n_documents": 20,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "object",
+              "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "endpoints": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -2.8952636303212476,
+              "treatment": -2.9176532246660565,
+              "point_estimate": -0.022389594344808916,
+              "ci95": [
+                -0.04894640954677314,
+                0.0005047556422528343
+              ],
+              "n_documents": 20,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "endpoints",
+              "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            }
+          }
+        },
+        "many": {
+          "canonical_documents": 19,
+          "baseline_2_to_3": {
+            "joint": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -4.663523165445605,
+              "treatment": -4.806902866770344,
+              "point_estimate": -0.1433797013247391,
+              "ci95": [
+                -0.2006342449114063,
+                -0.07784151353817129
+              ],
+              "n_documents": 19,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "joint",
+              "aggregation": "sum training_joint_log_p / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "relation": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.8435998857840208,
+              "treatment": -1.9315992308950545,
+              "point_estimate": -0.08799934511103369,
+              "ci95": [
+                -0.1339463039709231,
+                -0.047875666221978946
+              ],
+              "n_documents": 19,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "relation",
+              "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "subject": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.7269227892751753,
+              "treatment": -1.774912444310956,
+              "point_estimate": -0.04798965503578079,
+              "ci95": [
+                -0.07584805856488701,
+                -0.017570231335265796
+              ],
+              "n_documents": 19,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "subject",
+              "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "object": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.0930004902226342,
+              "treatment": -1.100391192597189,
+              "point_estimate": -0.007390702374554747,
+              "ci95": [
+                -0.02396642317792661,
+                0.010739420003369759
+              ],
+              "n_documents": 19,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "object",
+              "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "endpoints": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -2.8199232794978095,
+              "treatment": -2.875303636908145,
+              "point_estimate": -0.055380357410335534,
+              "ci95": [
+                -0.08948362765066024,
+                -0.018926236672974342
+              ],
+              "n_documents": 19,
+              "step": 2,
+              "treatment_step": 3,
+              "component": "endpoints",
+              "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            }
+          },
+          "baseline_3_to_4": {
+            "joint": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -4.806902866770344,
+              "treatment": -5.045441715189107,
+              "point_estimate": -0.23853884841876294,
+              "ci95": [
+                -0.29885446354242146,
+                -0.17464974653398463
+              ],
+              "n_documents": 19,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "joint",
+              "aggregation": "sum training_joint_log_p / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "relation": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.9315992308950545,
+              "treatment": -2.0642663873422533,
+              "point_estimate": -0.13266715644719884,
+              "ci95": [
+                -0.1826853898965392,
+                -0.08770519000337813
+              ],
+              "n_documents": 19,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "relation",
+              "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "subject": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.774912444310956,
+              "treatment": -1.8456639451220822,
+              "point_estimate": -0.07075150081112613,
+              "ci95": [
+                -0.10061983826600614,
+                -0.04032166710660205
+              ],
+              "n_documents": 19,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "subject",
+              "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "object": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.100391192597189,
+              "treatment": -1.135511382772926,
+              "point_estimate": -0.035120190175736976,
+              "ci95": [
+                -0.05809658408244807,
+                -0.013450138375824629
+              ],
+              "n_documents": 19,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "object",
+              "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "endpoints": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -2.875303636908145,
+              "treatment": -2.981175327895008,
+              "point_estimate": -0.10587169098686289,
+              "ci95": [
+                -0.14243606059700417,
+                -0.06797261725264649
+              ],
+              "n_documents": 19,
+              "step": 3,
+              "treatment_step": 4,
+              "component": "endpoints",
+              "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            }
+          },
+          "graph_minus_baseline_4": {
+            "joint": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -5.045441715189107,
+              "treatment": -4.916664346307516,
+              "point_estimate": 0.12877736888159141,
+              "ci95": [
+                0.09993275691523862,
+                0.15804183917180167
+              ],
+              "n_documents": 19,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "joint",
+              "aggregation": "sum training_joint_log_p / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "relation": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -2.0642663873422533,
+              "treatment": -1.9145820017052095,
+              "point_estimate": 0.14968438563704378,
+              "ci95": [
+                0.12923646685919613,
+                0.16866428574420095
+              ],
+              "n_documents": 19,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "relation",
+              "aggregation": "sum training_factor_log_p[0] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "subject": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.8456639451220822,
+              "treatment": -1.8598499210210073,
+              "point_estimate": -0.014185975898925118,
+              "ci95": [
+                -0.028642702242032657,
+                -0.0014731164415401803
+              ],
+              "n_documents": 19,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "subject",
+              "aggregation": "sum training_factor_log_p[1,2] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "object": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -1.135511382772926,
+              "treatment": -1.1422324228809553,
+              "point_estimate": -0.006721040108029319,
+              "ci95": [
+                -0.01806167791835357,
+                0.005430983984119872
+              ],
+              "n_documents": 19,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "object",
+              "aggregation": "sum training_factor_log_p[3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            },
+            "endpoints": {
+              "metric": "fixed_target_gold_log_p",
+              "sources": [],
+              "direction": "up",
+              "control": -2.981175327895008,
+              "treatment": -3.0020823439019626,
+              "point_estimate": -0.02090701600695466,
+              "ci95": [
+                -0.04299887082880631,
+                -0.0006198756120426032
+              ],
+              "n_documents": 19,
+              "step": 4,
+              "treatment_step": 4,
+              "component": "endpoints",
+              "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+              "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+              "min_effect": 0
+            }
+          }
+        }
+      },
+      "baseline_proposal_diagnostics": {
+        "counts": {
+          "boundary_no_answer": 0,
+          "decoded_spans": 987,
+          "duplicate_removed": 0,
+          "emitted_positive_slots": 2053,
+          "fact_rejected": 0,
+          "fn_": 971,
+          "fp": 837,
+          "hard_repaired": 0,
+          "missing_span": 375,
+          "pair_covered": 802,
+          "pair_gold": 1102,
+          "query_slots": 11520,
+          "retained_no_relation": 9467,
+          "span_gold": 1075,
+          "span_matched": 647,
+          "tokens": 12899,
+          "tp": 427,
+          "unscored_positive_slots": 620,
+          "wrong_boundary_or_no_answer": 419,
+          "wrong_relation": 177
+        },
+        "span_recall": 0.6018604651162791,
+        "pair_coverage": 0.7277676950998185,
+        "final_loss_stages": {
+          "beaten_by_boundary_variant": 48,
+          "beaten_by_empty": 428,
+          "beaten_by_non_entity_span": 3,
+          "beaten_by_other_entity_boundary_variant": 13,
+          "beaten_by_other_fact": 273,
+          "beaten_by_other_gold": 73,
+          "beaten_by_other_rated_pair": 65,
+          "beaten_by_same_pair_wrong_relation": 63,
+          "beaten_by_unrated_annotated_pair": 8,
+          "chosen_endpoint_widths": [
+            0,
+            126,
+            1051,
+            1679,
+            950,
+            160,
+            44,
+            37,
+            22,
+            29,
+            8
+          ],
+          "documents": 40,
+          "gold": 1398,
+          "gold_all_factors_rank_one": 450,
+          "gold_joint_p_ge_1e_1": 593,
+          "gold_joint_p_ge_1e_2": 278,
+          "gold_joint_p_ge_1e_3": 196,
+          "gold_joint_p_ge_1e_4": 138,
+          "gold_joint_p_ge_1e_5": 82,
+          "gold_joint_p_ge_1e_6": 48,
+          "gold_joint_p_lt_1e_6": 63,
+          "gold_likelihood_unavailable": 0,
+          "gold_mention_widths": [
+            3,
+            65,
+            340,
+            425,
+            206,
+            34,
+            2,
+            0,
+            0,
+            0,
+            0
+          ],
+          "gold_mentions": 1075,
+          "gold_mentions_in_pool": 994,
+          "gold_worst_factor_object_end": 32,
+          "gold_worst_factor_object_start": 124,
+          "gold_worst_factor_relation": 500,
+          "gold_worst_factor_subject_end": 74,
+          "gold_worst_factor_subject_start": 218,
+          "lost_after_selection": 0,
+          "only_illegal_in_pool": 0,
+          "output": 427,
+          "pair_not_in_pool": 125,
+          "pool_endpoint_widths": [
+            459,
+            30188,
+            200627,
+            335557,
+            219804,
+            81286,
+            56175,
+            60570,
+            55624,
+            38615,
+            12247
+          ],
+          "pool_facts": 545576,
+          "pool_legal_facts": 545576,
+          "relation_not_in_pool": 111,
+          "removed_by_document_selection": 34,
+          "slots": 11520,
+          "slots_choosing_fact": 2053,
+          "slots_preferring_fact": 2455
+        },
+        "per_step": {
+          "1": {
+            "counts": [
+              272,
+              191,
+              1126
+            ],
+            "emitted_slots": 625,
+            "unjudged_slots": 107,
+            "distinct_raw_facts": 625
+          },
+          "2": {
+            "counts": [
+              348,
+              397,
+              1050
+            ],
+            "emitted_slots": 1105,
+            "unjudged_slots": 259,
+            "distinct_raw_facts": 1105
+          },
+          "3": {
+            "counts": [
+              395,
+              653,
+              1003
+            ],
+            "emitted_slots": 1613,
+            "unjudged_slots": 436,
+            "distinct_raw_facts": 1613
+          },
+          "4": {
+            "counts": [
+              427,
+              837,
+              971
+            ],
+            "emitted_slots": 2053,
+            "unjudged_slots": 620,
+            "distinct_raw_facts": 2053
+          }
+        },
+        "per_step_gold_projection": {
+          "1": {
+            "gold": 1398,
+            "selected": 272,
+            "reasons": {
+              "does_not_beat_empty": 710,
+              "proposal_missing": 372,
+              "another_positive_tuple_ranks_higher": 38,
+              "duplicate_or_ontology_selection": 6
+            }
+          },
+          "2": {
+            "gold": 1398,
+            "selected": 348,
+            "reasons": {
+              "does_not_beat_empty": 609,
+              "another_positive_tuple_ranks_higher": 129,
+              "duplicate_or_ontology_selection": 22,
+              "proposal_missing": 290
+            }
+          },
+          "3": {
+            "gold": 1398,
+            "selected": 395,
+            "reasons": {
+              "another_positive_tuple_ranks_higher": 197,
+              "does_not_beat_empty": 531,
+              "duplicate_or_ontology_selection": 22,
+              "proposal_missing": 253
+            }
+          },
+          "4": {
+            "gold": 1398,
+            "selected": 427,
+            "reasons": {
+              "another_positive_tuple_ranks_higher": 255,
+              "does_not_beat_empty": 446,
+              "duplicate_or_ontology_selection": 34,
+              "proposal_missing": 236
+            }
+          }
+        },
+        "limit": "span_recall/pair_coverage and retained-pool loss stages are final-step diagnostics; per-step projection is shown only where present. Missing observations are not invented."
+      }
+    }
+  }
+}

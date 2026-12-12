@@ -1,0 +1,3 @@
+{"suite":"last_call_redraw","code":0,"result":"test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 146 filtered out; finished in 0.08s"}
+{"suite":"chain_queries","code":0,"result":"test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 140 filtered out; finished in 4.82s"}
+{"suite":"extract","code":101,"result":"test result: FAILED. 17 passed; 5 failed; 1 ignored; 0 measured; 223 filtered out; finished in 144.61s"}

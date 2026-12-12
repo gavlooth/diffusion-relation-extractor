@@ -1,0 +1,138 @@
+{
+  "id": "H131-held-facts-excluded-from-other-slots-in-extraction",
+  "created": "2026-12-04T07:50:00Z",
+  "status": "withdrawn",
+  "pipeline": "dedicated",
+  "requested_by": "Owner, 2026-12-04: one mechanism, extraction only, no training and no checkpoint change: a fact one slot fully holds is excluded from every other slot of the same trajectory through the circuit's existing exact tuple exclusion. Cost before build; nothing is built until the owner has read the cost and the critic's pass is applied.",
+  "follows": "H111-revealed-facts-excluded-from-other-slots (registered 2026-11-26, review revise, HELD UNBUILT by the lead 2026-11-27: the exclusion did not address the count overshoot on H110 Tartu, and for 72 of 98 revealed duplicates EMPTY was unreachable so the excluded mass would go to another distinct value). H131 is H111's rule in extraction only (no exposure, no training condition), on the current head (run-1b's code) instead of H110's decoder, and is registered as a new entry because the evidence and the scope changed: the current head's saved traces (below) and the owner's narrowing to extraction.",
+  "claim": "GUESS. On the current head's snapshot 10458 with no training and no checkpoint change, excluding in extraction each fact that one slot of a trajectory fully holds from the other slots of that trajectory that already hold at least one field and agree with it on every held field (exactly, inside the circuit) raises the distinct judged-right facts at the last call, because slots that today end as exact repeats of a held fact (7,838 over the seven saved 12-document validations, 87% of them fully held before the final draw; 6,104 of the 6,746 that complete after the slot they repeat were partly held when it completed) are drawn toward other facts instead. Fully hidden slots and same-call completions can still repeat (1,802 duplicates were born in the same call as the slot they repeat, 1,092 completed in the same call). For 72% of the later-completing duplicates the relation was already held when the slot they repeat completed, so EMPTY has no path there and the excluded mass moves to other values of the hidden endpoints: the expected effect is slots moving to other facts, not the count law reopening.",
+  "mechanism": "One rule, held_exclusions(state) -> per-slot TupleSets, recomputed from the current state at the start of every call. A slot whose five fields are all held (supplied or revealed: MaskedState::owner_conditioning, crates/dre-relations/src/field_state.rs:368-371) with a positive relation is a holder and defines the tuple {relation} x {its subject boundary pair over every alias of both canonical boundaries} x {its object boundary pair, likewise} (the TupleSet the training targets use for placed facts, src/train/production_triplet.rs:509-520). Another slot of the same trajectory receives that tuple in ChainEvidence.slot_absent (crates/dre-relations/src/chain_circuit.rs:137-155) only when it holds at least one field and every one of its held fields agrees with the tuple (held relation equal to the tuple's; a held subject start or end equal to that boundary of one of the tuple's subject alias pairs; likewise for the object); it receives only the tuples it agrees with. Fully hidden slots, holders of the same or of another fact, and slots whose held fields contradict a tuple receive nothing (a contradicted tuple already has zero mass there, so skipping it is exact). It enters both places extraction builds chain evidence from a state: condition_evidence for the reverse call (src/extract.rs:234-255; draws, confidences, held-row scores, dependence, soft masks) and MaskedState::to_chain_evidence for the pre-opening count pass and the content pass (crates/dre-relations/src/field_state.rs:465-482; triplet_head.rs:349 reads its EMPTY marginals into n-hat, :390-414). A slot with exclusions takes the existing slot program (chain_partial.rs:291-299 program_slot, :302 slot_programs, :206-244 avoiding), which partitions the slot's allowed tuples outside the excluded ones into rows of nonnegative mass, so draws, marginals, scores and normalisers stay exact (D8) under the evidence given. A re-masked field of the holder (src/extract.rs:643, field_state.rs:399) releases its tuple at the next call; a re-masked field of a receiving slot is re-checked against the tuples at the next call. A slot whose own held fields leave only excluded tuples (supplied mentions, a one-relation domain) is not given the exclusion and is counted (exclusion_skipped_no_support). Training, exposure, the training targets and the checkpoint are unchanged. No constant.",
+  "code_verification": {
+    "a_exact_exclusion_program": "True. chain_partial.rs:1-3 and :197-244 (avoiding): a slot with excluded tuples is evaluated as rows partitioning its allowed tuples outside the union of the excluded sets (relations in no set; per group of relations with equal exclusion maps, subject pairs in no set; per subject group, object pairs outside), no mass formed as a difference; program_slot (:291-299) gives a slot a program when some document has absent tuples there (absent_at = absent plus slot_absent, chain_circuit.rs:154-155); the sweeps use it through chain_circuit.rs:716, :726 and the per-slot query conditions in chain_queries.rs:249, :352. This is the path checked negatives (ChainEvidence.absent) and H102's training-target exclusion (slot_absent, production_triplet.rs:549-551) use.",
+    "b_no_absent_sets_in_extraction": "True. Both evidence builders start from ChainEvidence::hidden (chain_circuit.rs:147: absent and slot_absent empty) and set only fields and supplied mentions: condition_evidence src/extract.rs:234-255, MaskedState::to_chain_evidence field_state.rs:465-482. These two functions are where the rule enters.",
+    "c_fully_held_and_remasking": "A field is held when MaskedState has a supplied or revealed value for it (owner_conditioning, field_state.rs:368-371); fully held = all five. Held fields are re-masked by the reverse process every call (report.remasked, src/extract.rs:643, field_state.rs:399; logged as reveal_call.evicted): 7,418 of 7,838 duplicate slots had at least one field evicted in the traces. So the exclusion is recomputed from the current held set at every call and released when the holder loses a field.",
+    "d_count_law_and_empty": "n-hat = slots - sum of P(EMPTY) (triplet_head.rs:410-414), P(EMPTY) read from the own posterior under MaskedState::to_chain_evidence (:349, :390). With the rule in that evidence, a slot whose mass sat on an excluded tuple is renormalised over its remaining tuples and its EMPTY branch in proportion to their existing mass: EMPTY gains only where EMPTY is reachable, i.e. the slot's relation is not held positive. Where EMPTY rises, the slot counts less as filled, n-hat falls, the count law (slot_born.rs:12-29, :141-160) expects more missing and opening can continue. Where the relation is already held (EMPTY unreachable), the mass goes to other values of the slot's hidden endpoint fields, another fact, and the slot stays counted as filled. From the traces: of the 6,746 duplicate slots completed after the slot they repeat, 1,914 (28%) still had their relation hidden when that slot became fully held; for 72% EMPTY is unreachable (H111's held reason reproduced on the current head).",
+    "e_same_call_repeats": "Not removed. The rule is built from the state at the start of a call; two slots that complete the same fact in one call's joint draw (FFBS over all slots, chain_queries.rs:797-798) are not excluded from each other, and neither is a slot already fully holding the fact. In the traces 1,802 of 7,838 exact duplicates were born in the same call as the slot they repeat and 1,092 completed in the same call as it; those remain."
+  },
+  "background_counts": "Current head, seven saved 12-document validations (run-1 10158, 10206, 10254; run-1b 10302, 10350, 10398, 10446), all 4 trajectories (experiments/tools/h130/slot_traces.mjs at pair-potential-built-first 504495fb): 7,838 exact duplicate slots and 450 repeats of relation and entities with other spans; born same call / 1 / 2 / >=3 calls after the slot repeated 1,802 / 2,213 / 1,812 / 2,011; that slot fully held at the duplicate's birth 126; duplicates fully held before the final draw 6,796; per trajectory median 30 slots born and 12 duplicates; one fact up to 42 slots. Exact duplicates per step by document: 26: 374, 34: 264, 29: 152, 18: 107, 17: 52, 16: 51, 4: 35, 2: 30, 6: 27, 3: 11, 5: 11, 14: 7. Where missed facts are lost (headroom.mjs 6862cfbf): never generated with slots spent on EMPTY or duplicates 227 of 604 (an upper-bound attribution).",
+  "cost_estimate": {
+    "basis": "Arithmetic from the saved traces only; no program-slot timing exists on the current head (the validations' component profiles show sweep_program_columns 0). Per call and trajectory: H fully held distinct facts (extract_opening.represented), Q slots. Every non-holder slot gets a program; its rows per document are 1 + (relation groups) + (relation, subject) groups, at most 1 + R + P with R the held facts' distinct relations and P their distinct (relation, subject) pairs. Cost unit: one plain slot column per sweep; a program slot counted as its rows. Seconds today = saved extraction seconds without gold diagnostics, scaled by the column ratio. An upper-bound style estimate: program rows are batched on the GPU and may cost less than a plain column each; program setup on the host is not included.",
+    "full_form": "Column ratio by document (seconds today -> predicted): 16: 4.9 (36 -> 175); 17: 4.1 (30 -> 121); 26: 38.3 (404 -> 15,468); 34: 27.5 (181 -> 4,973); 29: 13.3 (89 -> 1,187); 18: 5.0 (42 -> 210); redfm documents 2.4-5.1. Twelve documents 892 s -> about 22,600 s (25x). More than a small multiple: reported before anything is built.",
+    "skip_holders": "Slots fully holding another fact have zero mass on the excluded tuple already; skipping them is exact. Twelve documents -> about 12,600 s (14x).",
+    "cheapest_exact_form": "The registered form. Exclusion only at slots that have at least one field held and whose held fields agree with a held tuple on every held field (the slots moving toward a held fact), each given only the tuples it agrees with (rows 1 + 2 x agreeing). Exact as conditioning: the circuit computes the law under that smaller evidence exactly; the rule's scope is narrower: fully hidden slots and same-call completions can still repeat. Column ratio by document (seconds today -> predicted): 2: 1.83 (17.7 -> 32); 3: 1.34 (17.1 -> 23); 4: 1.64 (17.2 -> 28); 5: 1.37 (16.9 -> 23); 6: 1.75 (24.6 -> 43); 14: 1.34 (15.8 -> 21); 16: 1.43 (36.0 -> 52); 17: 1.26 (29.9 -> 38); 18: 2.15 (42.0 -> 90); 26: 3.53 (404 -> 1,427); 29: 1.57 (89.3 -> 140); 34: 2.17 (181 -> 392). Twelve documents 892 s -> about 2,310 s (2.6x). In the traces 6,104 of the 6,746 later-completing duplicates were partly held when the slot they repeat became fully held (estimated from their final values), so this form reaches about 90% of what the full form reaches.",
+    "choice": "Owner, 2026-12-04: the cheapest exact form only. The full form is rejected on this arithmetic (25x; 14x with holders skipped) and is neither built nor timed."
+  },
+  "contract": {
+    "D1": "Unchanged.",
+    "D2": "Kept: every unsupplied field stays revisable; a held fact constrains the other slots only while it is fully held and is released when its holder is re-masked.",
+    "D3": "Kept: the current state conditions the circuit of the current step; the exclusion is part of that condition.",
+    "D4": "Unchanged: no training change.",
+    "D5": "Kept: extraction starts all hidden; each call's condition is a function of its state.",
+    "D6": "Not strengthened and not weakened in what training sees: training already conditions own-trajectory targets on placed-fact exclusions (production_triplet.rs:549-551) but never conditions its passes on a held-fact exclusion; extraction now conditions on one. The remaining mismatch is measured by the duplicate and EMPTY shares in tests[2], not assumed. Stated as a confounder.",
+    "D7": "Served: slots see each other through the circuit as well as the mixer; a slot can no longer draw a fact another slot holds (a set of facts has no repeats). No property is weakened.",
+    "D8": "Kept: exclusion inside the circuit by the existing exact program; normalisation exact; facts and EMPTY still come from the circuit at the last step.",
+    "D9": "tests[2] reports first- and last-call right, wrong and missed and gold log-probability, paired on the same documents.",
+    "D10": "tests[0] measures extraction seconds and peak memory of both forms on one real document; tests[2] reports seconds per document and per call."
+  },
+  "confounders": [
+    "Freed slots may turn EMPTY or move to another, wrong fact instead of a labelled one: for 72% of later-completing duplicates EMPTY is unreachable (relation held), so their mass goes to another value of a hidden endpoint.",
+    "Same-call repeats remain: 1,802 of 7,838 born in the same call, 1,092 completed in the same call as the slot they repeat.",
+    "Partial labels: most returns on sredfm and redfm are unscored (their spans are not exact mentions); more distinct facts can add unscored returns without any judged change. Judged-right is the signature; unscored returns are reported.",
+    "The count law reads n-hat from P(EMPTY); only slots where EMPTY is reachable lower n-hat, so the opening effect may be small.",
+    "Snapshot 10458 was trained without the rule (D6); the renormalised confidences and soft masks are states training never showed.",
+    "Re-DocRED is closed-world: a freed slot drawing another pair of labelled entities with the wrong relation counts as judged wrong.",
+    "One snapshot is one sample of the training swing; the test is a fixed-snapshot comparison of two extraction rules, not of two models."
+  ],
+  "candidates": [
+    "This entry: held-fact exclusion in extraction only, at slots partly held and agreeing with a held fact (the cheapest exact form).",
+    "Rejected on cost before any build: the full form, every held fact excluded at every other slot of the trajectory. Predicted extraction seconds by the same arithmetic: twelve documents 892 -> about 22,600 s (25x); with holders skipped (exact) about 12,600 s (14x); document 16 36 -> 175 s, 17 30 -> 121 s, 26 404 -> 15,468 s, 34 181 -> 4,973 s, 29 89 -> 1,187 s, 18 42 -> 210 s.",
+    "Held-fact exclusion in training states too (H111's scope: exposure, count passes and the forward-row condition): needs training and the owner's go; not tested here.",
+    "Nothing: keep extraction as it is (control arm)."
+  ],
+  "signature": [
+    {
+      "metric": "distinct_judged_right_facts_last_call_per_document",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "distinct_judged_wrong_facts_last_call_per_document",
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "extraction_seconds_per_document",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "decision_rule": {
+    "command": "bun experiments/tools/h131/report.mjs ENTRY OUT_DIR --test N (written with the change; per-document rows from the saved readouts re-judged by the evaluator's rule, paired treatment minus control through experiments/tools/decide.mjs's document bootstrap)",
+    "note": "Registration only: nothing is built until the owner has read tests[0]'s predicted cost and the critic's one pass is applied. The signature is real when its paired 95% interval is above zero; a guardrail fails only when its interval is wholly adverse. A real gain is then weighed against tests[0]'s measured cost (experiments/README.md, step 5)."
+  },
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 20,
+      "cost_basis": "One 20-minute launch from both locks held to readable result, on the built treatment binary; run-1b's own binary for the control. Document 16 only (36 s per extraction today, 13.4 calls): control and the cheapest exact form, 4 trajectories, seed 20261015; predicted 36 + 52 s plus 2 process starts; within 20 minutes. The full form is not run.",
+      "command": "bash experiments/tools/h131/timing.sh (written with the change)",
+      "purpose": "Cost before build: measured extraction seconds, seconds per call, peak memory, program slots and program rows per call, exclusion_skipped_no_support, for the cheapest exact form against the control on one real document. The measured treatment-to-predicted factor on document 16 scales every document's predicted treatment seconds for the tests[2] roster.",
+      "readings": "Per arm: seconds, seconds per call, peak committed bytes, program slots and rows per call, duplicates and EMPTY slots at the stop (descriptive, one document).",
+      "predicted_signature": "Measured ratio near the cost_estimate's 1.43 on document 16 (36 -> 52 s).",
+      "no_effect_or_harm": "If the measured factor makes the tests[2] roster rule select no document, the entry stops here with the cost recorded and goes back to the owner."
+    },
+    {
+      "tier": 2,
+      "kind": "offline",
+      "requires_survival": [0],
+      "cost_minutes": 20,
+      "cost_basis": "CPU on dgx-christos, scoped dre-relations tests of the rule and the circuit under it.",
+      "command": "bash experiments/tools/h131/fixtures.sh (written with the change)",
+      "purpose": "Exactness checks against enumeration (chain_oracle), H111 tier 1's checks applied to the extraction-only rule.",
+      "checks": [
+        "On toy chains enumerated exactly: a tuple fully held at one slot has zero mass at every other slot that holds at least one field agreeing with it on every held field, for draws, marginals and held-row leave-one-out scores; a fully hidden slot and a slot whose held fields contradict the tuple receive no exclusion (their own excluded set is empty; their marginals may still move through the chain) and a fully hidden slot can still hold the tuple; the condition's joint sums to one; a slot already holding the tuple keeps it.",
+        "Re-masking one field of the holder releases the tuple at the next call.",
+        "The rule is one function used by condition_evidence and MaskedState::to_chain_evidence; both give the same slot_absent on the same state, aliases included; partly held slots define no tuple; EMPTY slots define none; a receiving slot gets only the tuples its held fields agree with.",
+        "A slot whose held fields leave only the excluded tuple is not given the exclusion and is counted; no NaN.",
+        "Existing extraction, reverse and chain tests pass unchanged except where one asserts a duplicate draw (listed with its reason)."
+      ],
+      "predicted_signature": "All checks pass.",
+      "no_effect_or_harm": "Any failure blocks tests[2]."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [0, 1],
+      "cost_minutes": 20,
+      "cost_basis": "One 20-minute launch, both arms on run-1b's snapshot 10458, 4 trajectories, seed 20261015, gold likelihood on, DRE_COMPONENT_PROFILE=1. Roster rule fixed now and applied to predicted seconds before the run: candidates in descending order of exact duplicates per step in the traces (26, 34, 29, 18, 17, 16, 4, 2, 6, 3, 5, 14); a document's predicted seconds for both arms = today's seconds + today's seconds x its cheapest-form column ratio (cost_estimate) x tests[0]'s measured-to-predicted factor; budget = 1,200 s - 60 s for scoring and publication - 2 process starts at the tests[0] measured start time; a document whose own predicted both-arm seconds exceed the budget is skipped, and the roster is the longest run of the remaining candidates, in order, whose summed predicted seconds fit the budget. With the arithmetic ratios and a factor of 1 and 17 s per start (budget 1,106 s): 26 is skipped (404 + 1,427 = 1,831 s); 34 (573 s), 29 (229 s), 18 (132 s), 17 (68 s), 16 (88 s) sum to 1,090 s; 4 (45 s) would exceed: roster 34, 29, 18, 17, 16. The roster actually used is computed by this rule from tests[0]'s measurement and written to the results before the run. Timeouts and missing pairs are listed, never zeros.",
+      "command": "bash experiments/tools/h131/paired.sh; bun experiments/tools/h131/report.mjs ENTRY OUT_DIR --test 2 (written with the change)",
+      "purpose": "Paired fixed-snapshot comparison: control (today's extraction) against treatment (the cheapest exact form), same snapshot, documents, trajectories and seeds.",
+      "readings": "Per document and paired: distinct judged-right and judged-wrong facts at the last call (signature, guardrail), extraction seconds (guardrail), first- and last-call right / wrong / missed and gold log-probability (D9); duplicate share of non-EMPTY slots, EMPTY share, slots born, the count law's stop call, n-hat against distinct held facts by call (slot_traces.mjs); the class table of missed facts (headroom.mjs); unscored returns.",
+      "predicted_signature": "Distinct judged-right facts at the last call up, interval above zero; duplicate share down, with the freed slots holding other non-EMPTY facts (EMPTY share and the count law's stop call about unchanged, per the claim).",
+      "no_effect_or_harm": "No effect: signature interval includes zero. Harm: judged-wrong or seconds interval wholly adverse. A drop in duplicates with no change in judged-right facts is the freed-slots-to-other-facts reading (confounder 1). With five documents an interval excludes zero only when nearly every document agrees; the per-document table is the reading."
+    }
+  ],
+  "review": {
+    "status": "revise",
+    "notes": "Critic pass: .agents/H131-critic-pass.md in the main checkout, verdict REVISE on commit 4732c126 (the registration; the critic did not check the later narrowed commits). Its edits were not applied because the entry was withdrawn first. Form chosen by the owner before any build: the cheapest exact form; the full form is rejected on cost."
+  },
+  "decision": {
+    "verdict": "WITHDRAWN BEFORE BUILD",
+    "date": "2026-12-04",
+    "decided_by": "Owner, 2026-12-04, after the critic pass and the gain estimate below",
+    "reason": "Withdrawn for these reasons, as they stand. (1) Cost: about 2.6x extraction time by the cost arithmetic, plus a build. (2) D6: training's practice on its own trajectories runs today's extraction, so the model would never practise on the states this extraction produces; adopting it would weaken D6 unless that practice ran the same extraction, which would have needed the owner's yes (critic pass, section 1). (3) Duplicates come back: exclusion holds only while the holder is fully held at the start of a call; once any field of the holder is re-masked, both slots can complete the same fact again in one draw, and two slots can swap the holder role, one excluding the other in turn (critic pass, section 2; 7,418 of 7,838 duplicates were re-masked at least once). (4) The count law does not reopen: the first fully held fact appears when openings are already ending (document 16: about call 7, c* already 0.9, 6 of 22 openings; c* 0.1 by call 9), so exclusion cannot bring back slots the count law has stopped opening (critic pass, section 2). (5) The gain is uncertain: the +4.7 right facts on the tests[2] roster is a heuristic estimate from historical late-slot hit rates, not an upper bound. Exclusion changes an excluded slot's law; that slot already agrees with a held fact on its held fields, so its other completions sit near that fact, and the hit rate of such redirected slots was never observed. It could be higher or lower than the late-slot rate. The estimate therefore does not show that the paired test (paired-difference sd about 2.1 on the roster) could not detect a gain. Nothing was built, timed or run; no test was executed.",
+    "open_question": "Whether redirected slots find labelled facts is untested. Cheapest test: the critic's last-hidden-field form (critic pass, section 5 (c)): when a slot has one hidden field and agrees with a held fact on the other four, that field excludes the fact's value (all its aliases); a per-field restriction in the plain chain, about 1.0x extraction by the critic's estimate (not timed), run on the paired roster (34, 29, 18, 17, 16; run-1b snapshot 10458, 4 trajectories, seed 20261015). It gives up slots that complete a held fact with two or more fields in one call, and would need its own registration and cost check.",
+    "gain_estimate": {
+      "tool": "experiments/tools/h130/slot_traces.mjs at pair-potential-built-first bd8ea9ff, the seven saved 12-document validations of the current head (run-1 10158, 10206, 10254; run-1b 10302, 10350, 10398, 10446), 4 trajectories each.",
+      "hit_rate": "Useful slots (first slot of each exact non-EMPTY fact) pooled, 9,702: 2.4% judged right, 0.2% wrong, 97.4% unscored. By completion third 4.7% / 1.3% / 1.0%; by birth third 4.5% / 0.9% / 1.0%.",
+      "table": "Doc: hit all / hit last-completed third / reached duplicates per trajectory / expected new right facts (4 trajectories pooled, a fact once) / oracle (capped by missed) / right at last call mean +- sd over 7 steps. 34: 0.9% / 1.1% / 54.5 / 2.13 / 7.3 / 0.71 +- 0.49. 29: 12.5% / 1.4% / 31.0 / 1.25 / 2.0 / 3.00 +- 0. 18: 1.1% / 0% / 21.7 / 0 / 5.9 / 0.14 +- 0.38. 17: 3.9% / 2.6% / 4.5 / 0.47 / 11.6 / 0.29 +- 0.76. 16: 10.0% / 3.8% / 5.5 / 0.83 / 22.1 / 2.14 +- 1.07. Roster 34, 29, 18, 17, 16: expected +4.7, oracle 48.9, right per step 6, 6, 9, 7, 6, 4, 6 (sd 1.50, paired-difference sd about 2.1). All twelve: expected +7.0, oracle 64.4, sd 1.80 (paired about 2.5).",
+      "runner_up": "Only each slot's terminal relation law is logged: 115 of 6,104 reached duplicates have another positive relation above 1%; 3 of them name a labelled fact not yet covered.",
+      "reading": "Heuristic estimate, not a bound: it gives every freed slot the historical late-slot hit rate, counts facts other trajectories may already hold, and assumes selection keeps them. Redirected slots' hit rate was never observed and may differ either way."
+    },
+    "left_on_branch": "Branch held-facts-excluded keeps the draft rule (crates/dre-relations/src/chain_held.rs) and the tests[1] enumeration fixtures (chain_held_tests.rs) at 3f9c16fe: never compiled, never run, not called from extraction.",
+    "undo": "Branch held-facts-excluded: the registered tests in order (tests[0] timing on document 16 first)."
+  }
+}

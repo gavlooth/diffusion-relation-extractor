@@ -1,0 +1,71 @@
+{
+  "id": "H025-later-step-fields",
+  "test_index": 0,
+  "tier": 1,
+  "verdict": "KILLED",
+  "reasons": [
+    "signature[0] fixed_target_gold_log_p: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect; endpoints treatment-control point estimate (-0.021456354761610008) is not strictly greater than relation treatment-control point estimate (0.14939983885216335); no CI on the difference is required"
+  ],
+  "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f",
+  "n_documents": 40,
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 20261106,
+    "confidence": 0.95,
+    "unit": "canonical_document",
+    "interval": "percentile",
+    "zero_denominator": 0
+  },
+  "signature": [
+    {
+      "metric": "fixed_target_gold_log_p",
+      "sources": [],
+      "direction": "up",
+      "control": -2.949342524359094,
+      "treatment": -2.970798879120704,
+      "point_estimate": -0.021456354761610008,
+      "ci95": [
+        -0.03879266616893555,
+        -0.005728371283179196
+      ],
+      "n_documents": 39,
+      "step": 4,
+      "treatment_step": 4,
+      "component": "endpoints",
+      "aggregation": "sum training_factor_log_p[1,2,3,4] / fixed gold targets",
+      "effect_greater_than_component": "relation",
+      "comparison_point_estimate": 0.14939983885216335,
+      "effect_greater_than_component_passed": false,
+      "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+      "min_effect": 0,
+      "passed": false,
+      "reasons": [
+        "95% CI does not exclude zero in the predicted direction",
+        "predicted effect is below min_effect",
+        "endpoints treatment-control point estimate (-0.021456354761610008) is not strictly greater than relation treatment-control point estimate (0.14939983885216335); no CI on the difference is required"
+      ]
+    }
+  ],
+  "guardrails": [],
+  "entry_commit": "08e5bbd43d1430520f14525f7fd4b55690662870",
+  "entry_sha256": "e7fbeedfb3ec34863e3088c37089d2eefb07cccca5f37626353e3a691b188fd2",
+  "report_inventory": {
+    "control": {
+      "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228",
+      "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+      "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+      "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+    },
+    "treatment": {
+      "sha256": "8e5fa3001162d3f9018630ade7c7cd00cec62975043e70a71a933b33d6021b3f",
+      "evaluator_sha256": "728eb26f52f4e5a39f765af4a4f5e9f61d11112d21230ad123518302ede7e331",
+      "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+      "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+    }
+  },
+  "reports": {
+    "control": "/home/christos/dre-scratch/experiments/H025-later-step-fields/test-0/control/report.json",
+    "treatment": "/home/christos/dre-scratch/experiments/H025-later-step-fields/test-0/treatment/report.json"
+  },
+  "decided_at": "2026-11-14T16:47:33.085Z"
+}

@@ -1,0 +1,134 @@
+{
+  "id": "H132-pair-term-with-ordered-masking-per-role",
+  "created": "2026-12-04T09:17:48Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "requested_by": "Owner, 2026-12-03: \"you should opt to find a way to fix the pathology and then speed it up\". The pathology is the start-end coupling of a role's span; H128 fixed it and was dropped on cost; this entry is the cheaper exact form found for it.",
+  "owner_yes_required": "Requires the owner's yes to both sentences below; not given as of this commit; nothing may be built or run before it. Sentence 1 weakens D2, D3 (both its query sentence and its evidence sentence), D5 and the owner's decisions of 2026-10-30 (\"No binary masking; progressive soft\"), 2026-11-02 (\"Evidence soft masking is essential\") and 2026-11-11 (\"Masking is soft\"): \"While a span's start is still hidden, the model would keep no guess at all of where that span ends: the end would be a hard mask to the network, to the circuit and to the other slots until its start is held.\" Sentence 2 weakens the owner's decision of 2026-10-19 (\"Remasking (revision) is learned, not a fixed rule\"): \"The model could no longer keep a span's end while it reconsiders that span's start: re-masking a start always re-masks its end, and one new answer can push out both.\" The two sentences first put to the owner (design check F6, and this entry up to e15f08a1) understated the first loss: they named only the circuit's soft evidence, but skipping these ends' marginals also removes their network input (critic pass, .agents/H132-critic-pass.md §1).",
+  "follows": [
+    "H128-pair-term-keeps-the-end-transition (DROPPED_ON_COST, 2026-12-03): the end law given the drawn start, measured gain, per-start cost",
+    "H130-pair-potential-built-first-speed-after (withdrawn, parked on gain against cost)",
+    "Design check 2026-12-04 09:01 UTC (.agents/SESSION_REPORT.md, F1-F8)",
+    "Dense-label instrument 2026-12-04 08:47 and 08:53 UTC (branch dense-label-validation, 3737eb76 and d67e6598)"
+  ],
+  "base": "Branch pair-term-ordered-masking off pair-term-keeps-the-end-transition (96c87821), plus a cherry-pick of slot-born-run-1b's rules commit 0b375c86 (AGENTS.md only: measure whether a mechanism can run before building it) as f55a42a4. Not merged with slot-born-run-1b: git merge-tree reports one conflict, in src/bin/convert_bundle.rs, between run-1b's 807d0e61 (convert_bundle restarts the learning-rate schedule from an earlier step's rate) and H128's v20 end-given-start conversion. Every other run-1b fix is already on the base: the live-math-bug fixes (merged at 0df5b92e) and the exact GELU derivative (b0ed1b27..a6f9d83b, the same change as run-1b's 6e1e7c53..25eb4c40); src, crates and vendor otherwise differ only by H128's own changes. 807d0e61 matters only for training (tests[4]) and is resolved by hand with the build.",
+  "claim": "On the dense-label roster, 81% of the inexact spans the current head returns take the start of one mention and the end of another (566 of 696), and 29% are reversed (199 of 696): the start-end coupling. H128's end law given the drawn start removed this on document 16 but needed tokens x states^2 per slot and role whenever an end carried evidence under a hidden start. Ordering the masking per role (an end is hidden whenever its start is hidden) removes exactly that case, so the exact coupling should cost about the current head's time and raise judged F1 and distinct judged-right facts on the dense roster.",
+  "mechanism": "End law as H128: P(end = j | start = i, z1) = exp(psi_end(j) + pi_end(j, z1) + phi(i, j)) / Z(i, z1) over the legal ends of i (j >= i for a source start, NONE only after NONE; chain_pair_end.rs:1-8, :37-41), normalised per start token and end state. Ordered masking per role: the allowed states of a role are both hidden, start held and end hidden, both held. Forward law, pinned: r_end = min(r_start, r_end,raw), with r = tau (1 - u) per field as today (src/reverse.rs:62-65, newborns :94); in training reveal_end = reveal_start AND (u_end >= t/tau), with level_end = min(level_end, level_start) (forward_slots, src/train/production_triplet.rs:233-236). Role states at a = t/tau: both hidden a, start only a(1 - a), both held (1 - a)^2. The H113 stop reads these min-law levels (lowest_hidden_level, src/reverse.rs:111-113; forward_lowest_hidden, production_triplet.rs:243-246). Reverse: an end alone is a candidate only when its start is held at the call's start; when a role's start and end are both due, the role is proposed as one candidate (i, j) from the call's joint draw, with confidence log P(i, j | rest) (numerator one row, plain denominator) and the dependence check against other candidates conditioning on a held start only, and its two fields commit together, so simultaneous reveals stay as in the forward process (critic pass §5 (B)); the last call commits every hidden field from one draw as today (src/reverse.rs:211-213). Re-masking and places: a held role (start and end held) competes as one unit with score log P(i, j | rest) (start and end left out together: one row, plain denominator); a role, held or candidate, occupies two places; the held units keep the first |held| places counted in fields, in rank order, and a held role that does not fit is re-masked whole, freeing two places; a held start with hidden end and a held field of another kind compete alone with today's held-row scores (src/reverse.rs:247-267 changed accordingly). Consequence (design check F1, F2): an end with no evidence has leaf one for every start and state, so that role costs what it costs today; with its start held the end needs that start's row only. Build conditions: (a) per-start work is decided per slot and role (start held, end carrying evidence), not per call: H128's program_slot forces programs on every slot when any posterior is asked or the call carries any soft evidence (chain_partial.rs:482-484); (b) a held start's row enters the plain chain's end leaf, not a one-entry slot program; (c) ends whose start is hidden are kept out of: candidates (other than as part of a role candidate); soft and virtual evidence; the dependence check (src/reverse.rs:232-243); the soft mask's mu and lambda, i.e. the network input, in extraction (extract.rs:633-634) and in training's first pass and own exposure (production_triplet.rs:809, 914); the re-mask laws (remasked_marginals, extract.rs:639, 1286-1290): a re-masked end is skipped because its start is re-masked with it, and a re-masked start's law is computed with its end left out, never with the end held; and terminal_slot_dump's marginals (extract.rs:594-595, 664, 670, under DRE_COMPONENT_PROFILE=1), which is off in the timing test or skips these ends; (d) slots with tuple exclusions (chain_partial.rs:272-300; training's repeat-excluded slots, production_triplet.rs:549-551) and supplied mention pairs (chain_partial.rs:252-259, one entry per supplied pair per slot and role) remain slot programs whose entries scale with excluded starts or supplied pairs, not with T; both are timed and tested. Adaptations, both EXTRA adaptations forced by cost, not by a task fact (the task forces the pair coupling, pointers with j >= i, not the ordering; AGENTS.md 'Faithful first'): (1) departure from S1 §2.1 Eq. (2) (each position masked independently; docs/slots_born_design.md:43 'A surviving fact's fields are masked independently with probability t/tau'): masking is ordered within a role by the min law; (2) departure from S2 §5 Eq. (12) and Algorithm 3 (the dependence check chooses freely among masked variables): an end alone is not eligible while its start is hidden; it enters only inside a role candidate. The cost that forces them: the exact pair coupling costs tokens x states^2 per slot and role whenever an end carries evidence under a hidden start (H128: T+1 transfers per slot and role per pass; measured update 652 s against 340 s, an update unfinished at 1,136 s, document 16 extraction 313-659 s against 29.5 s; H130: mean update 713 s against run-1b's 121 s, 3-6x).",
+  "code_verification": "Design check 2026-12-04 09:01 UTC: F1, F2, F4, F5, F7, F8 true; F3 partly false (the held start whose end is held), resolved by scoring a held role as one unit. Places: src/reverse.rs:58-65, :89-96 (levels), :111-113 (stop), :192-207 (marks), :211-213 (last call), :215 (scores), :232-243 (dependence), :247-267 (place competition); src/train/production_triplet.rs:229-238 (forward_slots), :243-246 (forward_lowest_hidden), :549-551 (repeat-excluded slots), :577-580 (forward_hidden_extra_weight = 1/t), :704-706 (own-trajectory rows), :809, :914 (soft mask from own_canonical_marginals); src/extract.rs:594-595, :633-634, :639, :664, :670, :1286-1290; crates/dre-relations/src/triplet_head.rs:504-525 (soft-mask query input); chain_partial.rs:211-243, :252-300, :477-487; chain_queries.rs:72-78, :117-121, :750-801; chain_likelihood.rs:669-680. Critic pass .agents/H132-critic-pass.md (§2 table) for the queries still per start unless handled.",
+  "cost_estimate": "Arithmetic only (design check F7; S = 1,024 states, W = 28): per sweep per role Q(W+1)S + TS. Document 16 (Q = 49, T = 240): 3.40 M both roles against 205.5 M for the current head's four transfers, +1.66% (H128's full form 25.5 G). Q = 256, T = 512: 16.3 M against 1.074 G, +1.51% (H128: 283.2 G). In general (W+1)/(4S) + T/(4QS) per role, about 0.7% plus under 0.1% at T/Q <= 10, so +1.5-1.9% for each of the six run-3 batches. phi rows fall from QKh = 1.83 G per role to QWh for the held or drawn start. Not counted: program machinery for exclusion and supplied-pair slots (timed in tests[0]); extra calls per document (reported cost); tests[3]'s seeds per arm (about 19 launches of at most 20 minutes, see tests[3]).",
+  "evidence": {
+    "covered": "H128 tests[0], host replay on H127's frozen v18 frames at 9726 (98 rows, 9 documents): gold end given gold start 0.2765 -> 0.5049, +0.228 [0.135, 0.319]; tests[1] fresh frames, 2 documents: +0.342 [0.327, 0.356]. Document 16 extraction, v20 against v18: exact endpoints 157/208 against 79/222; both-exact slots 53/104 against 16/111; cross-mention 25/208 against 142/222; reversed or half-NONE 0 against 35; last call 4/2/42 against 3/0/43 (judged F1 0.154 against 0.122).",
+    "dense_roster": "Current head (run-1b 10458), 16 Re-DocRED documents, 653 labelled facts, last call 54/25/599, judged F1 14.8% [10.4, 19.4]. Inexact spans of unscored output: 696 in 593 slots; run on from a mention over later mentions 408 (59%), end before start 199 (29%), stops short 41, starts early 24, starts late 18; 566 (81%) start on one mention's start and end on a different mention's end. Snapping inexact returned facts onto the entities they overlap: 78/49/575, F1 20.0% [15.3, 24.4]; with every class-(i) missed fact also returned: 143/49/510, F1 33.8% [28.6, 38.6]. Seed sd of the difference of two launches: 1.8 F1 points, 7.3 right facts.",
+    "not_covered": "The model's own drawn start (H128's replays condition on the gold start); extraction under the ordering rule (deferred ends, role candidates, coupled re-masks, more calls); any checkpoint trained with the pair term or with ordered masking (H128 never finished an update); the dense roster; the loss of the soft input and evidence on ends with hidden starts (sentence 1); supplied-mention extraction. Power: about 0.82 at the oracle's +5.2 F1 and about 0.30 at half of it with one launch per arm; a non-positive interval at one launch per arm is underpowered, not evidence against the coupling."
+  },
+  "contract": {
+    "D1": "Kept: diffusion acts on annotation fields only.",
+    "D2": "Weakened: an end whose start is hidden carries no distribution and reads E_MASK (sentence 1); requires the owner's yes.",
+    "D3": "Weakened in both sentences, the query input and the soft evidence, for ends whose start is hidden (sentence 1); requires the owner's yes.",
+    "D4": "Kept: corrupted states are denoised; the corruption is ordered within a role (extra adaptation 1). Loss weight unchanged: under r_end = min(r_start, r_end,raw) every reveal event's hazard in level time is 1/t (a start; an end given a held start; the joint start-end event at the start's level, which happens with probability 1 - t/tau), so forward_hidden_extra_weight = 1/t stays (production_triplet.rs:577-580, applied at :1056-1059). This is the critic's derivation (critic pass §1), not checked against S2's own text for its Table 5 weight. Under the min law an end's marginal hidden probability is 1 - (1 - a)^2, not t/tau, so no per-field reading of the weight applies to ends.",
+    "D5": "Weakened as D2 (sentence 1); visibility may fall by a role re-mask; requires the owner's yes.",
+    "D6": "Kept with a mismatch to measure: with role candidates the reverse process reveals start and end together as the forward process does; ends deferred to the last call remain a level-conditioned mismatch. tests[3] reports the role-state shares by level, forward rows against own rows.",
+    "D7": "Structure kept; other slots no longer read a slot's tentative end while its start is hidden (sentence 1).",
+    "D8": "Kept: facts and scores come from the circuit; the end law stays exactly normalised.",
+    "D9": "Kept: first- and last-call numbers and gold log p side by side (tests[3]); a fixed-target probe can no longer reveal an end with its start hidden (an unreachable state).",
+    "D10": "tests[0] and tests[3] report time, memory and quality.",
+    "owner_2026_10_19": "Weakened by the coupled re-mask (sentence 2); requires the owner's yes.",
+    "owner_2026_10_30": "Weakened: a binary mask on ends whose start is hidden (sentence 1); requires the owner's yes.",
+    "owner_2026_11_02": "Weakened: no soft evidence on ends whose start is hidden (sentence 1); requires the owner's yes.",
+    "owner_2026_11_11": "Weakened: masking of ends whose start is hidden is not soft (sentence 1); requires the owner's yes.",
+    "H110_reveal_order": "Changed: a held role competes as one unit occupying two places, so one new answer can push out both its fields."
+  },
+  "candidates": [
+    {
+      "name": "Role as one candidate (critic pass §5 (B))",
+      "status": "adopted",
+      "note": "Exact, plain cost: when a role's start and end are both due, propose (i, j) from the joint draw as one candidate; restores the forward process's simultaneous reveals."
+    },
+    {
+      "name": "End's law given the drawn start as network input (critic pass §5 (C))",
+      "status": "considered, not chosen",
+      "note": "Not exact: mu_end(j) = P(j | drawn start, evidence) is a one-draw estimate of the end's marginal, used as network input only (one row per slot and role). It would give back the end's network input while its start is hidden, narrowing sentence 1 to: the end would not be passed to the circuit as evidence, and the network would see a one-draw guess rather than the full distribution. Circuit evidence on such ends would still be lost."
+    },
+    {
+      "name": "Ordering in extraction only (critic pass §5 (A))",
+      "status": "not chosen",
+      "note": "Training would keep evidence on ends with hidden starts in 1/6 of forward role states, at H128's training cost."
+    },
+    {
+      "name": "Exact soft evidence with the end emitted at the start's chain state (critic pass §5 (D))",
+      "status": "rejected",
+      "note": "Needs a band fold T W S per slot and role, 3.76 G per role at Q = 256, T = 512, about 7x today's 1.07 G."
+    }
+  ],
+  "confounders": [
+    "The snapshot was trained with independent masking. At conversion it meets only states it has seen (both hidden, start held, both held all occur in its training), but never the pair term's values: phi is copied from the span prior by H128's conversion, not trained.",
+    "The v20 conversion also removes R01 (the expected start added to the end query) and R03 (span-prior token priors on the four endpoint potentials) (docs/references/soft_diffusion.md:311-316), so the treatment's end query differs from the control's beyond the pair term; tests[3]'s arm with the pair term zeroed (ordering and legality kept) separates this.",
+    "Legality j >= i alone removes reversed spans (199 of 696) without phi; the zeroed-pair arm measures it.",
+    "Calls per document change through the stop rule: hidden end levels fall under the min law (E[min] = tau/3 against tau/2), which moves the H113 stop; deferred ends commit at the last call from one draw, unranked and not revisable.",
+    "Entity-choice errors (176 facts missed with one wrong side, 79% a clean mention of another entity) and never-generated facts (242 of 599 missed) are untouched by the mechanism.",
+    "Snapping also surfaces relation errors: the endpoint oracle added 24 wrong beside 24 right, so exact endpoints raise judged-wrong as well as judged-right.",
+    "A held role's score log P(i, j | rest) is a two-field score and ranks below one-field scores, which changes which fields are re-masked apart from the pair term; tests[3] reports re-masks by unit kind.",
+    "Sentence 1's loss (no soft input or evidence on ends with hidden starts) could cost quality and hide a coupling gain; it cannot be separated in tests[3].",
+    "Same seed number does not pair trajectories: the streams diverge at the first call; pairing is by document only.",
+    "Supplied-mention extraction (M S^2 per slot and role) is timed in tests[0] but not in tests[3]'s paired comparison.",
+    "Run-1b's convert_bundle schedule restart (807d0e61) is not on the base; it affects training only (tests[4])."
+  ],
+  "decision_rule": {
+    "command": "bun experiments/tools/h132/report.mjs ENTRY OUT_DIR --test N (written with the change; per-document rows re-judged by the evaluator's rule, paired treatment minus control through experiments/tools/decide.mjs's document bootstrap)",
+    "note": "Registration only: nothing is built or run before the owner's yes to the two sentences. The signature is real when its paired 95% interval is above zero. The only guardrail is judged-wrong minus judged-right facts per document; it fails only when its paired interval lies wholly on the adverse side (the judged-wrong count alone would fail on an oracle-like success: the oracle adds 24 wrong, wholly adverse with probability about 0.98; critic pass §4). Calls per document and extraction seconds per document are not guardrails; they are reported as cost and weighed with tests[0]'s measured cost against a real gain (experiments/README.md, step 5). Changed before any result."
+  },
+  "signature": [
+    {"metric": "judged_f1_last_call", "direction": "up", "min_effect": 0},
+    {"metric": "distinct_judged_right_facts_last_call_per_document", "direction": "up", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "distinct_judged_wrong_minus_right_facts_last_call_per_document", "direction": "not_up", "tolerance": 0}
+  ],
+  "reported_cost": ["calls_per_document", "extraction_seconds_per_document"],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 20,
+      "command": "bash experiments/tools/h132/timing.sh (written with the change)",
+      "purpose": "Cost before build (AGENTS.md): the real code path timed against the current head on the shapes of the six run-3 batches (10459-10464) and the scanned token batch (2 documents, 8,143 tokens, work/h130-hardest), by micro-benchmark of the pair rows inside the plain chain's end leaf and by timed slices of one update and one extraction call, with component profiling off (terminal_slot_dump does not run); the extraction slice includes the soft-mask pass, remasked_marginals and the held-role scores. Each launch at most 20 minutes. Reported: seconds per sweep, per update slice and per call, peak memory, program slots and program rows per call by cause (exclusions, supplied pairs, posterior, evidence), beside the current head and H128/H130's measured seconds; tuple-exclusion and supplied-mention slots timed. Stop if, for any batch, the measured ratio to the current head's seconds exceeds 1.019 by more than 2 sd of repeated current-head timings of the same slice, or any per-start program row appears outside exclusion or supplied slots."
+    },
+    {
+      "tier": 2,
+      "kind": "offline",
+      "cost_minutes": 20,
+      "requires_survival": [0],
+      "command": "bash experiments/tools/h132/fixtures.sh (written with the change)",
+      "purpose": "Exactness against independent f64 enumeration (chain_oracle): the end law per start and state with every legal end, NONE with NONE, reversed pairs without mass; the min-law levels in forward_slots and in src/reverse.rs:62-65, :94; the reverse rule (no end candidate alone while its start is hidden, role candidates with confidence log P(i, j | rest) committed together, a held role competing as one unit with two places, a held role re-masked whole); ends with hidden starts skipped in the soft mask's mu and lambda, in the re-mask laws (a re-masked start's law with its end left out) and in the dependence check; tuple exclusions and supplied mention pairs; draws of the end from the drawn start's row; training's -log P(target | condition) and its derivatives with the 1/t weight unchanged. Zero failures is a precondition, not a signature."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 20,
+      "requires_survival": [0, 1],
+      "command": "bash experiments/tools/h132/fixed_frames.sh (written with the change)",
+      "purpose": "The GPU head against the host replay on frozen frames that satisfy the ordering rule (frames from the dense roster at 10458, converted): every row and fact within 1e-4 absolute, as H128's build check."
+    },
+    {
+      "tier": 3,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 380,
+      "requires_survival": [0, 1, 2],
+      "command": "bash experiments/tools/h132/paired.sh; bun experiments/tools/h132/report.mjs ENTRY OUT_DIR --test 3 (written with the change)",
+      "purpose": "Paired extraction on the 16-document dense roster (experiments/results/dense-label-validation/plan/roster.json on branch dense-label-validation) at run-1b snapshot 10458, settings of launch a (driver's native54 test, 256 slots, 320 calls, 4 trajectories). Arms: control (today's head); treatment (converted, pair term with ordered masking); arm c (same build, ordered masking and legality j >= i kept, phi = beta = 0), reported as an attribution only, not gated. Seeds per arm, derived from the seed sd (difference sd 1.8 F1 points and 7.3 right facts for one launch per arm, dividing by the square root of the seeds per arm) for half the oracle's effect (+2.6 F1 points, +12 right facts) at the conventional power 0.8 and a 95% interval: n = ((1.96 + 0.84) x sd / effect)^2 = 3.76 for F1 and 2.90 for right facts, so 4 seeds per arm (power at 1/2/3/4/5 seeds: F1 0.30/0.53/0.71/0.82/0.90; right facts 0.38/0.64/0.81/0.91/0.96; at the oracle's +5.2 F1 one launch per arm gives 0.82 and at a quarter 0.11). Seeds 20261015 (control: launch a's saved output), 20261204, 20261205 and 20261206 for every arm; the signature and guardrail read each document's mean over its 4 seeds. One launch per arm detects only an effect near the oracle's size. Each launch fits 20 minutes: predicted seconds = tests[0]'s per-call seconds x the control's calls per document x 1.5, plus setup and scoring as in the dense roster's rule; where a prediction exceeds 1,200 s the roster is split in file order into launches that each fit. Signature: judged F1 and distinct judged-right facts at the last call, treatment minus control, paired document bootstrap through decide.mjs, interval above zero. Guardrail: judged-wrong minus judged-right facts per document, failing only when the paired interval lies wholly on the adverse side. Reported beside the last call (D9): first-call right/wrong/missed and F1, gold log p at the first and last call. Reported as cost: calls per document and extraction seconds per document, paired. Also reported: judged-wrong facts; endpoint kinds as endpoints.mjs (run-on, reversed, stops short, starts early or late) and the cross-mention and reversed shares of inexact spans; share of end commits at the last call; role-state shares by level, forward rows against own rows; re-masks by unit kind; the missed-fact classes, duplicates and EMPTY."
+    },
+    {
+      "tier": 4,
+      "kind": "train_probe",
+      "cost_minutes": 20,
+      "requires_survival": [3],
+      "command": "Written only after a launch note: training with ordered forward corruption and own-trajectory rows under the rule, with 807d0e61 resolved by hand",
+      "purpose": "Training only after a launch note the owner has read: whether updates stay near the current head's seconds and whether the pair term trains. Not registered in detail before tests[3]."
+    }
+  ],
+  "review": {
+    "status": "revise",
+    "notes": "Critic pass done: .agents/H132-critic-pass.md in the main checkout, verdict REVISE on e15f08a1, ten edits by JSON path. All ten applied in the commit that writes this note, with Main's decisions: the critic's two owner sentences replace the earlier two; the role-as-one-candidate refinement (§5 B) adopted; the inexact network-input option (§5 C) listed under candidates, not chosen; the forward min law pinned with the 1/t hazard under D4 as the critic's derivation; both departures labelled extra adaptations forced by cost; seeds per arm derived from the seed sd. Not approved: the owner's yes to the two sentences is outstanding."
+  },
+  "decision": null
+}

@@ -1,0 +1,652 @@
+{
+ "relation_label_mismatches_against_readouts": 0,
+ "documents": 16,
+ "bound_last": {
+  "right_facts": 16.527329192546585,
+  "late_right_share": 0.02732919254658385,
+  "ci95": [
+   7.106029810298103,
+   28.79068150208623
+  ],
+  "terminal_uncovered_sum": 604.75
+ },
+ "bound_last10": {
+  "right_facts": 17.00859375,
+  "late_right_share": 0.028125,
+  "ci95": [
+   7.8046875,
+   29.5125
+  ],
+  "terminal_uncovered_sum": 604.75
+ },
+ "thirds": {
+  "first": {
+   "right": 121,
+   "wrong": 45,
+   "unscored": 349,
+   "duplicate": 321,
+   "empty": 7,
+   "slots": 843,
+   "shares": {
+    "right": 0.1435,
+    "wrong": 0.0534,
+    "unscored": 0.414,
+    "duplicate": 0.3808,
+    "empty": 0.0083
+   }
+  },
+  "second": {
+   "right": 50,
+   "wrong": 25,
+   "unscored": 267,
+   "duplicate": 381,
+   "empty": 99,
+   "slots": 822,
+   "shares": {
+    "right": 0.0608,
+    "wrong": 0.0304,
+    "unscored": 0.3248,
+    "duplicate": 0.4635,
+    "empty": 0.1204
+   }
+  },
+  "last": {
+   "right": 22,
+   "wrong": 16,
+   "unscored": 183,
+   "duplicate": 266,
+   "empty": 318,
+   "slots": 805,
+   "shares": {
+    "right": 0.0273,
+    "wrong": 0.0199,
+    "unscored": 0.2273,
+    "duplicate": 0.3304,
+    "empty": 0.395
+   }
+  }
+ },
+ "last10": {
+  "right": 18,
+  "wrong": 11,
+  "unscored": 152,
+  "duplicate": 190,
+  "empty": 269,
+  "slots": 640,
+  "shares": {
+   "right": 0.0281,
+   "wrong": 0.0172,
+   "unscored": 0.2375,
+   "duplicate": 0.2969,
+   "empty": 0.4203
+  }
+ },
+ "duplicate_causes_by_third": {
+  "first": {
+   "twin_re_masked_before_this_slot_completed": 225,
+   "of_which_at_the_terminal_call": 95,
+   "same_call_as_twin": 79,
+   "before_twin_complete": 2,
+   "after_twin_complete_twin_held": 3
+  },
+  "second": {
+   "twin_re_masked_before_this_slot_completed": 226,
+   "same_call_as_twin": 132,
+   "of_which_at_the_terminal_call": 199,
+   "before_twin_complete": 11,
+   "after_twin_complete_twin_held": 2
+  },
+  "last": {
+   "before_twin_complete": 18,
+   "same_call_as_twin": 104,
+   "of_which_at_the_terminal_call": 160,
+   "twin_re_masked_before_this_slot_completed": 138
+  }
+ },
+ "per_document": {
+  "Cambodia\u2013Vietnam Friendship Monument": {
+   "labelled": 36,
+   "terminal_uncovered_mean": 33.25,
+   "thirds": {
+    "first": {
+     "right": 8,
+     "wrong": 3,
+     "unscored": 15,
+     "duplicate": 26,
+     "empty": 1
+    },
+    "second": {
+     "right": 2,
+     "wrong": 2,
+     "unscored": 19,
+     "duplicate": 25,
+     "empty": 5
+    },
+    "last": {
+     "right": 1,
+     "wrong": 0,
+     "unscored": 17,
+     "duplicate": 12,
+     "empty": 22
+    }
+   },
+   "last10": {
+    "right": 1,
+    "wrong": 0,
+    "unscored": 13,
+    "duplicate": 6,
+    "empty": 20
+   }
+  },
+  "ELAM (Latin American School of Medicine) Cuba": {
+   "labelled": 33,
+   "terminal_uncovered_mean": 32.75,
+   "thirds": {
+    "first": {
+     "right": 1,
+     "wrong": 0,
+     "unscored": 34,
+     "duplicate": 18,
+     "empty": 1
+    },
+    "second": {
+     "right": 0,
+     "wrong": 2,
+     "unscored": 24,
+     "duplicate": 17,
+     "empty": 11
+    },
+    "last": {
+     "right": 0,
+     "wrong": 2,
+     "unscored": 4,
+     "duplicate": 17,
+     "empty": 30
+    }
+   },
+   "last10": {
+    "right": 0,
+    "wrong": 2,
+    "unscored": 4,
+    "duplicate": 9,
+    "empty": 25
+   }
+  },
+  "Edward Rowan Finnegan": {
+   "labelled": 50,
+   "terminal_uncovered_mean": 47.25,
+   "thirds": {
+    "first": {
+     "right": 6,
+     "wrong": 4,
+     "unscored": 20,
+     "duplicate": 28,
+     "empty": 0
+    },
+    "second": {
+     "right": 4,
+     "wrong": 2,
+     "unscored": 16,
+     "duplicate": 26,
+     "empty": 7
+    },
+    "last": {
+     "right": 1,
+     "wrong": 0,
+     "unscored": 11,
+     "duplicate": 23,
+     "empty": 20
+    }
+   },
+   "last10": {
+    "right": 0,
+    "wrong": 0,
+    "unscored": 9,
+    "duplicate": 14,
+    "empty": 17
+   }
+  },
+  "Eivind Bolle": {
+   "labelled": 36,
+   "terminal_uncovered_mean": 34.0,
+   "thirds": {
+    "first": {
+     "right": 8,
+     "wrong": 4,
+     "unscored": 20,
+     "duplicate": 37,
+     "empty": 0
+    },
+    "second": {
+     "right": 0,
+     "wrong": 3,
+     "unscored": 7,
+     "duplicate": 51,
+     "empty": 7
+    },
+    "last": {
+     "right": 0,
+     "wrong": 1,
+     "unscored": 17,
+     "duplicate": 26,
+     "empty": 23
+    }
+   },
+   "last10": {
+    "right": 0,
+    "wrong": 1,
+    "unscored": 10,
+    "duplicate": 10,
+    "empty": 19
+   }
+  },
+  "Foix (river)": {
+   "labelled": 55,
+   "terminal_uncovered_mean": 50.25,
+   "thirds": {
+    "first": {
+     "right": 15,
+     "wrong": 0,
+     "unscored": 9,
+     "duplicate": 22,
+     "empty": 0
+    },
+    "second": {
+     "right": 3,
+     "wrong": 1,
+     "unscored": 9,
+     "duplicate": 31,
+     "empty": 0
+    },
+    "last": {
+     "right": 1,
+     "wrong": 3,
+     "unscored": 5,
+     "duplicate": 33,
+     "empty": 1
+    }
+   },
+   "last10": {
+    "right": 1,
+    "wrong": 2,
+    "unscored": 5,
+    "duplicate": 31,
+    "empty": 1
+   }
+  },
+  "Mess of Blues (Jeff Healey album)": {
+   "labelled": 18,
+   "terminal_uncovered_mean": 15.5,
+   "thirds": {
+    "first": {
+     "right": 8,
+     "wrong": 4,
+     "unscored": 27,
+     "duplicate": 11,
+     "empty": 1
+    },
+    "second": {
+     "right": 2,
+     "wrong": 0,
+     "unscored": 24,
+     "duplicate": 14,
+     "empty": 10
+    },
+    "last": {
+     "right": 0,
+     "wrong": 0,
+     "unscored": 11,
+     "duplicate": 3,
+     "empty": 35
+    }
+   },
+   "last10": {
+    "right": 0,
+    "wrong": 0,
+    "unscored": 9,
+    "duplicate": 3,
+    "empty": 28
+   }
+  },
+  "Mola di Bari": {
+   "labelled": 52,
+   "terminal_uncovered_mean": 49.75,
+   "thirds": {
+    "first": {
+     "right": 2,
+     "wrong": 11,
+     "unscored": 11,
+     "duplicate": 41,
+     "empty": 0
+    },
+    "second": {
+     "right": 4,
+     "wrong": 1,
+     "unscored": 14,
+     "duplicate": 36,
+     "empty": 9
+    },
+    "last": {
+     "right": 3,
+     "wrong": 0,
+     "unscored": 6,
+     "duplicate": 13,
+     "empty": 42
+    }
+   },
+   "last10": {
+    "right": 2,
+    "wrong": 0,
+    "unscored": 4,
+    "duplicate": 6,
+    "empty": 28
+   }
+  },
+  "Paul Desmarais Jr.": {
+   "labelled": 70,
+   "terminal_uncovered_mean": 67.25,
+   "thirds": {
+    "first": {
+     "right": 5,
+     "wrong": 1,
+     "unscored": 31,
+     "duplicate": 7,
+     "empty": 0
+    },
+    "second": {
+     "right": 4,
+     "wrong": 1,
+     "unscored": 13,
+     "duplicate": 26,
+     "empty": 0
+    },
+    "last": {
+     "right": 2,
+     "wrong": 0,
+     "unscored": 9,
+     "duplicate": 27,
+     "empty": 5
+    }
+   },
+   "last10": {
+    "right": 1,
+    "wrong": 0,
+    "unscored": 9,
+    "duplicate": 25,
+    "empty": 5
+   }
+  },
+  "ROKETSAN": {
+   "labelled": 39,
+   "terminal_uncovered_mean": 36.0,
+   "thirds": {
+    "first": {
+     "right": 6,
+     "wrong": 1,
+     "unscored": 27,
+     "duplicate": 8,
+     "empty": 1
+    },
+    "second": {
+     "right": 5,
+     "wrong": 5,
+     "unscored": 22,
+     "duplicate": 8,
+     "empty": 0
+    },
+    "last": {
+     "right": 1,
+     "wrong": 0,
+     "unscored": 16,
+     "duplicate": 7,
+     "empty": 16
+    }
+   },
+   "last10": {
+    "right": 1,
+    "wrong": 0,
+    "unscored": 16,
+    "duplicate": 7,
+    "empty": 16
+   }
+  },
+  "Ramey Idriss": {
+   "labelled": 41,
+   "terminal_uncovered_mean": 39.25,
+   "thirds": {
+    "first": {
+     "right": 5,
+     "wrong": 6,
+     "unscored": 23,
+     "duplicate": 12,
+     "empty": 0
+    },
+    "second": {
+     "right": 0,
+     "wrong": 0,
+     "unscored": 24,
+     "duplicate": 21,
+     "empty": 0
+    },
+    "last": {
+     "right": 2,
+     "wrong": 2,
+     "unscored": 30,
+     "duplicate": 7,
+     "empty": 2
+    }
+   },
+   "last10": {
+    "right": 2,
+    "wrong": 2,
+    "unscored": 28,
+    "duplicate": 7,
+    "empty": 1
+   }
+  },
+  "Ross Alger": {
+   "labelled": 51,
+   "terminal_uncovered_mean": 44.0,
+   "thirds": {
+    "first": {
+     "right": 21,
+     "wrong": 1,
+     "unscored": 15,
+     "duplicate": 30,
+     "empty": 0
+    },
+    "second": {
+     "right": 7,
+     "wrong": 2,
+     "unscored": 18,
+     "duplicate": 29,
+     "empty": 10
+    },
+    "last": {
+     "right": 0,
+     "wrong": 2,
+     "unscored": 4,
+     "duplicate": 22,
+     "empty": 38
+    }
+   },
+   "last10": {
+    "right": 0,
+    "wrong": 1,
+    "unscored": 0,
+    "duplicate": 14,
+    "empty": 25
+   }
+  },
+  "Soccer Academy": {
+   "labelled": 15,
+   "terminal_uncovered_mean": 13.75,
+   "thirds": {
+    "first": {
+     "right": 2,
+     "wrong": 1,
+     "unscored": 24,
+     "duplicate": 3,
+     "empty": 0
+    },
+    "second": {
+     "right": 1,
+     "wrong": 0,
+     "unscored": 8,
+     "duplicate": 10,
+     "empty": 10
+    },
+    "last": {
+     "right": 2,
+     "wrong": 0,
+     "unscored": 1,
+     "duplicate": 4,
+     "empty": 20
+    }
+   },
+   "last10": {
+    "right": 2,
+    "wrong": 0,
+    "unscored": 4,
+    "duplicate": 8,
+    "empty": 26
+   }
+  },
+  "Song of Freedom": {
+   "labelled": 17,
+   "terminal_uncovered_mean": 16.75,
+   "thirds": {
+    "first": {
+     "right": 1,
+     "wrong": 2,
+     "unscored": 37,
+     "duplicate": 10,
+     "empty": 3
+    },
+    "second": {
+     "right": 0,
+     "wrong": 0,
+     "unscored": 24,
+     "duplicate": 2,
+     "empty": 26
+    },
+    "last": {
+     "right": 0,
+     "wrong": 0,
+     "unscored": 5,
+     "duplicate": 4,
+     "empty": 41
+    }
+   },
+   "last10": {
+    "right": 0,
+    "wrong": 0,
+    "unscored": 2,
+    "duplicate": 3,
+    "empty": 35
+   }
+  },
+  "The Sacramento Bee": {
+   "labelled": 48,
+   "terminal_uncovered_mean": 41.5,
+   "thirds": {
+    "first": {
+     "right": 11,
+     "wrong": 0,
+     "unscored": 9,
+     "duplicate": 41,
+     "empty": 0
+    },
+    "second": {
+     "right": 9,
+     "wrong": 0,
+     "unscored": 11,
+     "duplicate": 39,
+     "empty": 0
+    },
+    "last": {
+     "right": 6,
+     "wrong": 0,
+     "unscored": 16,
+     "duplicate": 30,
+     "empty": 6
+    }
+   },
+   "last10": {
+    "right": 5,
+    "wrong": 0,
+    "unscored": 11,
+    "duplicate": 18,
+    "empty": 6
+   }
+  },
+  "Westmere, New York": {
+   "labelled": 41,
+   "terminal_uncovered_mean": 36.25,
+   "thirds": {
+    "first": {
+     "right": 12,
+     "wrong": 0,
+     "unscored": 16,
+     "duplicate": 14,
+     "empty": 0
+    },
+    "second": {
+     "right": 4,
+     "wrong": 0,
+     "unscored": 7,
+     "duplicate": 26,
+     "empty": 2
+    },
+    "last": {
+     "right": 3,
+     "wrong": 0,
+     "unscored": 13,
+     "duplicate": 12,
+     "empty": 10
+    }
+   },
+   "last10": {
+    "right": 3,
+    "wrong": 0,
+    "unscored": 13,
+    "duplicate": 13,
+    "empty": 11
+   }
+  },
+  "Willi Schneider (skeleton racer)": {
+   "labelled": 51,
+   "terminal_uncovered_mean": 47.25,
+   "thirds": {
+    "first": {
+     "right": 10,
+     "wrong": 7,
+     "unscored": 31,
+     "duplicate": 13,
+     "empty": 0
+    },
+    "second": {
+     "right": 5,
+     "wrong": 6,
+     "unscored": 27,
+     "duplicate": 20,
+     "empty": 2
+    },
+    "last": {
+     "right": 0,
+     "wrong": 6,
+     "unscored": 18,
+     "duplicate": 26,
+     "empty": 7
+    }
+   },
+   "last10": {
+    "right": 0,
+    "wrong": 3,
+    "unscored": 15,
+    "duplicate": 16,
+    "empty": 6
+   }
+  }
+ }
+}

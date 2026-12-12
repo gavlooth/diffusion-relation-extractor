@@ -1,0 +1,47 @@
+{
+  "id": "H140-wide-grassmann",
+  "created": "2026-12-05T22:30:07Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "base": "v21 ec74b32f and v22 f39009d3. The owner supplied an already-built v22 candidate. This registration precedes the local measurements and converter tests.",
+  "claim": "Widening the slot manifold increases slot cost at a fixed shape. The factored encoder path can reuse the larger manifold without a subspace-by-token-by-ambient-width tensor. The native GPU replay determines its whole-update cost.",
+  "mechanism": "A5 replaces five attention operators with one source-only and four relay-coupled Grassmann operators. The slot mixer widens from 512 to 1024 internally. Both return the existing outer widths. Warm start preserves the trained tensors and Adam state outside six replaced subtrees. Zero-initialized replacement outputs remove the five previous attention-branch contributions at migration.",
+  "code_facts": {
+    "schedule": "f39009d3 crates/dre-encoder/src/schedule.rs:77–80 fixes G at index 0 and R at 5, 11, 12 and 18. backbone.rs:195–207 wraps every stage in oHC and omits relay emission at the last R.",
+    "encoder_shapes": "f39009d3 crates/dre-grassmann-flow/src/lib.rs:906–910 projects physical [B,T,1024] Q, K and V. Lines 991–1038 use [8,L,16,8] routing and [8,16,128,8] frames inside exact document slices. Line 1065 materializes [B,T,3072]. No [8,16,L,128] activation is required. Dense coordinate contractions include the square of the ambient head width at fixed sequence length.",
+    "slot_shapes": "f39009d3 crates/dre-relations/src/triplet_head.rs:175–195 initializes eight 128-wide heads with 16 rank-eight subspaces. Lines 506–528 gather to [documents,max_slots,512] with a valid mask. The direct module timing uses that tensor shape internally and excludes caller gather/scatter.",
+    "normalizers": "f39009d3 crates/dre-grassmann-flow/src/lib.rs:662, 679, 698 normalize slot routing over each head's subspaces. Lines 995, 1020, 1033 apply the corresponding encoder routing inside one document. The Codpula output and clean likelihood retain their own normalized circuit."
+  },
+  "confounders": [
+    "CPU FP32 operator time and host allocator high-water do not represent GPU training-update time or VRAM. Keep named tensor bytes separate from heap peak and report padded source and actual document counts.",
+    "The imported model preserves bytes outside the replaced operators. Its predictions can change immediately because the replaced branches start at zero.",
+    "The shared finite-iteration Gram inverse needs conditioning checks on repeated and concentrated keys in addition to random tensors. Report first- and last-call gold likelihood and F1 side by side for later quality comparisons."
+  ],
+  "signature": [{"metric":"slot_forward_backward_seconds","direction":"up","min_effect":0}],
+  "guardrails": [{"metric":"retained_warm_start_entries_changed","direction":"not_up","tolerance":0}],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 20,
+      "command": "Local FP32 Burn NdArray operator probe in the v22 worktree with seed 140, uniform inputs, mean loss, three repetitions and no optimizer update.",
+      "purpose": "Measure one source-only stage at [1,512,640], a relay-emitting stage at [4,512,640] with sixteen packed 128-token documents and at [1,4096,640] with one longest document, and [11,256,512] slot inputs at v21 and v22 widths. Report forward, backward, parameter bytes, named feature buffers and measured host heap high-water."
+    },
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 20,
+      "command": "cargo test --lib --offline v21_warm_start_converts_to_v22",
+      "purpose": "Verify source pin, source receipt, old and new parameter inventories, exact retained weights and Adam records, zero output projections, cleared pending circuit flows and CPU load before publication."
+    }
+  ],
+  "decision_rule": {
+    "command": "Use experiments/tools/runner.mjs and experiments/tools/decide.mjs for any later registered comparison with pinned DGX reports.",
+    "note": "The local operator probe and converter test establish local timing and migration evidence. Full-update v22 seconds, VRAM and no-dropped-document replay on the native GPU remain pending. No usefulness verdict is assigned."
+  },
+  "review": {
+    "status": "approved",
+    "notes": "Independent implementation review checked the five exact replacement indices, terminal R inventory, FP32 buffer layouts, Adam grouping by ID, pending circuit registers, source pin and atomic CPU-verified publication. It corrected the contraction cost and the six-iteration inverse accuracy claim. Use a separate paired report to judge native runtime and refinement."
+  },
+  "decision": null
+}

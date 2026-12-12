@@ -1,0 +1,492 @@
+{
+  "id": "H010-conditional-span-window-retest",
+  "created": "2026-11-09T08:02:30.992Z",
+  "status": "registered",
+  "registration": {
+    "state": "Registered before any result.",
+    "destination": "experiments/ledger/H010-conditional-span-window-retest.json",
+    "architecture_branch": "triplet-exact-output",
+    "architecture_cutover": "3e51dd27",
+    "inspected_head": "5a2d78e231f9b4ba286c87a341acaf711d1cdd99",
+    "plan": ".agents/conditional-retest-plan.md",
+    "scope": "Prerequisites committed on triplet-exact-output: 446990d7 unused-page cleanup after each optimizer step, e391c69a integration suite, be6babf6 schedule-preserving migration, 6e9dc05f fixed-work capture/replay profiling. Old-architecture profiling patch: .agents/H010-old-profile.patch for working-1823. This entry does not authorize a production-size run before review.",
+    "before_execution": "Pin the eventual converter commit dependency and both profile builds/patch inventories after owner commits; admit the named preparation prerequisites, freeze source/build/evaluator/common-report identities before treatment quality results exist, commit the actual ledger entry, and obtain independent different-model falsification-critic approval. Future model hashes are bound to immutable snapshot/mean manifests before inference, not invented here."
+  },
+  "claim": "Starting from preserved checkpoint1823 with its native learning-rate schedule unchanged, conditional spans improve retained-pool exact gold-pair coverage and legal reachable-gold coverage under the fixed averaging recipe. After96 updates of adaptation, a uniform five-model average over updates96..192 is predicted to improve native216 proposed-entity F1 over the old architecture continued from the same1823 state and summarized with the identical window and weights. This tests the complete conditional architecture without a scorer, objective, freeze or schedule intervention; it is not a comparison against a selected fixed1823 endpoint.",
+  "mechanism": "Replace independent endpoint leaves with a legal subject-end distribution conditioned on the actual subject start, object-start conditioned on slot/relation/actual subject span, and object-end conditioned on actual object start. This can put more exact gold pairs and legal gold relations into the retained pool. The unchanged final scorer must adapt to the changed candidates and inputs before F1 is judged. Uniform within-architecture weight averaging reduces dependence on a single training position; the same procedure is mandatory for both arms.",
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "tp",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:reachable_gold",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "f1",
+      "sources": [
+        "redfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "f1",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "tp",
+      "sources": [
+        "redfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "tp",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:unscored_positive_slots",
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:unscored_positive_slots",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "historical_evidence": {
+    "status": "Retrospective motivation only; no H010 result or persisted prerequisite survival is supplied by these observations.",
+    "sources": [
+      "experiments/README.md: Rules for judging training changes",
+      "PLAN.md: Coherent conditional spans",
+      ".agents/SESSION_REPORT.md: 2026-11-07 through2026-11-09 conditional speed, quality and judging-rule entries",
+      ".agents/commit-audit.md",
+      "agent://ConditionalSpeedAudit",
+      "agent://HostBoundAudit",
+      "../diffusion-relation-extractor-1823/experiments/ledger/H009-trajectory-weight-average.json"
+    ],
+    "old_trajectory": "Native216 clean old continuation versus1823 measured1946 -0.035,1968 +0.008,2009 -0.041 F1. Changes within tens of updates establish swing, not its exact period.1823 was selected on noisy native54 validation.",
+    "averaging": "Historical native216 mean(1823,1968,2074) F1 about0.412, delta+0.043 [0.025,0.068] versus fixed1823; mean(1968,2074) delta+0.039 [0.020,0.068]. These are not prospective H010 results or proof of temporal-variance reduction; human-source intervals include zero and much of the gain is SREDFM.",
+    "component": "Historical native54 pair_not_in_pool55 at1823 versus42 at conditional1898 and39 at clean run2-1849. Gold mentions in pool636 to695 at1898. Old1823 has287 gold facts and178 reachable facts. Pair coverage alone does not establish reachable gold relations or selected outputs; recompute the full partition in both new arms.",
+    "subject_probe": "H005b relation-only-slot frozen feature probe: object AUC+0.014 [0.005,0.022], top1+0.035. Adaptive follow-up, not fresh end-to-end confirmation.",
+    "prior_quality_verdict": "The conditional architecture was not tested fairly under the current README rules. Historical single-checkpoint F1 against best-of1823 is not an architecture-level falsification. H006 and other killed mechanisms are not revived by H010.",
+    "excluded_runs": "conditional-run trained with H004 before removal4d800b41. Both conditional-run and conditional-run-2 also installed a1000-update cosine tail, unlike run-1823b. Neither is the same-schedule architecture treatment registered here."
+  },
+  "cheapest_tiers": {
+    "tier1": "Read-only existing-report/source evidence motivates the retest and identifies migration, schema and runner gaps. No retrospective report is relabelled as a prospective H010 survival test. CPU integrity/derivation checks precede GPU preparation.",
+    "tier2": "A zero-update migration/evaluation can admit loading, legal probability behavior, numerical parity of exact runtime changes and report identities; it cannot judge the adaptation capability of newly changed components. No fixed-checkpoint F1 kill is registered.",
+    "first_behavior_test": "Tier3: after exactly96 updates, compare the two fixed first-window means on retained-pool pair misses and reachable gold only. F1 is not a signature or guard at this point.",
+    "next_behavior_test": "Only if the first component gate survives, complete192 updates, repeat the component comparison on the post-adaptation means, then make the sole F1 comparison using those identical second-window reports.",
+    "tier4": "No separate expanded-cohort or deployment test is authorized by this draft; the registered behavior comparisons already use native216."
+  },
+  "checkpoint": {
+    "source": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1823",
+    "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7",
+    "manifest_sha256_recorded": "05d5b92a15c67d7612def1154d165896ab285098a26b9584393f3e94bf9a2c49",
+    "source_next_step": 1823,
+    "source_consumed_tokens": 14719795,
+    "seed": 20261015,
+    "source_policy": "Validate and copy the immutable native1823 bundle. Preserve retained model payloads/parameter IDs and Adam moments/scalars/local clocks, loader/pending state, full-width RNG/counters, inherited recovery history and consumed tokens. Never mutate the source or a production checkpoint.",
+    "migration": "The converter at be6babf6 preserves the checkpoint's native learning-rate schedule exactly and adds no tail; the tail option, config type, resume field and callers are removed.",
+    "migration_state": "Initialize the four new bias-freeH512 projections at zero with fresh IDs/zero Adam moments/clock0; remove the three superseded endpoint-circuit projections and their optimizer state. Preserve all retained state; update architecture/proposal identities and necessary provenance, reset best/latest selection fields. The distribution change is not function-preserving.",
+    "migration_regression": "Require equality of source/target learning rate, warmup, total steps, native cosine/final-fraction configuration and next-step clock, plus equal rates at1823,1919,2015. Tail fields are absent in native1823 and remain absent; tailed training resumes are rejected. Loader/RNG/counter and retained-weight/Adam preservation and correct new/removed state are covered separately. Real1823-copy verification is owned by the integration owner; no pass is asserted by this draft.",
+    "converter_commit_dependency": {
+      "commit": "be6babf6",
+      "state": "Committed and verified on triplet-exact-output.",
+      "files": [
+        "src/bin/migrate_conditional_spans.rs",
+        "src/train/conditional_span_conversion.rs",
+        "src/config.rs",
+        "src/train/production_checkpoint.rs",
+        "src/train/production_loop.rs"
+      ],
+      "verification": "Six converter/config/checkpoint/options tests passed; a copy of checkpoint 1823 migrated with its learning-rate schedule unchanged; both historical conditional bundles pass eval_modes --settings-report (CondCommit, 2026-11-09)."
+    },
+    "treatment_destination": "/home/christos/dre-scratch/experiments/H010-conditional-span-window-retest/conditional/migrated-1823",
+    "destination_status": "Planned new experiment artifact, not an existing or admitted bundle. Do not reuse old tail-migrated or trained conditional checkpoints."
+  },
+  "control": {
+    "trajectory": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/run-1823b",
+    "architecture_branch": "working-1823",
+    "recipe_entry": "H009-trajectory-weight-average",
+    "window96_mean": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/means/run-1823b-window-96",
+    "window192_mean": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/means/run-1823b-window-192",
+    "admission": "Reuse only exact same-source native-schedule H009 snapshots/means, immutable provenance and reports. Check complete loader/data progression, consumed tokens, per-update physical plans, settings, schedule, source/build/runtime identities and no new update-altering recovery/exclusion. Artifact path names alone admit nothing.",
+    "independence": "The fixed H009 averaging recipe is reused symmetrically, not selected because H009 wins. Neither confirmation survival nor superiority to raw latest is required for this architecture control. H010 independently authorizes any missing exact control means/reports before treatment results; outcome-dependent substitution or cancellation of the control comparison is forbidden.",
+    "mismatch": "If run-1823b is not matched, it cannot be replaced by an approximately similar control or a historical best. Register a fresh matched old continuation before new quality results; do not silently change this draft's causal comparison."
+  },
+  "schedule": {
+    "adaptation_updates": 96,
+    "post_adaptation_observation_updates": 96,
+    "total_updates_if_component_survives": 192,
+    "checkpoint_spacing_updates": 24,
+    "windows": [
+      {
+        "name": "window-96",
+        "start_next_step": 1823,
+        "end_next_step": 1919,
+        "checkpoints": [
+          1823,
+          1847,
+          1871,
+          1895,
+          1919
+        ],
+        "weights": [
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2
+        ],
+        "judgement": "Component-only gate. No F1 judgement during adaptation."
+      },
+      {
+        "name": "window-192",
+        "start_next_step": 1919,
+        "end_next_step": 2015,
+        "checkpoints": [
+          1919,
+          1943,
+          1967,
+          1991,
+          2015
+        ],
+        "weights": [
+          0.2,
+          0.2,
+          0.2,
+          0.2,
+          0.2
+        ],
+        "judgement": "Post-adaptation component gate, then primary F1."
+      }
+    ],
+    "reason": "Observed old-architecture F1 changes occur within tens of updates.24-update spacing and96-update width sample several such changes rather than adjacent weights; the initial96 gives new components time to adapt and the next96 summarizes post-adaptation behavior.192 total matches H009's pre-fixed windows. This is not an exact-period estimate, convergence claim or power guarantee. The windows share1919 and are not independent replications.",
+    "no_selection": "No member, weight, endpoint, window width, learning rate or evaluation cohort may change after seeing results. No checkpoint-best selection, weak-member omission, replacement by nearby saves or outcome-driven extension. Routine F1 dips and a26-update probe cannot stop this architecture comparison.",
+    "early_stop": "A failed first-window component signature can stop further H010 spending on its targeted signal. An admission/resource failure produces no quality verdict. No early F1 stopping rule is registered.",
+    "settings": "Keep native1823 seed20261015, FP32, encoder unfrozen,16 draws,10 rounds,radius24, documents128/tokens8192, accumulation1, workers6, row_tokens512,row_slots2048,max_padded_tokens8192,max_padded_slots8192,slot_chunk2048 and native losses/optimizer/schedule. Relocate managed paths only. Freeze admitted exact runtime changes before training and apply common infrastructure equally where applicable.",
+    "excluded_mechanisms": "No H004 unknown-winner supervision, H006 monotone scorer, H007 frozen-generator fitting, H008 direct ranking loss, swap negatives, mixture, new label policy, draw/round reduction, encoder freeze or LR change.",
+    "pairing": "Require identical source saved data/RNG state, exact endpoint step/token/loader progression and logical/physical update plans. Architecture RNG policies legitimately differ and generated proposals need not match. Never average parameters across architectures or resume training from an averaged model."
+  },
+  "averaging": {
+    "implementation": "Reuse src/bin/average_weights.rs from working-1823; port its single implementation with architecture/tensor/checksum admission rather than write a second averager.",
+    "recipe": "Average every corresponding floating model parameter including the encoder, uniformly1/5, f64 accumulation and source-dtype rounding. All inputs of one mean have the same architecture/tensor names/shapes/dtypes and fixed lineage.",
+    "state": "The existing tool copies newest non-model payloads and optimizer state; it does not average optimizer moments. Means are evaluation/serving artifacts only, never a consistent training resume. Continue each raw trajectory.",
+    "capture": "Capture exact nine registered next_step snapshots as immutable copies with verified manifests and read-only payloads, following the H009 host watcher pattern. Validation modulo and timed latest saves alone do not satisfy this requirement. Missing exact snapshots invalidate the recipe."
+  },
+  "component_metrics": {
+    "pool_pair_coverage": "1 - sum(pair_not_in_pool)/sum(gold) from the loss-stage partition. Existing stage:pair_not_in_pool down tests exactly this change. It counts each distinct gold relation; pair presence ignores relation/legality. Generic counts.pair_covered and the pair_coverage metric are not the retained-pool diagnostic.",
+    "reachable_gold": "Per document, gold - pair_not_in_pool - relation_not_in_pool - only_illegal_in_pool. Assert equality with output + beaten_by_empty + beaten_by_other_fact + removed_by_document_selection + lost_after_selection. This requires legal endpoints with the exact gold relation, not merely more pairs or spans.",
+    "report_derivation": "Before decisions, deterministic CPU preparation adds reachable_gold from the existing loss partition and copies each matching counts.unscored_positive_slots into the corresponding stages.unscored_positive_slots. The copied field is an output diagnostic, not a member of the gold-loss partition; stage metrics normalize it by gold. Validate nonnegative integer counts, exact exposure correspondence, unchanged gold, both reachable_gold formulas and the original named partition. Preserve every original count and identity, keep raw reports unchanged, and bind raw/derived hashes and transform identity in provenance. Missing source counters invalidate preparation; never substitute outputs minus TP minus FP because slot counts and deduplicated triple counts differ.",
+    "preparation_status": "The derived-report preparation is specified here but not implemented or admitted. No reachable_gold field is pretended to exist in a historical report.",
+    "criteria": "At both windows require stage:pair_not_in_pool down and stage:reachable_gold up, min_effect0 and paired95% intervals excluding0. Guard against a clear increase in stage:only_illegal_in_pool. No component F1/EMPTY/rival-loss guard is applied during adaptation.",
+    "diagnostics": [
+      "Gold mention coverage and gold relation misses",
+      "Pool facts, legal facts and invalid draws, with actual work/memory costs",
+      "Reachable-to-output conversion and losses to EMPTY/other fact/document selection",
+      "Source/language component and output metrics without selecting favorable subgroups"
+    ]
+  },
+  "evaluation": {
+    "mode": "proposed only",
+    "documents": 216,
+    "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb",
+    "settings": "16 draws,10 rounds,radius24,threads1,evaluator bootstrap200. Require complete identical native216 exposure multisets with canonical hashes; repeated exposures remain and bootstrap clusters by canonical document.",
+    "executables": "Pin separately admitted old and conditional evaluator SHA256 and source inventories before inference; bind each report model hash to the actual immutable mean. No future executable/model hash is fabricated here.",
+    "comparability": "Allow only declared model/evaluator differences and candidate_selection_policy/posterior_policy_sha256 model-policy fields. Harmonize the common scoring/report schema before scores exist; preserve raw reports and explicitly separate architecture-specific gold-slot diagnostics with different meanings. Do not exempt all settings to bypass a mismatch.",
+    "decision": "Use experiments/tools/runner.mjs and experiments/tools/decide.mjs. Current paired canonical-document bootstrap uses2000 resamples, seed20261106,95% percentile intervals. Evaluator absolute intervals are not paired treatment evidence.",
+    "report_reuse": "Reuse admitted H009 mean reports if identities, bytes, common settings and required loss stages match. Second-window component and F1 tests use the exact same derived report bytes, so no second GPU forward. Reusing a report does not exempt checkpoint/schedule/schema admission."
+  },
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "requires_survival": [],
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "model_policy_fields": [
+        "candidate_selection_policy",
+        "posterior_policy_sha256"
+      ],
+      "signature": [
+        {
+          "metric": "stage:pair_not_in_pool",
+          "direction": "down",
+          "min_effect": 0
+        },
+        {
+          "metric": "stage:reachable_gold",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "stage:only_illegal_in_pool",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H010-conditional-span-window-retest/reports/old-window-96.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H010-conditional-span-window-retest/reports/conditional-window-96.json"
+      },
+      "report_identities": {
+        "control": {
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb"
+        },
+        "treatment": {
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb"
+        }
+      },
+      "purpose": "First component gate after96 updates: mean1823/1847/1871/1895/1919 conditional versus identical old window. No F1 gate or comparison against fixed1823.",
+      "preconditions": [
+        "Complete committed registration, independent approval and every execution-admission item before treatment training.",
+        "First admit the completed old/conditional equal-work production-shaped profile on immutable checkpoint copies and identical plan bytes: complete objective, backward, Adam, cleanup, work identities, warm timing distribution and memory measurements. Profile updates never become trajectory checkpoints. Resource failure is not a quality kill.",
+        "Register executable runner-managed preparation with explicit training, profiling, evaluation, capture and averaging budgets and owner-scheduled resource windows. This report-only decision costs zero additional GPU minutes and does not authorize preparation.",
+        "Reuse H009 control artifacts only after lineage, snapshot, averaging, data-order, physical-plan and evaluator admission. H009 confirmation or serving-policy survival is not a scientific prerequisite. If H009 does not produce the artifacts, prepare the identical registered control means/reports under H010 authorization without outcome-based recipe changes.",
+        "Pin trainer/evaluator executable and source inventories, corpus/tokenizer/recovery identities and common scoring semantics before treatment execution. Bind future means and reports to immutable manifests before inference and decisions.",
+        "Allow logged graceful update-boundary pauses with unchanged saved state, options and binaries; require no skipped/repeated updates or new recovery/exclusions. Admit complete logical and physical progression, not endpoint tokens alone.",
+        "Compare only the registered first-window means and report both component intervals and source diagnostics. No F1 or output-selection criterion applies during adaptation."
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "requires_survival": [
+        0
+      ],
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "model_policy_fields": [
+        "candidate_selection_policy",
+        "posterior_policy_sha256"
+      ],
+      "signature": [
+        {
+          "metric": "stage:pair_not_in_pool",
+          "direction": "down",
+          "min_effect": 0
+        },
+        {
+          "metric": "stage:reachable_gold",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "stage:only_illegal_in_pool",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H010-conditional-span-window-retest/reports/old-window-192.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H010-conditional-span-window-retest/reports/conditional-window-192.json"
+      },
+      "report_identities": {
+        "control": {
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb"
+        },
+        "treatment": {
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb"
+        }
+      },
+      "purpose": "Repeat the component gate after the full192 updates using mean1919/1943/1967/1991/2015 in each arm, before final F1. These windows share1919 and are not independent replications.",
+      "preconditions": [
+        "Run only after test0 survives under this committed entry and unchanged admitted report bytes.",
+        "Authorize and budget the second preparation segment separately before running it; preserve every registered update through2015 regardless of routine validation F1 dips.",
+        "Require exact second-window snapshots, identical averaging, admitted per-update data/work progression and unchanged frozen trainer/evaluator/scoring identities.",
+        "Use the complete second-window report pair for both this component decision and test2; do not select a favorable window or perform duplicate inference.",
+        "Report source/language component counts, pool sizes, emitted and unscored slots, scored TP/FP/FN, and document-level concentration from these same reports."
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "requires_survival": [
+        0,
+        1
+      ],
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "model_policy_fields": [
+        "candidate_selection_policy",
+        "posterior_policy_sha256"
+      ],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H010-conditional-span-window-retest/reports/old-window-192.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H010-conditional-span-window-retest/reports/conditional-window-192.json"
+      },
+      "report_identities": {
+        "control": {
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb"
+        },
+        "treatment": {
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb"
+        }
+      },
+      "purpose": "Primary F1 after adaptation: use the identical second-window mean reports admitted in test1. Entry-level F1 signature and guardrails apply. Zero additional GPU minutes; CPU decision cost is not measured.",
+      "preconditions": [
+        "Require persisted SURVIVES records for both component gates under this exact entry and unchanged report bytes.",
+        "Use exactly the second-window derived reports admitted in test1, including validated unscored_positive_slots diagnostics and all entry-level guards.",
+        "No fixed1823 model, raw endpoint, selected checkpoint, historical conditional run or altered averaging recipe may replace either arm.",
+        "Report paired bootstrap intervals and raw source-specific numerators/denominators; distinguish improved source-rated F1 from correctness on unannotated outputs.",
+        "Record measured incremental training, evaluation, memory and storage costs and the gain-versus-cost judgement. Quality survival does not waive the cost defect."
+      ]
+    }
+  ],
+  "interpretation": {
+    "component_failure": "Failure of either registered component signature stops this progression and rejects the specified conjunction at that window. A zero-crossing interval is insufficient evidence, not proof of no effect; a reversed interval is adverse evidence. First-window failure concerns an average spanning initialization and adaptation, not demonstrated post-adaptation incapability. Neither unchanged pair coverage with improved relation reachability nor a failed early average falsifies conditional conditioning in general.",
+    "f1_gain": "After the full window, F1 CI wholly above0, no clear guardrail failure and surviving component gates establish a real gain for this registered comparison. Acceptance still requires a recorded gain-versus-measured-cost judgement.",
+    "f1_loss": "After the full window, F1 CI wholly below0 is the registered quality regression against the continued identically averaged baseline. Use the same evidentiary standard as for an improvement.",
+    "f1_uncertain": "A zero-crossing F1 interval is no demonstrated gain and no demonstrated regression. Do not replace the baseline or call the architecture falsified; no outcome-driven extension is registered. decide.mjs emits literal KILLED for a missing signature; retain that result and distinguish its statistical reason from a proved negative effect.",
+    "invalid": "Missing snapshot, wrong step, data/schedule mismatch, failed document, unsupported schema difference or update-altering recovery invalidates admission. It is not a component or F1 kill."
+  },
+  "draft_admission": {
+    "converter": "Require the schedule-preserving converter change group and its equality regression; pin checkpoint.converter_commit_dependency.commit only after the owner creates the real commit. The present work is uncommitted, not an admitted dependency.",
+    "shared_training_source": "Freeze both source/build inventories. Prove the old arm is the clean native1823 continuation, conditional retains no killed losses or additional scorer mechanism, common runtime infrastructure is equal where applicable and actual schedule/data progression matches. Admit existing integration/resume/correctness checks on disposable copies, not production.",
+    "averager": "Port the existing single average_weights implementation with conditional architecture admission. Preserve tensor/checksum and uniform arithmetic behavior; do not invent a second format or resume-from-mean path.",
+    "preparation": "Before new training/inference, register independently reviewed runner-managed preparation for exact training targets, checkpoint copies, manifests, means, per-document reports and reachable_gold derivation, including GPU budgets and immutable action/source lineage. The current report actions alone cannot implement or budget the full pipeline.",
+    "runner": "Admit H009's dependency-based runner correction: no blanket suppression of every later same-entry test after any KILLED when registered independent tests remain mandatory. H010's actual declared component dependencies still stop their descendants correctly.",
+    "reports": "Pin old/conditional evaluators and compatible common scoring schema before inference; preserve complete raw reports. Require nonempty evaluator/model/cohort/candidate/posterior identities, actual mean-model manifest binding, exact document multiset and matching runtime/sampling/scoring settings. No broad settings exemption.",
+    "resources": "Under the current coexistence16GB limit, admit an unchanged-work complete objective/update before a long trajectory. Historical attempts failed before backward. If unchanged production work does not fit, request no hidden cap increase or smaller-work substitute: an integration-owner scheduled isolated window is a separate execution prerequisite, not authorized here.",
+    "critic": "Independent different-model falsification-critic approval after these design/execution items are resolved; review adaptation96+96, both component signatures, schedule preservation, inherited validation selection, temporal uncertainty and cost. No approval is claimed."
+  },
+  "costs": {
+    "status": "Planning estimates only; no H010 measurement was run.",
+    "measured_reference": "Historical old two-microbatch updates through1823:449 records, mean100.988s, median96.404s. Conditional initial measurements153s for one microbatch and206s for two versus old58s and100-120s, reported1.7-2.6x. Retained sampler/likelihood speedups have not been converted into a completed matched post-fix update table.",
+    "baseline192_hours_at100s_estimate": 5.3333333333,
+    "additional_conditional192_hours_estimate": [
+      9.0666666667,
+      13.8666666667
+    ],
+    "first96_fraction": 0.5,
+    "variable_batch_sensitivity": "Historical52 updates1772..1823 average160.87s across all batch sizes. Scaling that by1.7-2.6 yields14.6-22.3h for192 conditional updates; do not shrink work to fit the two-microbatch estimate. Reused production baseline training is not extra H010 training, but still report its cost.",
+    "evaluation": "Two unique old native216 mean reports at about12min each plus two conditional at42-68min each gives108-160min. The conditional estimates scale634s/native54 or17-19s/warm document; not measured H010 timings. Reuse admitted old reports and identical second-window component/F1 reports.",
+    "registered_report_pair_minutes": 160,
+    "cpu": "Two five-input within-architecture means, checksum/copy, derived reports and bootstrap. Actual transform wall time/peak RAM is unmeasured; zero extra GPU minutes on the final report-only decision does not mean zero CPU cost.",
+    "storage": "Nine conditional raw snapshots plus two mean bundles: roughly13GB for FP32 weights and two moments before metadata/tokenizers/other payloads. Actual pack sizes and copy overhead remain to measure; old H009 artifacts may be reused rather than recopied gratuitously.",
+    "parameters": "Net+950272 parameters, total98861811; about3.8MB extra FP32 weights or11.4MB including two FP32 moments, excluding activations and tape. The costly conditional computation is not explained by parameter bytes alone.",
+    "performance_target": "Near the old roughly100s per equal-work two-microbatch update. At illustrative206s this needs106s/51.5% total saving. This is an engineering target, not a self-set quality acceptance threshold, and no sum of local speed ratios proves it.",
+    "budget": "Future runner preparation must explicitly account for training, evaluation, checkpoint overhead and daily pause limits before execution; the existing report-action costs are preparation allowances, not a runnable budget for9-22h of training. No production pause or resource change is authorized by this draft."
+  },
+  "cost_attack": {
+    "plan": ".agents/conditional-retest-plan.md: sections5-6 contain measured evidence, rejected designs and ranked work with gains/costs/cheapest measurements.",
+    "profile_prerequisite": {
+      "state": "Uncommitted harness and separate old-branch patch; tiny fixture admission and real1823 conversion are integration-owner checks, not production-fit evidence.",
+      "capture": "prod_train --profile-microbatch capture batch-plan.json --config OLD_COPY_OPTIONS.json (CPU-only; capture once from a checkpoint copy)",
+      "replay": "prod_train --profile-microbatch batch-plan.json --config COPY_OPTIONS.json on each architecture, using the exact same plan bytes/hash",
+      "old_branch_patch": ".agents/H010-old-profile.patch",
+      "work": "Saved source loader progression, complete copied records/token IDs and native physical placements; same seed/step, common model/loss/optimizer settings and unfrozen encoder. Only architecture/proposal identities may differ.",
+      "measurement": "Reload identical checkpoint weights/Adam clocks outside each timed pass. One complete warmup; one synchronized inclusive phase diagnostic; three warm whole updates and their median. Every pass includes all10 rounds, losses, backward, accumulation/clipping, Adam, completed parameter buffers and unused-page cleanup. No checkpoint or loader continuation writes.",
+      "telemetry": "profile-phases.jsonl and final JSON: phase wall times, wrapped host-download calls/time, allocator running high-water marks, full warm update records and median. Nested phases overlap. Wrapped calls are not actual CUDA memcpy events; bind matching external CUDA traces for launch/transfer timelines in the scheduled production-size run.",
+      "cleanup_parity": "Separate commit-ready group: Release unused GPU memory pages after each optimizer step. Retained old-branch policy is ported unchanged to conditional production.",
+      "production_run": "Deferred to a later owner-scheduled pause. No production-shaped profile or training while production occupies the GPU; no workload reductions or cap increases are admitted as equal-work evidence."
+    },
+    "already_kept": [
+      "256MiB sampler tiles, d31a6567",
+      "Sampler fused normalization/draw/validity/feedback and direct subject encoding:119 to64ms per4000-row tile,1493 to915 operations,2 to0 readbacks, f927e881",
+      "Coverage plan once per microbatch, segmented log-mean-exp and shared OS/OE subject bank, f927e881",
+      "Annotation log_factors host row planning/direct evaluation:104.35 to30.62ms B1,15 to0 readbacks,42 to0 sorts; B3 final39.43ms,7797a933",
+      "Correct evaluator runtime cwd/cache, shared relation definitions and tractable exact conditional gold diagnostics"
+    ],
+    "remaining_ranked": [
+      "Complete equal-work full forward/loss/backward/optimizer profile: no immediate speed gain; required to apportion the remaining excess",
+      "Reduce residual conditional host dispatch/gather/normalization chains; assumed25-50% phase halved would save12.5-25% of an update, not yet measured",
+      "Reuse raw-evaluation prefix/byte banks and remove repeated GPU-count dependencies without direct full expansion; hypothetical2x local gain saves half the unknown raw phase",
+      "Final scorer/source-span preparation and replay: measure separately; hypothetical half of a10-20% phase saves5-10% total, not yet measured",
+      "SourceGroups row-layout reuse before any scoring replacement; no positive wall-time estimate for replacing current native GEMMs",
+      "Exact device indexed uniforms, remaining metric packing and512MiB tile consideration only if residual measured shares justify them"
+    ],
+    "negative_memory": "Do not repeat sampler key sorting that slowed updates30-50%, direct raw evaluation101.7 to167ms, direct scorer byte points with no end-to-end gain, dense/grouped SourceGroups replacements slower than native row loop, parallel eval streams, or the rejected packed12-document extraction as supposed established gains.",
+    "missing_equal_work_profile": "Earlier B4/T768/Q512 and B1 trials at16GB/27GB reserve failed before losses/backward. The B1 partial54.86s phase percentages are not complete-update shares. Every predicted whole-update saving for host dispatch, raw evaluation, SourceGroups or scorer requires the complete same-work table; microbenchmarks only rank local candidates."
+  },
+  "execution_policy": {
+    "current_assignment": "Prepare uncommitted prerequisites and dry/tiny admission only. No production-size GPU profile/training, commits, services, production binaries/options/runs or source-checkpoint mutation.",
+    "future_gpu": "Integration-owner scheduled; at most one extra tiny GPU process alongside production under /tmp/dre-gpu.lock, DRE_CUDA_MEMORY_LIMIT_BYTES=16000000000,DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000,nice -n10, timeout every command. Builds and tiny commands use a private git-archive source tree including .cargo/config.toml and that tree's cubecl.toml, never the shared roi-gpu source (now working-1823). Production-size equal-work profiling waits for the later owner-scheduled pause.",
+    "immutability": "Experiment-root copies only. Never change production service state, run roots, bin/ or options as an implicit step in H010. A different resource window requires owner scheduling before execution."
+  },
+  "confounders": [
+    "Historical conditional runs changed the LR schedule; the planned schedule-preserving migration is mandatory, not optional accounting.",
+    "Checkpoint1823 and native216 have prior validation exposure; this is not an untouched test-set evaluation.",
+    "A five-model average reduces single-position dependence but does not prove temporal stability or average away all training randomness; document bootstrap does not estimate training-seed uncertainty.",
+    "The initial96 adaptation duration is justified by swing timescale, not measured conditional convergence. No post-result extension is registered.",
+    "The two windows share1919 and are not independent replications.",
+    "Improved pair coverage can coexist with missing gold relations, illegal candidates or worse final ranking; reachable gold and F1 are separate gates.",
+    "Unknown/unannotated outputs are not necessarily false; source-rated F1 and human-source guards must not be replaced by unscored-output suppression.",
+    "Different architecture proposal laws and floating arithmetic cannot be required to reproduce identical sampled candidates despite common saved source RNG/data state.",
+    "Resource limits, recovery or packing changes can alter actual training work; unmatched trajectories are invalid, not evidence against the architecture.",
+    "Local tile/call benchmarks and historical audit counts are not current completed-update gains; retained speedups and rejected experiments must not be counted twice.",
+    "A post-adaptation F1 interval crossing zero is no accepted gain, but not the real negative F1 failure required for an architecture-level regression statement."
+  ],
+  "review": {
+    "status": "revise",
+    "rounds": [
+      {
+        "verdict": "revise",
+        "record": "CriticH010: same-schedule same-window design defensible; required independent control preparation, data/work progression admission, scoped component-failure interpretation, unscored-output guards, equal-work profile before trajectory training, runner-managed budgets."
+      }
+    ],
+    "notes": "Replacements applied verbatim before any result; execution-admission items (profile, preparation, pins, report derivation) remain open."
+  },
+  "decision": null,
+  "revisions": [
+    {
+      "before_any_result": true,
+      "change": "Applied CriticH010 JSON-pointer replacements verbatim."
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+{
+  "id": "H045-checked-negative-completion",
+  "created": "2026-11-18T07:30:00Z",
+  "status": "registered",
+  "claim": "GUESS: with the production frozen 7992 completion teacher, conditioning the teacher's completion law exactly on the document's genuine checked-negative facts, q_N(X)=P_T(X|H,B,N) with one accepted draw per document and no candidate selection, removes known-false facts from direct completion targets (lower probability that a target contains a checked-false fact) without raising gold-slot CE. Low priority: the measured forbidden mass is small (2.07% per document at 8160). Not a collapse repair claim.",
+  "mechanism": "Production (frozen-teacher deployment a945044 on 60ab81e, restarted 2026-11-18) draws one canonical completion X from the teacher's law r(X)=P_T(X|H,B), where B is the current model's matched observed event and omits explicit negatives. A known false fact can therefore be drawn on an unmatched slot and become a positive direct target with coefficient 24/D, while the explicit-negative auxiliary charges it only if it survives the proposal pool (production_triplet.rs 1459). Treatment changes only that completion law to q_N of design section 6.4, evaluated with the same teacher T: N is the intersection over slots of X_s not in F_s, F_s holding only distinct canonical facts genuinely checked false for this document (explicit checked-negative records and rated-false assertions with exact source/predicate provenance; never output rejection's exhaustive, endpoint-boundary or source_false_masks rules; missing pairs, missing relations and unlabelled slots add nothing). With a=P_T(N|H,B)=Z_BN/P_T(B|H), log q_N(X)=log P_T(X|H,B)-log a. Sampling draws independent whole-document proposals from P_T(X|H,B) until one is accepted (expected 1/a proposals, no upper bound): no fallback, document skip, retry cap or slot repair, exactly one accepted completion per document. The existing H042 rejection loop already keeps accepted documents while resampling pending ones (completion_target_diagnostic_tests.rs 132-157). Canonical alias closure, positive/negative contradiction errors, teacher-derived normalizers and detached exact log q_N are kept. There is no candidate pool, surrogate score or selection; H042's M4 stays killed (direct-bound delta +1,153.44, CI [926.53, 1,430.71]), which does not test unrestricted q_N. Matching, B, corruption, K12 direct loss with its half-branch factor, own-prefix calls, auxiliaries (including the explicit-negative auxiliary), intrinsic Eq. 9 flows, optimizer, data order and RNG streams are unchanged. D-properties: touches D4 (latent part of the clean target) and D6 (states built from it); both kept: every free field of a whole sampled document is still corrupted and denoised, canonical support, the shared state interface, cross-slot interaction and circuit-only output are unchanged. D1-D3, D5, D7-D10 untouched. Bound: section 6.3 holds for any normalized law supported inside the observed event; treating checked negatives as observations, q_N is normalized, supported inside B and N, with exact log r, so E_q_N[C_theta(X)+log q_N(X)] bounds -log p_theta(B,N). Validity only; no tighter loss or collapse repair is implied. No Approved-deviations entry is needed.",
+  "signature": [
+    {"metric": "completion:forbidden_target_probability", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "completion:gold_ce", "direction": "not_up", "tolerance": 0}
+  ],
+  "measurement": {
+    "forbidden_target_probability": "Per document, the exact probability that the completion used as the direct target contains at least one genuine checked-false fact. Control (teacher law): 1-Z_BN/P_T(B). Treatment: the same probability under its actual normalized accepted-target law (zero by construction when rejection is exact); every accepted target is also checked independently against the canonical forbidden inventory and a hit is an implementation failure. Documents without forbidden facts contribute 0 in both arms and stay in the cohort.",
+    "tier_2_cohort": "H042's fixed batches 1 and 0 (98 records of /home/christos/dre-scratch/completion-loop-20261117/cohort-shaped.json, SHA256 297a2f6e...1947) at checkpoint 7992 (pinned best-7992), identical teacher (the same 7992 weights), student, matching and fresh corruption streams in both arms; one accepted completion per document per replicate.",
+    "offline_check": "From H042's saved cost.physical_operations[].evidence.predicted_acceptance at 8160 (original current-model law, not 7992 and not the teacher): 45/98 documents carry genuine forbidden facts; the equal-weight mean forbidden probability is 2.0725% over all 98 documents and 4.5134% over the 45 affected; 77.89% of the summed forbidden probability comes from two documents. The earlier 8.9% figure (153 rejections in 1,721 proposals) was a retry-weighted rejection fraction, not a per-document probability. Reports give the affected-document count and a source breakdown.",
+    "tier_3_cohort": "Frozen 10-batch drift cohort, 573 documents with an unlabelled slot; window = equal-weight per-document mean of 8040 and 8064.",
+    "tier_3_gate": "Tier 1 (test 0) passing cannot by itself start tier 3, because the treatment's forbidden-target probability is zero by construction. Test 0 also reports, at 7992 under the teacher law: the control's per-document forbidden probability p_d and its cohort mean, the expected number of forbidden positive target slots per document f_d (at least p_d), the expected number of positive unlabelled-slot targets per document u_d = sum over unlabelled slots of (1 - EMPTY probability), the proposals per accepted draw (1/a_d, mean and maximum) and the extra cost per update (proposals per accepted draw times measured sampling seconds). Every slot target of a direct document carries the same coefficient 2K/D = 24/D, so per update the known-false targets carry the share R = sum_d f_d / sum_d u_d of the direct positive-target weight on unlabelled slots (the 24/D and the one-half direct-branch probability cancel); R is reported with its 95% paired document bootstrap interval. No threshold is registered: Main or the owner decides from R and the extra cost whether the tier-3 probe (about 5 h of paused production) is worth running. If not, the entry closes as 'correct but negligible' and q_N stays a defect-repair candidate for target correctness, with no training probe and no collapse claim.",
+    "control_remeasure": "Tier 3's control is the H043 test-1 frozen-teacher run (EMPTY share 0.965330 in its window): its saved snapshot-8040 and 8064 endpoint are re-measured once with the identity-bound instrument (drift-localisation-build 1f3ec6e, fc5ac09 digests) and converted by drift-cohort-eval into control-window/report.json. H043 test 0 is not re-measured. No control training is repeated.",
+    "reporting": "D9: step-1 and step-12 F1 and paired first/last fixed-target gold log probability, with raw emitting/right/wrong/unjudged counts, for both tier-3 arms at 8064 (H043 test-1 validation for the control). D10: seconds per update and CUDA peak memory against the frozen-teacher baseline 126.143 s/update and 79.78 GB peak (H043 test 1). Proposals per accepted document per update (tier 1 and tier 3). Reporting obligations only; no added thresholds.",
+    "thresholds": "decide.mjs paired document bootstrap (2000 resamples, seed 20261106); min_effect and tolerance 0."
+  },
+  "confounders": [
+    "The forbidden mass is small and concentrated (two documents hold 78% of it at 8160); a significant tier-2 fall can coexist with no measurable effect on drift. EMPTY share, entropy and the direct bound are diagnostics, not kill criteria.",
+    "Excluding checked-false facts can move mass to other positives rather than to EMPTY, and shared-root conditioning changes other slots too; a higher EMPTY share would not by itself show that contradictory targets were removed.",
+    "The 8160 coverage figures use the original current-model law; 7992 teacher coverage is unknown until tier 2.",
+    "Rejection has no proposal cap; poor acceptance is a cost defect to report, not a reason to change the law.",
+    "Gold CE alone does not protect useful output coverage; D9 counts are reported for that reason. Extraction precision is unsuitable because unannotated outputs are unscored.",
+    "Tier 3 re-measures the H043 test-1 checkpoints with a newer instrument; H043's recorded decisions do not change.",
+    "GPU arithmetic is not bit-deterministic; the bootstrap covers documents, not repeated runs."
+  ],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 30,
+      "cohort_document_count": 98,
+      "completion_laws": {"control": "frozen_teacher_7992_v1", "treatment": "frozen_teacher_7992_checked_negative_v1"},
+      "purpose": "Use H042's fixed batches 1 and 0 at checkpoint 7992, with identical teacher, student, matching and fresh corruption streams. Measure exact per-document probability that a completion used as a direct target contains at least one genuine checked-false fact. Control probability is 1-Z_BN/P_T(B); treatment probability follows its actual normalized accepted-target law. Independently check every accepted target against the canonical forbidden inventory. Retain all documents and exactly one accepted completion per document per replicate.",
+      "diagnostics": ["completion:direct_bound", "completion:unknown_empty_share", "completion:unknown_entropy"],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/checked-negative-eval.mjs",
+        "documents": 98,
+        "args": ["--law", "frozen_teacher_7992_v1"]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/checked-negative-eval.mjs",
+        "documents": 98,
+        "args": ["--law", "frozen_teacher_7992_checked_negative_v1"]
+      }
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 300,
+      "requires_survival": [0],
+      "cohort_document_count": 573,
+      "completion_matching": "per_checkpoint",
+      "completion_laws": {"control": "frozen_teacher_7992_v1", "treatment": "frozen_teacher_7992_checked_negative_v1"},
+      "signature": [],
+      "guardrails": [
+        {"metric": "completion:gold_ce", "direction": "not_up", "tolerance": 0}
+      ],
+      "diagnostics": ["completion:unknown_empty_share", "completion:unknown_entropy"],
+      "purpose": "Runs only if test 0 survives and Main or the owner then decides, from tier 1's measured share R and extra cost (measurement.tier_3_gate), that the probe is worth its pause; otherwise skipped and the entry closes as correct but negligible. Compares matched 7992-to-8064 continuations using the same frozen teacher and equal-weight 8040/8064 summaries. Reuse H043 test-1 frozen-teacher checkpoints with identity-bound remeasurement. This tests adaptation safety and reports drift; survival does not establish collapse repair or authorize deployment.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H045-checked-negative-completion/control-window/report.json"
+      },
+      "treatment": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/start-7992",
+        "prod_train": "/home/christos/dre-scratch/experiments/H045-checked-negative-completion/build/target/release/prod_train",
+        "bundle_manifest_sha256": "c8267d8c28d7dd90c3ab279c4ae1c1b7191bc6692d8992aa442cf45073f34466",
+        "options": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/options.json",
+        "option_overrides": {"eval_interval": 72},
+        "paired_resume": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/control-endpoint/resume.json",
+        "snapshot_steps": [8016, 8040],
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-cohort-eval.mjs",
+        "documents": 573,
+        "eval_args": ["--law", "frozen_teacher_7992_checked_negative_v1", "--window", "8040,8064",
+          "--paired-control", "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/control-endpoint"]
+      }
+    }
+  ],
+  "operations": {
+    "implementation": "Not implemented yet. Tier 2: checked-negative-eval.mjs plus a fixed-checkpoint mode in completion_target_diagnostic_tests reusing H042's q_N preparation and pending-document rejection loop with the frozen teacher, one accepted target per document per replicate, on the 60ab81e runtime. Tier 3: a945044's teacher completion call replaced by teacher q_N rejection, built in an isolated target seeded with cp -a --reflink=auto. Implementation follows review approval; the entry is re-reviewed if runner actions or identities change.",
+    "control_remeasure": "Before tier 3, in a pause coordinated with Main: re-measure H043 test-1 snapshot-8040 and its 8064 endpoint with the identity-bound instrument (about 2 x 30 min, limit 2 x 60 min).",
+    "time_limits": "Tier 2: H042's diagnostic took 523 s for both batches; limit 30 min per arm. Tier 3: 72 updates at 126.1 s (H043 test 1) plus rejection overhead, limit 5 h; validation 345 s -> 15 min; each cohort measurement 30 min -> 60 min.",
+    "production": "Production runs (frozen teacher, PID 204513 at registration). GPU work only in pauses coordinated with Main, H044 first; probes never write the production run directory or binaries; the runner runs with --service-owned-by-caller."
+  },
+  "review": {"status": "revise", "notes": "falsification-critic CriticH045 reviewed 2d7d07b: REVISE. Applied: (1) first tier at fixed 7992 with forbidden_target_probability as the signature; EMPTY share, entropy and direct bound are diagnostics; (2) coverage corrected to per-document 2.0725% overall, 4.5134% among 45 affected, 77.89% in two documents (8.9% was a retry-weighted rejection fraction); (3) both arms use the frozen 7992 teacher; tier 3 reuses H043 test-1 checkpoints with identity-bound remeasurement, not H043 test 0; (4) unbounded rejection until acceptance, one accepted completion per document, no fallback or skip; (5) D9 first/last F1 and counts, D10 time and peak memory against 126.143 s/update. The metric is admitted in validate-entry.mjs. Main added: tier 1 passing alone cannot start the training probe (treatment rate is zero by construction); tier 1 reports the share of unlabelled-slot positive direct-target weight carried by known-false facts with its interval, and the extra cost per update; Main or the owner then decides whether the probe is worth its pause (no self-set threshold). Runner actions name tools not yet implemented; re-review after implementation binds them."},
+  "decision": null
+}

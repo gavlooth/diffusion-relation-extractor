@@ -1,0 +1,202 @@
+{
+  "kind": "measurement",
+  "entry": "H128-pair-term-keeps-the-end-transition",
+  "step": 4,
+  "pin": {
+    "snapshot": 9726,
+    "manifest": "9303b4ec9c19d8677b350644d8eea4b0ada7db654704b9f665abe390ab259f8c",
+    "v20_manifest": "fcf8e593d55b005bdc6c6bb11d9f4cfa457dab6398e4050daba5eb7772a7a592",
+    "documents": [
+      16,
+      4,
+      17
+    ],
+    "phases": "train",
+    "updates": 2,
+    "control": {
+      "prod_train": "61112fbe48fc041e3b26245b29b3d89ca863ce33a607925810e89942efc046e8",
+      "library_tests": "c0807b259333e40ae9f8fb88f096430a19cae9d1817ffe40b2bc59e8bf077c70",
+      "source": "source 75c9f5c6491860904dd5b357a029e1f5b9f880c4"
+    },
+    "treatment": {
+      "binaries": "98ee2b8d13a28a0ba4c50e79a23ea459aa569425f3a2fc37d745c514798febe3  library-tests\nd249d32adebbe27b01f889e0a91e285479caf75bb692a49816861b0c876dc586  prod_train\n405e57294cf78e86a60fb52f8643441a4a639796d64930bef87d53a9d5cd7181  convert_bundle\n",
+      "sources": "h128 pair-term-keeps-the-end-transition edd8777d49440152f3044dc24fe1e832b922b425\n"
+    }
+  },
+  "training": {
+    "control_v18": {
+      "launch": "20261203T060328Z-1650311",
+      "exit": 0,
+      "wall_seconds": 858,
+      "updates": [
+        {
+          "step": 9727,
+          "present": true,
+          "finite": true,
+          "seconds": 340.328459411,
+          "loss": 7.762225896120071,
+          "gradient_norm": 18.36101472065925,
+          "peak_reserved_bytes": 51864609792,
+          "documents": 197,
+          "own_documents": 97,
+          "noise_time": 88.86164379119873
+        },
+        {
+          "step": 9728,
+          "present": true,
+          "finite": true,
+          "seconds": 271.939963115,
+          "loss": 18.42658007144928,
+          "gradient_norm": 28.385381068402754,
+          "peak_reserved_bytes": 47161694720,
+          "documents": 90,
+          "own_documents": 47,
+          "noise_time": 43.96069669723511
+        }
+      ],
+      "new_skipped_batches": null,
+      "seconds_per_update": 306.134211263,
+      "peak_reserved_bytes": 51864609792,
+      "device_peak_mib": null,
+      "complete": false
+    },
+    "treatment_v20": {
+      "launch": "20261203T074551Z-1908042",
+      "exit": 137,
+      "wall_seconds": 1136,
+      "updates": [
+        {
+          "step": 9727,
+          "present": true,
+          "finite": true,
+          "seconds": 652.096241558,
+          "loss": 7.600591391324997,
+          "gradient_norm": 16.24878676360369,
+          "peak_reserved_bytes": 61431488512,
+          "documents": 197,
+          "own_documents": 97,
+          "noise_time": 88.57155084609985
+        },
+        {
+          "step": 9728,
+          "present": false,
+          "finite": false,
+          "seconds": null,
+          "loss": null,
+          "gradient_norm": null,
+          "peak_reserved_bytes": null,
+          "documents": null,
+          "own_documents": null,
+          "noise_time": null
+        }
+      ],
+      "new_skipped_batches": null,
+      "seconds_per_update": null,
+      "peak_reserved_bytes": 61431488512,
+      "device_peak_mib": 82492,
+      "complete": false
+    },
+    "same_batches": false,
+    "seconds_per_update_v20_over_v18": null,
+    "peak_reserved_v20_over_v18": 1.184458704275756,
+    "memory_limit_bytes": 80000000000
+  },
+  "extraction": [
+    {
+      "index": 16,
+      "v18_saved_validation": {
+        "index": 16,
+        "calls": 13,
+        "seconds": 29.488793427,
+        "setup_seconds": 11.519841185,
+        "file": "slot-0.log"
+      },
+      "v18_this_run": {
+        "index": 16,
+        "exit": null,
+        "wall_seconds": null,
+        "calls": null,
+        "seconds": null,
+        "setup_seconds": null,
+        "device_peak_mib": null,
+        "manifest": null
+      },
+      "v20": {
+        "index": 16,
+        "exit": 0,
+        "wall_seconds": 699,
+        "calls": 13,
+        "seconds": 659.415318513,
+        "setup_seconds": 37.800308909,
+        "device_peak_mib": 31714,
+        "manifest": "fcf8e593d55b005bdc6c6bb11d9f4cfa457dab6398e4050daba5eb7772a7a592"
+      },
+      "seconds_v20_over_v18_this_run": null,
+      "seconds_v20_over_v18_saved": 22.36155643822436
+    },
+    {
+      "index": 4,
+      "v18_saved_validation": {
+        "index": 4,
+        "calls": 8,
+        "seconds": 10.634141155,
+        "setup_seconds": 12.04285867,
+        "file": "slot-1.log"
+      },
+      "v18_this_run": {
+        "index": 4,
+        "exit": null,
+        "wall_seconds": null,
+        "calls": null,
+        "seconds": null,
+        "setup_seconds": null,
+        "device_peak_mib": null,
+        "manifest": null
+      },
+      "v20": {
+        "index": 4,
+        "exit": 0,
+        "wall_seconds": 138,
+        "calls": 8,
+        "seconds": 116.462705531,
+        "setup_seconds": 21.692466915,
+        "device_peak_mib": 5831,
+        "manifest": "fcf8e593d55b005bdc6c6bb11d9f4cfa457dab6398e4050daba5eb7772a7a592"
+      },
+      "seconds_v20_over_v18_this_run": null,
+      "seconds_v20_over_v18_saved": 10.951773522043304
+    },
+    {
+      "index": 17,
+      "v18_saved_validation": {
+        "index": 17,
+        "calls": 14,
+        "seconds": 33.862546975,
+        "setup_seconds": 12.588842166,
+        "file": "slot-2.log"
+      },
+      "v18_this_run": {
+        "index": 17,
+        "exit": null,
+        "wall_seconds": null,
+        "calls": null,
+        "seconds": null,
+        "setup_seconds": null,
+        "device_peak_mib": null,
+        "manifest": null
+      },
+      "v20": {
+        "index": 17,
+        "exit": 124,
+        "wall_seconds": 271,
+        "calls": null,
+        "seconds": null,
+        "setup_seconds": null,
+        "device_peak_mib": 34136,
+        "manifest": null
+      },
+      "seconds_v20_over_v18_this_run": null,
+      "seconds_v20_over_v18_saved": null
+    }
+  ]
+}

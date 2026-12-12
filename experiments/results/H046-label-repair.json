@@ -1,0 +1,258 @@
+[
+  {
+    "id": "H046-label-repair",
+    "test_index": 2,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "730608733496956ea24c958f0c4ecd8f583648bbacf4c0cfb112c86665f4ac7b",
+    "n_documents": 46,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "stage:gold_false_conservative",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_up",
+        "control": 0.2,
+        "treatment": 0.3,
+        "point_estimate": 0.09999999999999998,
+        "ci95": [
+          0,
+          0.30000000000000004
+        ],
+        "n_documents": 10,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "stage:gold_true_conservative",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_down",
+        "control": 0.7,
+        "treatment": 0.7,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 10,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "stage:gold_false_conservative",
+        "sources": [
+          "sredfm"
+        ],
+        "direction": "not_up",
+        "control": 0.16666666666666666,
+        "treatment": 0.2222222222222222,
+        "point_estimate": 0.05555555555555555,
+        "ci95": [
+          -0.05555555555555555,
+          0.16666666666666669
+        ],
+        "n_documents": 36,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "stage:gold_true_conservative",
+        "sources": [
+          "sredfm"
+        ],
+        "direction": "not_down",
+        "control": 0.8055555555555556,
+        "treatment": 0.7222222222222222,
+        "point_estimate": -0.08333333333333337,
+        "ci95": [
+          -0.2222222222222222,
+          0.05555555555555558
+        ],
+        "n_documents": 36,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "c6959ecb37459041a6864b038273905c5029a93a",
+    "entry_sha256": "8f256b96857b99b3ab67773c7309893263d8ca7d7d7495e969aa8056f0e8dde3",
+    "report_inventory": {
+      "control": {
+        "sha256": "26f0cbe6ea36a925cadf0ef9199afec0fb1030bc4066c26bbd2908ce54473de4",
+        "evaluator_sha256": "e4182dbecc14f9f427c5f053a960d0fb602dc21fcabf87d5aee288353fa82e7e",
+        "model_sha256": "84242c82f83719b454a19d25befdc6b873eac5176f3747c28583ef3f7d87453a",
+        "cohort_sha256": "730608733496956ea24c958f0c4ecd8f583648bbacf4c0cfb112c86665f4ac7b"
+      },
+      "treatment": {
+        "sha256": "d939bcfc959717e1a126cd5dc54d784822d9c7377f99842d0c86af70a226b514",
+        "evaluator_sha256": "e4182dbecc14f9f427c5f053a960d0fb602dc21fcabf87d5aee288353fa82e7e",
+        "model_sha256": "ebd4cfc29433e4cbad8da82b4e31174a147fac9c97bbea2ecd4721c8aa576ace",
+        "cohort_sha256": "730608733496956ea24c958f0c4ecd8f583648bbacf4c0cfb112c86665f4ac7b"
+      }
+    },
+    "reports": {
+      "control": "/home/heefoo/dre-scratch/H046-label-repair/scores/multilingual/hidden-old.json",
+      "treatment": "/home/heefoo/dre-scratch/H046-label-repair/scores/multilingual/hidden-new.json"
+    },
+    "decided_at": "2026-11-18T05:47:47.757Z"
+  },
+  {
+    "id": "H046-label-repair",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "04bc2b84a9228977ec885bf81799c86883b85c51a1be2530f45a9b8375afedaa",
+    "n_documents": 80,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "stage:gold_false_conservative",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "down",
+        "control": 0.3963838664812239,
+        "treatment": 0.22253129346314326,
+        "point_estimate": -0.17385257301808066,
+        "ci95": [
+          -0.2181837634548048,
+          -0.12995719302402006
+        ],
+        "n_documents": 80,
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "stage:gold_true_conservative",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 0.5605006954102921,
+        "treatment": 0.7426981919332406,
+        "point_estimate": 0.18219749652294848,
+        "ci95": [
+          0.13536791386761005,
+          0.22746894656765895
+        ],
+        "n_documents": 80,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "c6959ecb37459041a6864b038273905c5029a93a",
+    "entry_sha256": "8f256b96857b99b3ab67773c7309893263d8ca7d7d7495e969aa8056f0e8dde3",
+    "report_inventory": {
+      "control": {
+        "sha256": "5bdb682da415b5432b3284f92e999d421932b458986104534641df514fc1a410",
+        "evaluator_sha256": "a43abc4daeb3dac6461ded80b1911a505e3dd8d73ba9a162a39679b6427dc315",
+        "model_sha256": "84242c82f83719b454a19d25befdc6b873eac5176f3747c28583ef3f7d87453a",
+        "cohort_sha256": "04bc2b84a9228977ec885bf81799c86883b85c51a1be2530f45a9b8375afedaa"
+      },
+      "treatment": {
+        "sha256": "a6ec52d6d3ca876091ac09dacecb6288156ea43a9354482929e046183152ab0c",
+        "evaluator_sha256": "a43abc4daeb3dac6461ded80b1911a505e3dd8d73ba9a162a39679b6427dc315",
+        "model_sha256": "ebd4cfc29433e4cbad8da82b4e31174a147fac9c97bbea2ecd4721c8aa576ace",
+        "cohort_sha256": "04bc2b84a9228977ec885bf81799c86883b85c51a1be2530f45a9b8375afedaa"
+      }
+    },
+    "reports": {
+      "control": "/home/heefoo/dre-scratch/H046-label-repair/scores/redocred/old.json",
+      "treatment": "/home/heefoo/dre-scratch/H046-label-repair/scores/redocred/new.json"
+    },
+    "decided_at": "2026-11-18T06:08:41.854Z"
+  },
+  {
+    "id": "H046-label-repair",
+    "test_index": 1,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "04bc2b84a9228977ec885bf81799c86883b85c51a1be2530f45a9b8375afedaa",
+    "n_documents": 80,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "fp",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_up",
+        "control": 41,
+        "treatment": 64,
+        "point_estimate": 23,
+        "ci95": [
+          -1,
+          48
+        ],
+        "n_documents": 80,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "c6959ecb37459041a6864b038273905c5029a93a",
+    "entry_sha256": "8f256b96857b99b3ab67773c7309893263d8ca7d7d7495e969aa8056f0e8dde3",
+    "report_inventory": {
+      "control": {
+        "sha256": "5bdb682da415b5432b3284f92e999d421932b458986104534641df514fc1a410",
+        "evaluator_sha256": "a43abc4daeb3dac6461ded80b1911a505e3dd8d73ba9a162a39679b6427dc315",
+        "model_sha256": "84242c82f83719b454a19d25befdc6b873eac5176f3747c28583ef3f7d87453a",
+        "cohort_sha256": "04bc2b84a9228977ec885bf81799c86883b85c51a1be2530f45a9b8375afedaa"
+      },
+      "treatment": {
+        "sha256": "a6ec52d6d3ca876091ac09dacecb6288156ea43a9354482929e046183152ab0c",
+        "evaluator_sha256": "a43abc4daeb3dac6461ded80b1911a505e3dd8d73ba9a162a39679b6427dc315",
+        "model_sha256": "ebd4cfc29433e4cbad8da82b4e31174a147fac9c97bbea2ecd4721c8aa576ace",
+        "cohort_sha256": "04bc2b84a9228977ec885bf81799c86883b85c51a1be2530f45a9b8375afedaa"
+      }
+    },
+    "reports": {
+      "control": "/home/heefoo/dre-scratch/H046-label-repair/scores/redocred/old.json",
+      "treatment": "/home/heefoo/dre-scratch/H046-label-repair/scores/redocred/new.json"
+    },
+    "decided_at": "2026-11-18T06:08:41.887Z"
+  }
+]

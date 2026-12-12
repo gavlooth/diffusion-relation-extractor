@@ -1,0 +1,100 @@
+{
+  "id": "H174-field-query-reads-each-field-at-its-own-scale",
+  "created": "2026-12-10T07:30:00Z",
+  "status": "registered",
+  "claim": "The denoiser builds a slot's query from its five field vectors and 20 plain numbers through one 2,580-input layer 1,024 units wide, the vectors at whatever size the mixture gives them and the plain numbers beside them in the same layer (plan section 6, brief 14). Reading each field vector by itself at a learned degree of normalisation, with its size kept as a plain number of its own, widening each kind of plain number by its own layers, and joining them through hidden layers no narrower than their input, gives the query network room to use the revealed, strength, supplied and entropy numbers. A model converted from v28 gives the same query output as before right after conversion, so any later change comes from training.",
+  "mechanism": "EXTRA ADAPTATION: a rebuilt field-query network of the denoiser; the S1 mixture of the state (D3), the soft evidence, the circuit, the last call and the output are unchanged. Today (triplet_head.rs:259-261,1594-1599) the query is out(gelu(mid(gelu(in([relation, s0, s1, o0, o1, revealed, lambda, supplied, entropy]))))), 5h+20 -> 2h -> 2h -> h, h = 512. New, one module FieldQuery that replaces field_query_in/mid/out: (1) each of the five field vectors v_f (the D3 mixture, as built today) is read as v_f * rho_f^(-beta_f), rho_f = sqrt(mean(v_f^2) + eps) its RMS size (eps of the head's RmsNorm), beta_f a learned degree per field: 1 in a fresh network (the block normalised by itself), 0 after conversion of a trained model (the block read as before); (2) the plain numbers by kind, each one per field: revealed flag, input soft-mask strength lambda, supplied flag, entropy of the field's marginal (nats), and the new kind ln rho_f, so normalising a block never loses its size; flags and strengths are never normalised; (3) each kind is widened by two GELU layers of its own, 5 -> 256 -> 256 (the keep network's kind width, KEEP_SCALAR_WIDTH), so no kind sets the size of another; the raw 25 numbers also enter the join directly, as the 20 did before; (4) join input = 5 x 512 normalised blocks + 25 raw numbers + 5 x 256 widened kinds = 3,865; two GELU hidden layers of 3,865 units each (no hidden layer narrower than what it reads), then a linear output of 512. Parameters 32.2M against 4.2M; about 32.2M multiply-adds per slot against 4.2M. Conversion (convert_bundle migrate, the next model identity (its number is assigned at merge)): the old three layers are embedded exactly: old input rows and the first 1,024 units of the first layer hold field_query_in, the first 1,024 units of the second layer hold field_query_mid reading only the old units (zeros from the new units), the output reads the old 1,024 units with field_query_out and the new units with zeros; the old units read the ln-size numbers with zero weight; the second widening layer of every kind is zero, so its output is zero; beta = 0. New units and new paths start at zero where their output would otherwise reach the query; every zero sits next to a random factor so it receives a gradient at the first update. Adam moments of the old tensors are embedded at the same positions (zeros elsewhere) with their clocks. The query output after conversion equals the old one up to the rounding of the larger matrix products. No property D1-D10 is weakened: D3's mixture is the input, unchanged; the network carries no memory; the same code runs in training and extraction. Finiteness: rho = sqrt(mean(v^2) + eps) >= sqrt(eps) > 0 for every block, an all-zero block included, so ln rho and rho^(-beta) are finite for every finite beta, and the gradient of rho at a zero block is zero, not undefined; a test runs an all-zero block at beta 0, 1 and 4 and checks the output and gradients are finite. (A field vector is not zero in practice: a hidden field reads its learned E_MASK row with weight 1 - r - lambda, and a revealed one its value vector; the epsilon is what guarantees it.) Two shapes are timed (test 0): (a) the join above, 3,865 wide; (b) the brief's form, each 512 field block first narrowed by its own linear layer to 256, then joined with the 25 raw and 5 x 256 widened numbers (2,585) and every nonlinear layer at least 2,585 wide. (b) is built if (a) adds more to an update than the spread of the hardest batches. Exact embedding holds for (a). It cannot hold for (b): the old first layer reads each 512 block through a 512 x 1,024 matrix of rank up to 512, and a narrowing to 256 keeps at most rank 256; the best start for (b) is each block's rank-256 truncation (the narrowing = the top 256 right singular vectors of the block's old rows, the join rows = U Sigma), and the difference at load is then measured on the 12400 snapshot and reported before (b) is used.",
+  "retired_mechanisms": [
+    "field_query_in / field_query_mid / field_query_out (5h+20 -> 2h -> 2h -> h) and the raw concatenation of vectors and plain numbers into one layer narrower than its input",
+    "the v19 conversion step that inserted zero rows for the supplied and entropy inputs of field_query_in (now part of the embedding: a source with 5h+10 inputs gets zero weights there)"
+  ],
+  "code_facts": [
+    "crates/dre-relations/src/triplet_head.rs:259-261: field_query_in 5h+4*CHAIN_FIELDS -> 2h, field_query_mid 2h -> 2h, field_query_out 2h -> h; h = 512 (:203), so 2,580 inputs into 1,024 units.",
+    "triplet_head.rs:1594: field_input = cat[relation, s0, s1, o0, o1, revealed, input_lambda, supplied, entropy] along the last axis; no normalisation or scale before field_query_in (:1597).",
+    "revealed (:1531): state.revealed_mask() as 0/1 per field.",
+    "input_lambda (:1550,1555,1589): lambda = soft_mask_strength(entropy) * present * (1 - revealed), 0 on closed slots; all zeros without a soft mask or when the sign test closes the input; lambda = omega_s * sigmoid(omega_a(-H - omega_b)) in [0, omega_s], omega_s = sigmoid(raw) < 1 (:1785-1792).",
+    "supplied (:1590): 0/1 per field from state.supplied_indices().",
+    "entropy (:1592): mask.entropy, -sum mu log mu in nats of each field's full canonical marginal (:1889-1901, :1927, :1937): at most ln of the field's legal support; zeros without a soft mask or with the input closed; it is passed even for revealed fields.",
+    "vector blocks (:1559-1584): relation = relation_mask*(1 - r - lambda) + (relation_value*r + mu*lambda) @ relations; endpoint f = pointer mask_f*(1 - r - lambda) + expected(token mixture) + inactive*inactive_endpoint_f + bytes @ offset_features + endpoint_interaction_out(joint moments). These are the D3 mixtures; their size changes with r, lambda and the spread of the mixture.",
+    "triplet_head.rs:1630-1632: query = identity + field_query + contrast + step_bias, then query_norm (RmsNorm); slot_contrast (:1626) reads field_query.",
+    "src/train/checkpoint_conversion/migrate.rs:251: an earlier conversion inserted 10 zero input rows (supplied, entropy) into field_query_in; migrate_revision.rs:181-206: native warm starts by model identity; v28 is the current identity (src/config.rs:21)."
+  ],
+  "prior_evidence": "docs/hand_set_values_measured.md:186: the five supplied rows of field_query_in were exactly zero at step 12424 (supplied entities do not occur in training). The keep network had the same input fault and was rebuilt with per-kind widening in H170 (soft_diffusion.md, history section on the keep inputs under one normalisation). No attribution of the query's plain-number inputs has been run (plan section 6 asks for one first; it needs the trained model reading the new network, so it follows this conversion).",
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "decision": {},
+  "confounders": [
+    "After conversion beta = 0: the trained model reads its blocks unnormalised until training moves beta; a fresh model starts normalised. Whether training moves beta is reported from later snapshots.",
+    "The supplied flags cannot be learned from training that never supplies a field; the widened supplied kind stays at its start there.",
+    "Rounding: the larger matrix products sum in a different order, so the query output after conversion differs from the old one by rounding; a three-document extraction can then differ by a draw that falls on a boundary. The difference at load is measured on the 12400 snapshot and reported."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 10,
+      "cost_basis": "Cost before build, random tensors on the DGX Spark GPU (h168-gpu.sh locks), the same inputs for every shape: today's three projections, shape (a) (3,865-wide join) and shape (b) (each block linearly narrowed to 256, 2,585-wide join), each with the per-block size and the widened kinds, forward and forward with gradient, at 11 documents x 256 slots (2,816 rows) and at 188 x 256 (48,128 rows, the largest exposure call measured for H170); the token count does not enter the network. Median of five after a warm-up, seconds and CUDA backing peak. Per update: seconds of 43 calls with gradient at 11 x 256, beside the hardest batches' 31.5 to 45.6 s updates (spread 14.05 s); per extraction call beside the 0.355 s score pass at 11 x 256.",
+      "purpose": "Cost admission and choice of shape: (a) is admitted when its added seconds per update (43 calls with gradient at 11 x 256, against today's projections) stay below the 14.05 s spread of the hardest batches and its peak stays under the 80 GB limit; otherwise (b) is built if it passes the same rule; the stage metric counts the shapes that fail it among the one built.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H174-field-query-reads-each-field-at-its-own-scale/inputs/test-0/baseline.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H174-field-query-reads-each-field-at-its-own-scale/inputs/test-0/candidate.json"
+      },
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:cost_admission_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0
+      ],
+      "cost_minutes": 20,
+      "cost_basis": "convert_bundle migrate of a copy of slot-born-v28-h172/snapshots/12400 to the next identity; the query output at load (host f64 and GPU f32) of the converted model against the old three layers read from the source bundle; one three-document extraction (the H169 three-document cohort, h169-run.sh arguments) of the converted copy with the new build beside the same documents on the unconverted snapshot (the training run's saved 12400 three-document result, 26 TP / 40 FP, F1 first 0.067 last 0.342). Nothing on more than three documents; no fit and no training update.",
+      "purpose": "Conversion check. The stage metric is 1 when, on 64 input rows (plain numbers in their real ranges, vector blocks of random direction and size), the new network evaluated in f64 on the host from the converted bundle's tensors differs from the old three layers evaluated in f64 from the source bundle's tensors by more than the f32 machine epsilon times the largest old output (an f64 difference that large cannot come from f64 rounding, only from a wrong embedding); else 0. Reported beside it: the same comparison in f32 on the GPU (the rounding of the larger products), and the three-document TP, FP, first and last F1 and gold log-probability, calls per trajectory and kept sets for both bundles, and whether they are identical.",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H174-field-query-reads-each-field-at-its-own-scale/inputs/test-1/unconverted.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H174-field-query-reads-each-field-at-its-own-scale/test-1/converted.json"
+      },
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "stage:query_changed_at_load",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    }
+  ],
+  "review": {
+    "status": "pending",
+    "notes": ""
+  }
+}

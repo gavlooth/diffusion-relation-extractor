@@ -1,0 +1,19 @@
+status SURVIVES; precondition holds: v18_end 1.72e-7, v18_span 1.20e-7, v18_log_p 4.42e-6, saved_end 0.00e+0, saved_span 0.00e+0, saved_log_p 0.00e+0, unit_end 7.77e-16, unit_span 3.44e-15, unit_log_p 1.95e-14
+document 30: 5 rows; end v18 0.4706 replay_v18 0.4417 h129_unit 0.4417 h129_off 0.5323 h129_copied 0.8609 d_copied 0.4731 h128_copied 0.7980
+document 31: 4 rows; end v18 0.3232 replay_v18 0.3860 h129_unit 0.3860 h129_off 0.5976 h129_copied 0.7024 d_copied 0.4833 h128_copied 0.6790
+signature h129_copied - v18: 0.7816 - 0.3969 = 0.3847 [0.3792, 0.3903] over 2 documents PASSES
+guardrail fixed_frame_unassisted_gold_role_span_probability: 0.1071 - 0.0712 = 0.0359 [0.0302, 0.0416] over 2 documents holds
+guardrail fixed_frame_placed_complete_gold_event_log_probability: -10.9287 - -12.3202 = 1.3914 [1.2810, 1.5018] over 2 documents holds
+h129_off - v18 end: 0.5650 - 0.3969 = 0.1681 [0.0617, 0.2744] over 2 documents
+h129_off - v18 span: 0.0680 - 0.0712 = -0.0032 [-0.0111, 0.0048] over 2 documents
+h129_off - v18 event: -12.0737 - -12.3202 = 0.2464 [-0.3394, 0.8322] over 2 documents
+d_copied - v18 end: 0.4782 - 0.3969 = 0.0813 [0.0026, 0.1601] over 2 documents
+d_copied - v18 span: 0.0668 - 0.0712 = -0.0044 [-0.0148, 0.0060] over 2 documents
+d_copied - v18 event: -12.3547 - -12.3202 = -0.0345 [-0.7980, 0.7291] over 2 documents
+h128_copied - v18 end: 0.7385 - 0.3969 = 0.3416 [0.3274, 0.3558] over 2 documents
+h128_copied - v18 span: 0.0867 - 0.0712 = 0.0154 [0.0125, 0.0184] over 2 documents
+h128_copied - v18 event: -10.6554 - -12.3202 = 1.6647 [1.6167, 1.7128] over 2 documents
+h129 copied - off: 0.7816 - 0.5650 = 0.2167 [0.1048, 0.3286] over 2 documents
+h129 copied - h128 copied: 0.7816 - 0.7385 = 0.0431 [0.0234, 0.0628] over 2 documents
+h129 copied - d copied: 0.7816 - 0.4782 = 0.3034 [0.2191, 0.3877] over 2 documents
+beyond band: v18 0.0966 h129_unit 0.0966 h129_off 0.1282 h129_copied 0.0445 d_copied 0.0931 h128_copied 0.0719

@@ -1,0 +1,340 @@
+{
+  "id": "H023-self-evidence-feedback",
+  "created": "2026-11-14T09:24:00Z",
+  "status": "killed",
+  "claim": "At one fixed capacity-run checkpoint, removing own-field circuit soft evidence only after input depth two improves the later fixed-target gold likelihood trajectory. This diagnoses the total inference effect of that evidence; it does not establish a replacement mechanism or independently hold downstream query and graph signals fixed.",
+  "mechanism": "Evaluation-only arms: baseline four steps at forty proposal draws per step; own-field soft circuit strength zero at actual input depth at least two; the same at depth at least one; one step with one hundred sixty draws. Exact supplied fields, query mixture formulas, graph communication, learned visibility, all saved parameters and EMPTY-depth unaries are unchanged. Arms two and three are evaluation-only ablations to measure where the step three-four likelihood drop comes from. They are NOT a proposed mechanism and nothing in this tier proposes weakening D3. They execute only in an isolated evaluator and never in training or production configuration. The switch-off default must reproduce pre-change extraction exactly. All diagnostic switches are deleted after the verdict.",
+  "signature": [{"metric":"fixed_target_gold_log_p","step":4,"direction":"up","min_effect":0}],
+  "guardrails": [],
+  "confounders": [
+    "Ablating evidence changes later predictions, hence later query and graph inputs despite unchanged query and graph code. The depth-two step-three comparison has the same input state; step four measures propagated total trajectory effects.",
+    "Native54 contains53 canonical-document clusters and only two ReDocRED documents; the frozen40 cohort overlaps native54. Report populations and sources separately, never treat all exposures as independent.",
+    "Unknown endpoints and pairs remain unjudged even on ReDocRED. Report emitted and unjudged facts and deduplicated right, wrong, missed counts; do not equate judged-only F1 with precision over every emission.",
+    "One checkpoint and paired document bootstrap do not measure training or checkpoint uncertainty. The26-checkpoint observed spread is descriptive baseline noise, not independent replications and not a same-checkpoint numerical tolerance.",
+    "One step with160 draws matches total proposal draws, not circuit or end-to-end compute. Baseline step two is the K2 candidate but has no independently measured standalone latency."
+  ],
+  "checkpoint_pin_rule": {
+    "registered_before_capture": true,
+    "selection": "First naturally produced saved checkpoint after this registration whose next_step is divisible by24 and whose already-computed production validation record is observed. No choice based on quality. Copy and verify every manifest file into a fresh isolated input directory; reject changing manifest bytes. Save the corresponding production validation record without rerunning training. If this rule was not committed before capture, discard that capture and take the first subsequent naturally validated checkpoint.",
+    "source": "/home/christos/dre-scratch/triplet-runs/soft-diffusion-20261113-capacity-6c30b3ea/run/latest",
+    "input": "/home/christos/dre-scratch/self-evidence-test-20261114/input",
+    "rule_must_not_change_after_quality_observation": true
+  },
+  "baseline_noise": {
+    "source": "/home/heefoo/Documents/code/diffusion-relation-extractor/.agents/mechanism-audit-2026-11-14/per-step-baseline.json",
+    "checkpoints": 26,
+    "updates": [5280,5880],
+    "mean_step_log_p": [-5.256416261510655,-5.1997307698922945,-5.410068588148435,-5.702331773140579],
+    "step_sample_sd": [0.2010519600287065,0.21990995188078036,0.261021136045812,0.2853126063373012],
+    "mean_adjacent_log_p_difference": [0.056685491618359535,-0.21033781825613956,-0.2922631849921437],
+    "adjacent_sample_sd": [0.045801145618364805,0.05197706110565318,0.03820129939478392],
+    "last_minus_first": {"mean":-0.44591551162992366,"sample_sd":0.11730736165112815,"minimum":-0.69550200735579,"maximum":-0.22245841792854382},
+    "saved_5832_paired_log_p_ci95": [-0.6873842283591572,-0.21082851814680087],
+    "saved_5832_paired_f1_ci95": [-0.04086754357212198,0.0550966889604475]
+  },
+  "decision_plan": {
+    "primary": "Native54 depth-at-least-two arm minus baselineK4 at step four, fixed complete gold identities and first-step slots, signed sum logP divided by fixed target count. A95% paired canonical-document bootstrap interval with lower endpoint greater than zero is measurable improvement; otherwise no measurable effect and KILLED. min_effect stays zero: no absolute quality threshold. Report effect alongside26-checkpoint spread; do not use checkpoint drift as an arm difference because every comparison uses identical weights and machine.",
+    "same_input_readout": "Depth-at-least-two step three is the cleaner same-input-state effect and is reported separately from total step-four trajectory.",
+    "secondary": "Depth-at-least-one is secondary and cannot rescue failed primary. Run and report every arm on frozen40 too, especially one-step160-draws; no selection of whichever cohort or timing cutoff happens to win.",
+    "invalid": "Abort before publishing contrasts on failed baseline reproduction, default-output parity, changed target identities or first-step assignments, missing or nonfinite gold likelihood, or missing documents. Never replace unavailable likelihood with zero.",
+    "reproduction": "Corrected admission: same corrected evaluator and restored5904 baseline for every arm; prior exact fixed-input prechange default proof is reused. Historical live-production mismatch remains visible, not an unsupported bitwise gate. Immutable input/model/document/goldtarget/assignedslot identities stay exact; derived prefix differences are reported quantitatively without tolerance inflation.",
+    "execution": "One registered runner batch on the training host, sharing cached baseline actions to minimize one production pause. No model inference before committed registration and tool extension. decide.mjs computes verdict; no manual replacement verdict."
+  },
+  "planned_comparisons": [
+    "Pre-change evaluator versus switch-off evaluator on frozen40: exact default-output parity, no utility verdict.",
+    "Native54 baseline reproduction against the pin's saved production validation.",
+    "Native54 baselineK4 versus depth-at-least-two at step four: primary.",
+    "Frozen40 baselineK4 versus depth-at-least-two at step four: separate diagnostic.",
+    "Native54 and frozen40 baselineK4 versus depth-at-least-one: secondary.",
+    "Native54 and frozen40 baselineK4 versus one-step160-draws, with first-step and last-step comparisons and matched emitted-count right/wrong diagnostics where selected rows allow them.",
+    "Baseline step two as K2 candidate: two head calls/eighty draws rather than four/one hundred sixty, with measured prefix timing only if available."
+  ],
+  "checkpoint_pin":{"step":5904,"registration_commit":"01cbf87ee6c469129ddbef3674d30a3afc6e1ddc","registration_time":"2026-11-14T09:24:00Z","captured_at":"2026-11-14T09:25:47.421Z","manifest_sha256":"0cd1adc42f31a87ce386f7508ba31baa7967d756271192e430db7db22384c224","model_sha256":"99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3","production_validation":"/home/christos/dre-scratch/self-evidence-test-20261114/baseline-production-original.json","original_failed_reference":"/home/christos/dre-scratch/self-evidence-test-20261114/baseline-production.json","full_bundle_bytes":1365665134},
+  "execution_pins":{"source_commit":"c41d8f22","evaluator_sha256":"1a07afa046c3fea059ea17d5694c163a973ff399217218e0e137fa47959237ec","prechange_evaluator_sha256":"50f90e743844362b9d846ab68effc9cd706c0afc25b2f27030d33ad3f6553e52","evaluation_group_sha256":"b9c79bd8deaf6332c17583f41d66b07f542b61b3268ef340a202d39f192c9d6a","wrapper_sha256":"fa5b8bb547b2fc2b43b3945e5563775379dd6b7c4b7d34cb20a95bfee0e73ac7","group_specification":"/home/christos/dre-scratch/self-evidence-test-20261114/evaluation-group-paired.json","production_reference_sha256":"2b1b23ac06f2142fc001077918dc69f7ba811b4c054fef55fb47eff0aee5f003","reused_default_proof_sha256":"16d0170c0159808b04ac3fee451bb2bfc66e408fe2a818061708a08fd0ee1612","reused_default_proof_evaluator_sha256":"c6a73dae8df0424997b3cc3537f81e5ae96b47f882bcd9a437bcc4c4d9b27e7b","frozen40_manifest_sha256":"9674902a88fa0f0876e36bb100afbf1819011a3775e04706624420d7dff5a386","first_record_manifest_sha256":"0e8d8f84745e21ad5a3c3337e1e94f5fd489cff27acc8fd007e6e03333c12579"},
+  "execution_plan":{"cohorts":["native54","frozen40"],"arms":["baselineK4draws40","zero-own-evidence-input-depth-at-least-two","zero-own-evidence-input-depth-at-least-one","K1draws160"],"remaining_windows":1,"candidate_evaluations":2,"same_process":"Six published scientific reports are reused unchanged; only two missing K1draws160 cohort evaluations run, each through the ordinary evaluator/registered runner. One head/circuit per document; all160stratified draws sampled once, then appended as four40-item slices. No full rerun.","runner":"Use --service-owned-by-caller, real inactive guard and no automatic restart. Baselines and variants use this same corrected evaluator/restored5904 checkpoint. Historical live-process equality is not an admission gate; preserve all measured drift. Immutable model/document/goldtarget/assignedslot identities remain hard; derived prefix facts/probabilities are retained and quantitatively reported, not required bitwise equal.","estimated_gpu_window":"About45-75minutes or more; observed evaluator native54 mode345seconds versus production115seconds, older frozen40 mode570.26seconds. No arbitrary pause cap. All builds and reference repair finish before GPU work; no duplicate baseline or optional diagnostic evaluation."},
+  "authorization_history":[{"decision":"Initial temporary D3/D6 ablations and registered production pause approved2026-11-14","owner_words":"you have full authorization ignore the critique it is underperforming"},{"decision":"A proposed split temporarily restricted the first run to native54 and imposed12minutes; frozen40 was held. No inference or pause occurred under that plan."},{"decision":"The owner explicitly withdrew the12minute cap and authorized bothcohorts/allarms before inference. This combined one-pause plan replaces the split while retaining its history.","date":"2026-11-14","owner_words":"I didn't upproved upt to 11.54 minutes, i gave you full authorization"}],
+  "reference_correction":{"date":"2026-11-14","failed_registration_commit":"f7645f0072db23a9576c565f450e444950c2ca75","first_attempt":{"outcome":"infrastructure failure; no scientific verdict","default_tartu1_parity":"passed","native54":"54/54 evaluated; complete per-step count/F1 curve matched, then first readout equality failed; actual report was discarded","unrun":"all six variants and full frozen40 baseline","pause_minutes":10.370033333333334,"production_resumed_at":"2026-11-14T10:04:51.710Z","advancing_step":5932,"evidence":"/home/christos/dre-scratch/experiments/evidence/H023-self-evidence-feedback/attempt-1"},"diagnosis":"The capture script parsed then JavaScript-reserialized the original production JSON. Rust f64 -0.0 became integer0; exact serde_json::Value equality necessarily failed for all four zero-target KLUE gold sums. Complete CPU comparison found87 same-value numeric-type differences across720813 scalar leaves and zero mathematical changes. Original-versus-reencoded first-KLUE identity and all97 selected rows match exactly; this is NOT evidence that lost candidate rows matched.","raw_reference":{"path":"/home/christos/dre-scratch/self-evidence-test-20261114/baseline-production-original.json","sha256":"2b1b23ac06f2142fc001077918dc69f7ba811b4c054fef55fb47eff0aee5f003","line_number":680,"byte_offset":486260997,"bytes":19270938},"failed_reference":{"path":"/home/christos/dre-scratch/self-evidence-test-20261114/baseline-production.json","sha256":"1e787782bab7f0d2dcb1570fcd320b2c002697bd31815adb792cc1b894a19e7a","preserved_unchanged":true},"same_comparison":"Only raw-byte reference preservation and failure diagnostics are repaired; pin5904, weights, documents, seeds, switches, targets, signature, bootstrap and all exact reproduction guards remain unchanged. No tolerance or differing field is removed.","failure_evidence":"Every production/default/prefix/trajectory parity failure creates a timestamped create_new sibling envelope with eligible_for_experiment_decision:false, full actual/reference evidence, original error and typed field differences where production reference permits them. Never a successful report.","checks":"The six narrow CPU regressions already passed and stand; no suites, repeated checks or extra audits will run. The original default-path proof is reused by owner instruction; only necessary corrected baseline and registered scientific arms/cohorts remain.","target_vector_limit":"Original production DiffusionDocument stores selected rows and per-step gold sum/count, not per-target IDs/slots/logP vectors. New actual failure evidence retains those vectors without inventing absent reference vectors."},
+  "owner_held_stop":{"owner_words":"do not resume production prioritize the experiment","date":"2026-11-14","stopped_at":"2026-11-14T10:32:49.117Z","service":"dre-shared-scorer-20261101.service","observed_state":"inactive/dead; MainPID0","saved_next_step":5953,"saved_manifest_sha256":"414f84c8e00078a660165211d9f92a81772244a0fda37387f14166462b1313e7","automatic_resume":false,"scope":"Owner-requested hold through this corrected experiment and subsequent pending GPU work; supersedes earlier restart/resumption instructions.","record":"/home/christos/dre-scratch/self-evidence-test-20261114/production-held-stop.json"},
+  "paired_admission_correction":{"date":"2026-11-14","supersedes":"Historical live-to-restored exact-output admission only; original registration and failed artifacts remain preserved.","reason":"Live production and restored5904 same-input reports agree in all54 document identities and per-step counts/F1 but differ in8sampledselectedfacts (12span/predicate fields);51025sameidentityrows have maximumprobabilitydrift2.6272319e-5 andlogPdrift2.6369095e-4. Goldmeanstep1-4delta[-6.03120605e-8,-3.76393856e-7,-4.69159426e-7,-1.25110046e-6]. The.0392569maximumprobabilitydifference compares different selectedevents, notsame-eventnumericdrift.","prechange":"Existing prechange --cohort is strictly EnglishReDocRED only; noexactnative54 replaymode. Noadapterbuilt. Existing Tartu1 defaultsourceproof stands.","admission":"Use a fresh baseline inside the one normal registered run under the SAME corrected evaluator/restored5904 model/runtime as all variants. No separate capture or extra variants. Retained failure actual remains inadmissible; metadata never pretends it originally passed.","immutable":"Model/checkpoint bytes, document/corpus identity, sourcepolicy,registeredseeds, completegoldtargetIDs andfirst-stepassignedslots must match exactly; fail on mismatch.","derived":"Early-prefix selectedfacts/counts/probabilities are sampled-derived diagnostics, not immutableinputs. Retain and report quantitative paired differences without arbitrary tolerance or unsupported bitwise-output requirement.","historical_evidence":"/home/christos/dre-scratch/self-evidence-test-20261114/retained-baseline-differences.json; /home/christos/dre-scratch/self-evidence-test-20261114/selected-event-versus-numeric-drift.json; /home/christos/dre-scratch/self-evidence-test-20261114/baseline-production-original.json.failed-production-reproduction-1794653128-466989065-2691720-0.json","scientific_status":"No treatment evaluated, no decide.mjs verdict yet; source switches retained until actual verdict and cleanup."},
+  "draw_batch_correction":{"failed_job":7,"reason":"GpuPool append per-call new<=TRIPLET_DRAWS(40), despite existing totalcapacity162. Both K4baselines and both depth arms on bothcohorts completed normally before this arm4integration panic.","reference_evaluator_sha256":"dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd","baselines":{"native":{"sha256":"09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760","evaluator_sha256":"dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd","model_sha256":"99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3","cohort_sha256":"28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445","path":"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json"},"redocred":{"sha256":"d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228","evaluator_sha256":"dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd","model_sha256":"99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3","cohort_sha256":"3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f","path":"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json"}},"repair":"Keep the single160-stratum sampling call and its original seed/step/doc/logicalslot/globaldraw coordinates. Append resultingpacket slices0:40,40:80,80:120,120:160 to unchanged40-per-callpoolAPI; no resampling, no RNGrestart, no clamp, no additional circuit step. Default/training40path unchanged.","verification":"Only narrowCPUsource/RNGedge check passed; CUDAreleasebuild passed. No suites or completedGPUevaluations rerun.","evaluator_revision":"Only this sampler-edge corrected evaluator may compare its K1draws160 outputs with pinned complete baseline reports from prior evaluator. Report headers are not rewritten; actualold/newimage hashes declared, model/doc/goldtarget/assignedslot checks remain hard.","completed_primary":{"verdict":"KILLED","decision":{"id":"H023-self-evidence-feedback","test_index":0,"tier":2,"verdict":"KILLED","reasons":["signature[0] fixed_target_gold_log_p: 95% CI does not exclude zero in the predicted direction"],"cohort_sha256":"28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445","n_documents":53,"bootstrap":{"resamples":2000,"seed":20261106,"confidence":0.95,"unit":"canonical_document","interval":"percentile","zero_denominator":0},"signature":[{"metric":"fixed_target_gold_log_p","sources":[],"direction":"up","control":-5.306086434044093,"treatment":-5.256529388624773,"point_estimate":0.049557045419319934,"ci95":[-0.1543521607472717,0.25039146882123015],"n_documents":51,"step":4,"treatment_step":4,"aggregation":"sum training_joint_log_p / fixed gold targets","bootstrap_population":"target-bearing canonical documents; repeated exposures stay in one cluster","min_effect":0,"passed":false,"reasons":["95% CI does not exclude zero in the predicted direction"]}],"guardrails":[],"entry_commit":"6cc69774bef0087090684340c0b42f5cff66d193","entry_sha256":"a6a53f0aa966cf1492568529b6d6d0bf01b632230718eb086a197b6d49544b4f","report_inventory":{"control":{"sha256":"09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760","evaluator_sha256":"dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd","model_sha256":"99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3","cohort_sha256":"28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"},"treatment":{"sha256":"7dbf039fcf499101b358bac0d29b0fba86ae10c22cc2ab0fe737e9cbab23a3c6","evaluator_sha256":"dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd","model_sha256":"99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3","cohort_sha256":"28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"}},"reports":{"control":"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json","treatment":"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-depth2.json"},"decided_at":"2026-11-14T11:36:38.820Z"},"secondary_decision_paths":["/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/decision-test-1.json","/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/decision-test-2.json","/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/decision-test-3.json"]},"pending":[4,5],"batch":"/home/christos/dre-scratch/self-evidence-test-20261114/batch-draws.json"},
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "differs": [
+        "settings"
+      ],
+      "signature": [
+        {
+          "metric": "fixed_target_gold_log_p",
+          "step": 4,
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "report_identities": {
+        "control": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3"
+        },
+        "treatment": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3"
+        }
+      },
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json",
+        "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-depth2.json",
+        "sha256": "7dbf039fcf499101b358bac0d29b0fba86ae10c22cc2ab0fe737e9cbab23a3c6"
+      },
+      "purpose": "PRIMARY: native54 depth2 step4 total trajectory; report step3 and early-prefix quantitative differences separately. Paired restored baselines admitted under registered correction, never disguised as historical live parity. Immutable inputs/goldtargets/assignedslots are hard gates."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0
+      ],
+      "differs": [
+        "settings"
+      ],
+      "signature": [
+        {
+          "metric": "fixed_target_gold_log_p",
+          "step": 4,
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "report_identities": {
+        "control": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3"
+        },
+        "treatment": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3"
+        }
+      },
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json",
+        "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-depth2.json",
+        "sha256": "815b30f2622bc62e59ec3947a91ebe90995f4e9cc504df6083d772ae0bff62a2"
+      },
+      "purpose": "Secondary redocred-depth2; cannot rescue primary test0. Cost charged once to the shared inference group, never counted as free inference."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1
+      ],
+      "differs": [
+        "settings"
+      ],
+      "signature": [
+        {
+          "metric": "fixed_target_gold_log_p",
+          "step": 4,
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "report_identities": {
+        "control": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3"
+        },
+        "treatment": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3"
+        }
+      },
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json",
+        "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-depth1.json",
+        "sha256": "a77170a67d66b5a399399d37417d1d337f140084adbddf08fee8ca49c1c2ad23"
+      },
+      "purpose": "Secondary native-depth1; cannot rescue primary test0. Cost charged once to the shared inference group, never counted as free inference."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2
+      ],
+      "differs": [
+        "settings"
+      ],
+      "signature": [
+        {
+          "metric": "fixed_target_gold_log_p",
+          "step": 4,
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "report_identities": {
+        "control": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3"
+        },
+        "treatment": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3"
+        }
+      },
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json",
+        "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-depth1.json",
+        "sha256": "51a1bcb8f2c8ebe735ad09db48bc1413ad6b78aa16a9ac40af7584c168599929"
+      },
+      "purpose": "Secondary redocred-depth1; cannot rescue primary test0. Cost charged once to the shared inference group, never counted as free inference."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 10,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "differs": [
+        "settings",
+        "evaluator"
+      ],
+      "signature": [
+        {
+          "metric": "fixed_target_gold_log_p",
+          "step": 4,
+          "treatment_step": 1,
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "report_identities": {
+        "control": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+          "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd"
+        },
+        "treatment": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+          "evaluator_sha256": "1a07afa046c3fea059ea17d5694c163a973ff399217218e0e137fa47959237ec"
+        }
+      },
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json",
+        "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H023-self-evidence-feedback/test-4/treatment/report.json",
+        "sha256": "2f34db73e47b54e6559210562354351d37a8617c8fe4b9b8ed30e2c7ce4405f1"
+      },
+      "purpose": "Secondary native-draws; cannot rescue primary test0. Cost charged once to the shared inference group, never counted as free inference."
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 15,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "differs": [
+        "settings",
+        "evaluator"
+      ],
+      "signature": [
+        {
+          "metric": "fixed_target_gold_log_p",
+          "step": 4,
+          "treatment_step": 1,
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "report_identities": {
+        "control": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+          "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd"
+        },
+        "treatment": {
+          "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+          "evaluator_sha256": "1a07afa046c3fea059ea17d5694c163a973ff399217218e0e137fa47959237ec"
+        }
+      },
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json",
+        "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H023-self-evidence-feedback/test-5/treatment/report.json",
+        "sha256": "ec898e5008bfd93c3c1cfe3308c53774b8b0714c90e2cf1d545ad4c2c16a0684"
+      },
+      "purpose": "Secondary redocred-draws; cannot rescue primary test0. Cost charged once to the shared inference group, never counted as free inference."
+    }
+  ],
+  "followup_tiers": [
+    {"tier":3,"candidate":"Learn per-input-depth evidence strengths, using the existing EMPTY-depth indexing pattern; retain strength times visibility and state-as-circuit-evidence. No implementation before cheap-tier survival and owner confirmation. Compare matched continuations and multiple checkpoints, not one training endpoint."},
+    {"tier":3,"candidate":"Store the belief computed without that field's own previous evidence, while retaining the stored soft state as circuit evidence on the next call and retaining strength times visibility. This changes which belief is stored, not removal of own-field evidence. No implementation before survival and owner confirmation."},
+    {"tier":3,"candidate":"Raise the share of all-hidden own-prediction training draws while retaining corrupted-state denoising and wrong/soft gold targets. No implementation before survival and owner confirmation."}
+  ],
+  "followup_contract_stop": "If any actual followup would stop conditioning a field's circuit evidence on that field's soft state, state that plain sentence naming D3 and its sources and stop for the owner's yes; this diagnostic exception does not approve such a mechanism.",
+  "review": {
+    "status":"approved",
+    "critic_verdict":"revise",
+    "technical_recheck":{"status":"approved","date":"2026-11-14","notes":"Independent read-only re-review of the frozen entry, signed metric and implemented evaluator found no concrete run-invalidating defect or mandatory fix. Original critic_verdict remains revise; this technical approval does not expand the owner exception. Shared-process execution is reviewed separately before launch."},
+    "shared_process_review":{"status":"approved","date":"2026-11-14","scope":"One prechange proof and nine ordinary candidate evaluations, with pinned binaries/checkpoint/specification; hard default and production parity before variants; completed real reports and unchanged argument matching. No mandatory execution-design fix found. Does not certify runtime parity or expand original approval."},
+    "notes":"Independent falsification review identified temporary D3/D6 departure, unsafe concurrent production evaluation, trajectory rather than direct attribution, unchanged fixed-target identities and signed metric support missing from decide.mjs. Retained same-input-state step-three contrast, step-four total effect, secondary depth-one unable to rescue primary, explicit signed metric and source/cohort limitations. Original review remains revise, not relabelled as independent approval. Exact review is in ignored .agents/critic-review.txt.",
+    "admission_basis":"Owner override, not independent critic approval. critic_verdict remains revise. The owner explicitly authorized these diagnostic arms and one production pause on2026-11-14.",
+    "owner_override":{"date":"2026-11-14","words":"you have full authorization ignore the critique it is underperforming","scope":"Only this entry's two throwaway evaluation-only D3/D6 ablations and one registered runner production pause. Ends when this run finishes. No training, mechanism, deployment or production-source change."}
+  },
+  "decision": {
+    "verdict": "KILLED",
+    "basis": "Registered decide.mjs primary test0: native54 depth>=2 step4 fixed-target gold logP delta+0.049557045419319934,95%CI[-0.1543521607472717,0.25039146882123015]. No measurable improvement under the registered rule. Neither a secondary arm nor a single-cohort result rescues this primary.",
+    "computed_decisions": "experiments/results/H023-self-evidence-feedback.json",
+    "human_report": "experiments/results/H023-self-evidence-feedback.md",
+    "complete_measurements": "experiments/results/H023-self-evidence-feedback-measurements.json",
+    "completed_evaluations": 8,
+    "finished_at": "2026-11-14T12:25:19.755Z",
+    "cleanup": "All disposable evaluator switches, mechanisms and callers removed; all crates/ and src/ files restored to c3808d27. The160-draw append repair has no remaining caller and was removed too. No merge, deployment, production-source copy or followup tier.",
+    "exception": "Temporary D3/D6 approval ended with this run; see closed approved-deviation record.",
+    "production": "Owner-held inactive/dead MainPID0 saved5953; no automatic restart. Owner instruction superseded the original active/advancing requirement.",
+    "limitations": "One restored5904 checkpoint; document bootstrap not checkpoint uncertainty; historical live output not reproduced exactly and drift preserved. K2 standalone latency and per-arm peak GPU memory unmeasured.",
+    "recommendation": "Do not adopt evidence removal or any followup. Keep deployed default unchanged. K2 is a future cost/quality candidate, not an approved default: highest observed fixed-target likelihood in both cohorts and2calls/80draws, but native F1/right count lower and standalone latency unmeasured. K1x160 does not recover ReDocRED K4 quality despite matched proposals."
+  }
+}

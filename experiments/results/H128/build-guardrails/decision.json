@@ -1,0 +1,9 @@
+{
+ "entry": "H128-pair-term-keeps-the-end-transition",
+ "test": 3,
+ "status": "NOT_MEASURED",
+ "documents_scored": [
+  16
+ ],
+ "guardrails": null
+}

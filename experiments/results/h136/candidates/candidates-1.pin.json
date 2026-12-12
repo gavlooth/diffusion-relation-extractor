@@ -1,0 +1,9 @@
+{
+  "label": "h136 candidates log-only, uncommitted on 71cc4dbb",
+  "mode": "candidates",
+  "processes": "a1 a2 a3 a4",
+  "bundle": "/home/christos/dre-scratch/experiments/dense-label-validation/bundle-a",
+  "manifest": "11ce37d702ffcfe467b5d701b01a335e50e33eb529d04dcf59216e4852addc7f",
+  "library_tests": "/home/christos/dre-scratch/experiments/work/h136-pkg/bin/library-tests",
+  "library_tests_sha256": "0eaeaee16e0310add1d2d4e23c135ea85bf2d65b58d8d2d15d3e7a2be581d439"
+}

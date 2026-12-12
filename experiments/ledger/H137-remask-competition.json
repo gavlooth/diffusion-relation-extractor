@@ -1,0 +1,96 @@
+{
+  "id": "H137-remask-competition",
+  "created": "2026-12-05T00:00:00Z",
+  "status": "killed",
+  "pipeline": "dedicated",
+  "requested_by": "Main, 2026-12-05: diagnose re-mask competition from launch a, register a structure to change, code facts and CPU/offline numbers only; no build or GPU before one critic pass.",
+  "base": "Branch re-mask-competition off training-line-next 71cc4dbb (worktree ~/Documents/code/dre-h137). Source: dense-label-validation/launch-a/frames/validation/a, indices 2-17 (16 documents x 4 trajectories), snapshot 10458, seed 20261015. No H137 build or GPU run.",
+  "claim": "In launch a, 589 exact-span duplicates were preceded by a twin-field re-mask before duplicate completion, versus 315 drawn in the same call as their twin. These are temporal associations, not causes; graph-off also did not detect a duplicate-share change. On the recorded calls, the two-family counterfactual neither reduces re-masks nor establishes a quality gain. H137 makes no ranking change.",
+  "mechanism": "Offline diagnosis and call-local counterfactual only. At a nonterminal reverse call H is the predicted fields already held and S the selected candidates after the dependence decision. The code sorts H∪S by descending held-row / candidate score, held first on ties then field order, keeps the first |H|, re-masks held fields outside those places, and commits every field in S, including candidates below the cutoff. The replay ranks relation and pointer endpoint fields separately, retaining each family's held-first tie order and |H_family| places. On saved calls it changes 669 baseline re-masks to kept, causes 681 baseline-kept fields to be re-masked, and raises total call-local re-masks from 6,481 to 6,493. This is not a downstream simulation. A family with held predictions and no same-family selected candidate cannot be revised by another family; it conflicts with the owner's revisability rule. The critic pass and observed replay reject this candidate. No build, GPU launch, or training is authorized.",
+  "code_facts": {
+    "a_extraction_rule": "src/reverse.rs:169-175 states due hidden fields persist until commit and re-mask only for a committing candidate. The call draws once from the conditioned joint (:182-186), marks hidden fields due by stored reveal level or all at last (:188-205), bypasses ordinary ranking on the terminal call and commits all marks (:208-213), then scores proposals and held fields (:215-224). Every due mark is a candidate (:225-230); δ is evaluated on the draw condition and candidates with δ < τ commit, with a minimum-δ fallback if none qualifies (:231-246). X25 is explicitly labelled a project design, not an owner-approved choice: held predictions and selected candidates are ranked together, held first on ties, by score then field order; the top |H| held places remain visible, lower held fields are removed and recorded as remasked (:247-267). Every selected candidate commits even below the place cutoff (:268-269). src/extract.rs:561-627 obtains held rows, runs reverse_call twice (first on a copy to collect δ requests, then with answers) and keeps the result. For each re-masked field it writes that call's held-row leave-one-out soft marginal (:629-649); MaskedState::remask clears only the predicted reveal and rejects supplied fields (crates/dre-relations/src/field_state.rs:398-403).",
+    "b_scores_and_temperature": "crates/dre-relations/src/chain_queries.rs:619-653 scores each proposed value by its conditional event log probability and each held value by the held-row leave-one-out log probability (the current held law minus the same law with that field hidden). Extraction uses configured decoding temperature (src/extract.rs:857); terminal_slot records show 0.1 for launch a. Scores are circuit-derived, but the mixed ranking, held-place count and tie policy are code choices. Saved logs expose held and selected scores, not every intermediate drawn value.",
+    "c_training_rule": "Training exposure calls src/extract.rs::refinement_calls from src/train/production_triplet.rs:845, after a detached denoising pass at config.guidance.decoding_temperature (:826-845). The own-trajectory branch is selected at REGISTERED_OWN_PROBABILITY = 0.5 (src/train/production_loop.rs:151-152; production_triplet.rs:591-595, :704-706); those own rows see the same H∪S competition and remask state transition as extraction. Forward-corrupted rows carry clean gold survivors and are not themselves a reverse rollout. Re-masking outcomes are not a separate classifier target; they alter later own-trajectory states and affect the denoiser/circuit objective.",
+    "d_source_and_owner": "docs/references/soft_diffusion.md:11-13 identifies S1 (Hersche et al., §2.1 Eq. (2), §3.1 Eq. (3), §3.2 Algorithm 1) and S2 (Codpula, Eq. (7), (10), (11), §5 Eq. (12), App. E). S1 Eq. (2) gives forward corruption and Eq. (3) a soft input for still-masked positions; neither specifies reverse re-mask probabilities/counts or ranks a held value against a proposal. S2 Algorithm 3 gives candidate width/commit behavior but no held-field re-mask. S0, docs/SPEC.md §6.5 (bootstrap commit 0e493054), names regret-remasking only as an annotation-overlay ablation, not a probability/count law. The owner's 2026-10-19 decision is 'Remasking (revision) is learned, not a fixed rule' (soft_diffusion.md:48-52); it requires revisability, not this particular rank. H110/X25 is a lead-selected design, not owner-approved, and docs/references/soft_diffusion.md:136-145 marks held-vs-selected competition as absent from S1/S2. Necessary adaptations: fields label immutable source text rather than generated tokens; preserve the owner's revisable annotation requirement. Extra choices absent from those sources: held-vs-proposal comparison, mixed score scale across heterogeneous supports, top-|H| places, every due mark as a candidate, every selected candidate committing below the cutoff, S2 δ threshold/fallback, and the slot-born terminal bypass.",
+    "e_offline_metrics": "experiments/tools/h137/offline.py reads saved launch-a frames (CPU-only); results/h137/offline.json records each call's revealed, re-masked and net fields, by-field re-mask counts, rank summaries, exact-span duplicate breakdown, family counterfactual and pooled returns. Nonterminal re-mask counts at calls 0-22 are 0,1,36,169,596,957,1000,977,828,720,501,344,190,87,36,15,7,5,2,5,3,1,1; call 23 terminally reveals 43 fields and performs no competition. Pooled: 18,831 field reveals, 6,481 remasks, net +12,350; 510 unique slots were fully held before a remask. Field totals: relation 1,981; subject start 1,173; subject end 1,239; object start 1,015; object end 1,073. Returns: 4,250 same-value, 1,103 changed-value and 1,128 unclassified. Of 1,306 exact-span terminal duplicates, 589 had a twin remasked before duplicate completion; first twin-remask counts: relation 200, subject start 99, subject end 90, object start 110, object end 90. H136's same-call count is 315.",
+    "f_return_fates_limit": "The return counters do not link events to slots or facts, so the exact number of fully-held slots that returned as the same whole fact, a different fact, or never is not identifiable. Pooled readouts contain 516 right-labelled fact keys seen before but absent on the last call; they are not slot/trajectory histories and cannot establish that those facts were held or lost specifically through re-masking. No fact-level causal count is asserted.",
+    "g_rank_scores": "For 6,481 re-masked fields, the nearest selected candidate with a strictly higher score has a median score margin of 0.0478 log units (p10 0.0021, p90 0.5107); held median score -0.2759, nearest-higher-candidate median -0.1844. The nearest-higher candidate has a different field type in 4,640/6,481 cases, but is cross-family in only 2,206/6,481 (1,105 relation→pointer and 1,101 pointer→relation); 4,275 are same-family. This is not the actual cutoff candidate, and does not establish a causal displacement or score-calibration problem. The call-local family replay gives 6,493 remasks instead of 6,481: 669 baseline-remasked fields are kept and 681 baseline-kept fields remasked. It does not simulate later states, terminal facts or quality.",
+    "h_duplicate_timing": "H136 measured graph-off duplicate-share change -0.004 [-0.032, +0.024], with slots born -1.19 [-3.69, +1.00]; this did not detect a graph-layer effect at that precision, and is not evidence that re-mask competition caused duplicates. The 589-versus-315 table records timing only: 225/226/138 twin re-masks before completion and 79/132/104 same-call twins by birth third. It is not causal attribution and has no per-trajectory opportunity denominator.",
+    "i_candidate_properties": "The relation/pointer-stratified rule makes a held family un-revisable whenever its selected candidate set is empty: no candidate from the other family could evict its held predictions. This fails the owner's revisability requirement; D2 and D5 are not satisfied. D7/D8 would be unchanged, and selected candidates would still commit below the cutoff, but those properties do not cure the D2/D5 conflict. No ranking change is adopted."
+  },
+  "contract": {
+    "D1": "Kept.",
+    "D2": "Not preserved by the tested family-stratified proposal: an empty same-family candidate set makes that family's held predictions impossible to evict. Current competition remains unchanged.",
+    "D3": "Kept: soft state remains the model input and circuit evidence.",
+    "D4": "Kept: no training or extraction change is adopted.",
+    "D5": "Not preserved by the tested family-stratified proposal for the same family-saturation reason as D2.",
+    "D6": "Kept: no training change or build in this entry.",
+    "D7": "Kept: cross-slot state and graph attention are unchanged.",
+    "D8": "Kept: all commits remain circuit draws.",
+    "D9": "Kept: the 16-document reference includes first/last calls.",
+    "D10": "Kept."
+  },
+  "candidates": [
+    {
+      "name": "S2 source form (reference only): commit candidates, no held-field competition",
+      "status": "not admissible",
+      "note": "S2 Algorithm 3 supplies candidate width/commit behavior, not held-field re-masking. Taken literally it removes later revision and violates D2/D5 and the owner's decision, so it is only a source comparison."
+    },
+    {
+      "name": "Family-stratified held-vs-selected rank",
+      "status": "rejected before build or GPU test",
+      "note": "The call-local replay increased remasks by 12 (669 fewer, 681 additional), and the rule prevents revision when a held family has no selected candidate. Only 34% of nearest-higher candidates are cross-family. No quality gain is shown; the proposal is not admissible under the owner revisability constraint."
+    },
+    {
+      "name": "S2 candidate-width places with revision retained",
+      "status": "alternative, not pursued",
+      "note": "Would delete the unbounded due-mark candidate set while retaining re-masking, but the variable-stop slot-born process has no defensible fixed M here. Medium scheduling cost; any later proposal needs matched extraction/training and a separate entry."
+    },
+    {
+      "name": "Learned per-held-field revision gate",
+      "status": "alternative, not pursued",
+      "note": "Would retain revision but adds a learned gate/rollout target and retraining; highest cost and risks learning from partial labels. No fixed probability or hand-set threshold is proposed."
+    }
+  ],
+  "weakness": "H136's duplicate timing counts are associations, not interventions. Launch-a frame logs cannot associate same/different return counters with fully-held facts or identify right held facts lost to specific remasks. The nearest-higher score is not the actual retention cutoff. H126 remains a warning against treating more candidate capacity as recall.",
+  "confounders": [
+    "The 16-document roster is a small cohort; these saved traces describe this launch only and do not establish generalization.",
+    "The graph-off run is a location diagnostic, not an isolated causal proof for individual duplicates.",
+    "The two-family replay changes calls locally and cannot predict later masks, terminal facts or score quality.",
+    "Terminal draw/readout facts do not recover per-call held values; fact-level return and loss outcomes are unavailable without new logging."
+  ],
+  "cost_estimate": "The offline replay ran CPU-only in 5.7 seconds on saved launch-a frames. No H137 build, GPU launch or training run occurred. The family-stratified candidate is rejected before any GPU test; current competition remains unchanged.",
+  "signature": [
+    {"metric":"right_facts_treatment_minus_unchanged_paired_document_bootstrap","direction":"up","min_effect":0},
+    {"metric":"distinct_facts_per_trajectory_treatment_minus_unchanged_paired_document_bootstrap","direction":"up","min_effect":0}
+  ],
+  "guardrails": [
+    {"metric":"wrong_minus_right_treatment_minus_unchanged_paired_document_bootstrap","direction":"not_up","tolerance":0,"scope":"all 16 roster documents; wrong/right facts use the same dense labels and terminal-call definition"}
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0.1,
+      "command": "CPU-only execution of experiments/tools/h137/offline.py on launch-a frames; saved as experiments/results/h137/offline.json",
+      "purpose": "Account per-call and pooled re-mask outcomes and replay the relation-versus-pointer rank on observed calls. No build, GPU run or training.",
+      "pass_rule": "Descriptive diagnostic only, not a quality or causal test. Report the observed remask changes and limitations. The replay produced 6,493 remasks versus 6,481 baseline, with 669 baseline evictions removed and 681 new evictions."
+    }
+  ],
+  "decision_rule": {
+    "command": "Use the CPU-only saved-frame replay documented in tests[0]; H137 is killed before any paired launch.",
+    "note": "The full-roster quality rule remains for a future owner-approved candidate but was not run and is not the basis for this decision. The critic identified that two-family ranking makes a family un-revisable when it has no selected candidate. The call-local replay increased remasks by 12, so this design is rejected; no end-to-end gain or loss is claimed. No build, GPU launch or training is authorized."
+  },
+  "open_risks": [
+    "The saved traces do not answer whole-fact same/different/never outcomes or identify right facts held then lost through re-masking; a later diagnostic would need per-slot field values before and after each re-mask."
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "One independent critic pass completed and applied. It rejected the causal interpretation, corrected the five-field vs two-family distinction and nearest-higher-candidate wording, exposed the family-saturation conflict with D2/D5, and reconciled the CPU replay. No build or GPU test."
+  },
+  "decision": {
+    "verdict": "KILLED",
+    "scope": "family-stratified ranking candidate only; current competition unchanged",
+    "reason": "The two-family call-local replay raises remasks by 12 and the proposal violates revisability when a family has no selected candidates. Duplicate timing does not establish causality or a quality benefit. No build, GPU launch or training."
+  }
+}

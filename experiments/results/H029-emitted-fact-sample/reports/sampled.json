@@ -1,0 +1,1910 @@
+{
+  "version": 1,
+  "evaluator_sha256": "2dd1e1469e33f59e22ba010e8729d3bf2c8bb955ecc5cbfbd99ad4db20c077eb",
+  "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+  "cohort": {
+    "sha256": "ffe8ef4143b67b6475af100f46ecffc0a8594c21c132d1aafb0ffe4a45ca523a"
+  },
+  "semantics": {
+    "evaluation_only": true,
+    "metric": "judged_sample_precision",
+    "population_sha256": "03dbd3277ef79bb49df2148fd4906bbc650a0504cccac913ae0e706a0a0db34f",
+    "verdicts_sha256": "ab6e98e92a5d0cf66f0be9f34dcd3b7d50ead7e59062db8304016f21baba25d8"
+  },
+  "judged_sample": {
+    "cells": [
+      {
+        "source": "klue",
+        "language": "ko",
+        "membership": "both",
+        "population": 38,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "klue",
+        "language": "ko",
+        "membership": "first_only",
+        "population": 28,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "klue",
+        "language": "ko",
+        "membership": "last_only",
+        "population": 124,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "ar",
+        "membership": "both",
+        "population": 155,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "ar",
+        "membership": "first_only",
+        "population": 162,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "ar",
+        "membership": "last_only",
+        "population": 330,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "de",
+        "membership": "both",
+        "population": 231,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "de",
+        "membership": "first_only",
+        "population": 210,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "de",
+        "membership": "last_only",
+        "population": 271,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "en",
+        "membership": "both",
+        "population": 204,
+        "sample_size": 4,
+        "supported": 2,
+        "unsupported": 2,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "en",
+        "membership": "first_only",
+        "population": 167,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "en",
+        "membership": "last_only",
+        "population": 301,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 3,
+        "uncertain": 1,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "es",
+        "membership": "both",
+        "population": 209,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "es",
+        "membership": "first_only",
+        "population": 206,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "es",
+        "membership": "last_only",
+        "population": 286,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "fr",
+        "membership": "both",
+        "population": 221,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "fr",
+        "membership": "first_only",
+        "population": 205,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "fr",
+        "membership": "last_only",
+        "population": 272,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "it",
+        "membership": "both",
+        "population": 212,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "it",
+        "membership": "first_only",
+        "population": 208,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "it",
+        "membership": "last_only",
+        "population": 287,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "zh",
+        "membership": "both",
+        "population": 170,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "zh",
+        "membership": "first_only",
+        "population": 175,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "redfm",
+        "language": "zh",
+        "membership": "last_only",
+        "population": 314,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ar",
+        "membership": "both",
+        "population": 133,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ar",
+        "membership": "first_only",
+        "population": 261,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ar",
+        "membership": "last_only",
+        "population": 355,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ca",
+        "membership": "both",
+        "population": 184,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ca",
+        "membership": "first_only",
+        "population": 364,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ca",
+        "membership": "last_only",
+        "population": 524,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "de",
+        "membership": "both",
+        "population": 211,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "de",
+        "membership": "first_only",
+        "population": 239,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "de",
+        "membership": "last_only",
+        "population": 281,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "el",
+        "membership": "both",
+        "population": 154,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "el",
+        "membership": "first_only",
+        "population": 207,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "el",
+        "membership": "last_only",
+        "population": 340,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "en",
+        "membership": "both",
+        "population": 236,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "en",
+        "membership": "first_only",
+        "population": 378,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 2,
+        "uncertain": 1,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "en",
+        "membership": "last_only",
+        "population": 602,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "es",
+        "membership": "both",
+        "population": 196,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "es",
+        "membership": "first_only",
+        "population": 297,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 3,
+        "uncertain": 1,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "es",
+        "membership": "last_only",
+        "population": 308,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "fr",
+        "membership": "both",
+        "population": 206,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "fr",
+        "membership": "first_only",
+        "population": 249,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "fr",
+        "membership": "last_only",
+        "population": 293,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "hi",
+        "membership": "both",
+        "population": 132,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "hi",
+        "membership": "first_only",
+        "population": 159,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "hi",
+        "membership": "last_only",
+        "population": 402,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "it",
+        "membership": "both",
+        "population": 207,
+        "sample_size": 4,
+        "supported": 3,
+        "unsupported": 1,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "it",
+        "membership": "first_only",
+        "population": 270,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "it",
+        "membership": "last_only",
+        "population": 295,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ja",
+        "membership": "both",
+        "population": 163,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ja",
+        "membership": "first_only",
+        "population": 200,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ja",
+        "membership": "last_only",
+        "population": 334,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ko",
+        "membership": "both",
+        "population": 143,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ko",
+        "membership": "first_only",
+        "population": 218,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 3,
+        "uncertain": 1,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ko",
+        "membership": "last_only",
+        "population": 470,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 3,
+        "uncertain": 1,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "nl",
+        "membership": "both",
+        "population": 212,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "nl",
+        "membership": "first_only",
+        "population": 217,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "nl",
+        "membership": "last_only",
+        "population": 288,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "pl",
+        "membership": "both",
+        "population": 199,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "pl",
+        "membership": "first_only",
+        "population": 289,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "pl",
+        "membership": "last_only",
+        "population": 307,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "pt",
+        "membership": "both",
+        "population": 231,
+        "sample_size": 4,
+        "supported": 3,
+        "unsupported": 1,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "pt",
+        "membership": "first_only",
+        "population": 401,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "pt",
+        "membership": "last_only",
+        "population": 461,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ru",
+        "membership": "both",
+        "population": 187,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ru",
+        "membership": "first_only",
+        "population": 237,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ru",
+        "membership": "last_only",
+        "population": 301,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "sv",
+        "membership": "both",
+        "population": 166,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "sv",
+        "membership": "first_only",
+        "population": 230,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "sv",
+        "membership": "last_only",
+        "population": 324,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "vi",
+        "membership": "both",
+        "population": 187,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "vi",
+        "membership": "first_only",
+        "population": 434,
+        "sample_size": 4,
+        "supported": 1,
+        "unsupported": 3,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "vi",
+        "membership": "last_only",
+        "population": 525,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "zh",
+        "membership": "both",
+        "population": 153,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 3,
+        "uncertain": 1,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "zh",
+        "membership": "first_only",
+        "population": 185,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "zh",
+        "membership": "last_only",
+        "population": 303,
+        "sample_size": 4,
+        "supported": 0,
+        "unsupported": 4,
+        "uncertain": 0,
+        "no_verdict": 0
+      }
+    ],
+    "baseline": [
+      {
+        "source": "klue",
+        "language": "ko",
+        "step": 1,
+        "right": 0,
+        "wrong": 0
+      },
+      {
+        "source": "klue",
+        "language": "ko",
+        "step": 4,
+        "right": 0,
+        "wrong": 1
+      },
+      {
+        "source": "sredfm",
+        "language": "ca",
+        "step": 1,
+        "right": 1,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ca",
+        "step": 4,
+        "right": 1,
+        "wrong": 0
+      },
+      {
+        "source": "redfm",
+        "language": "ar",
+        "step": 1,
+        "right": 1,
+        "wrong": 0
+      },
+      {
+        "source": "redfm",
+        "language": "ar",
+        "step": 4,
+        "right": 3,
+        "wrong": 0
+      },
+      {
+        "source": "redfm",
+        "language": "es",
+        "step": 1,
+        "right": 3,
+        "wrong": 0
+      },
+      {
+        "source": "redfm",
+        "language": "es",
+        "step": 4,
+        "right": 3,
+        "wrong": 0
+      },
+      {
+        "source": "redfm",
+        "language": "it",
+        "step": 1,
+        "right": 2,
+        "wrong": 0
+      },
+      {
+        "source": "redfm",
+        "language": "it",
+        "step": 4,
+        "right": 2,
+        "wrong": 0
+      },
+      {
+        "source": "redfm",
+        "language": "zh",
+        "step": 1,
+        "right": 4,
+        "wrong": 0
+      },
+      {
+        "source": "redfm",
+        "language": "zh",
+        "step": 4,
+        "right": 4,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ar",
+        "step": 1,
+        "right": 1,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ar",
+        "step": 4,
+        "right": 0,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "fr",
+        "step": 1,
+        "right": 6,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "fr",
+        "step": 4,
+        "right": 5,
+        "wrong": 0
+      },
+      {
+        "source": "redfm",
+        "language": "fr",
+        "step": 1,
+        "right": 7,
+        "wrong": 0
+      },
+      {
+        "source": "redfm",
+        "language": "fr",
+        "step": 4,
+        "right": 6,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ja",
+        "step": 1,
+        "right": 1,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ja",
+        "step": 4,
+        "right": 1,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ko",
+        "step": 1,
+        "right": 3,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ko",
+        "step": 4,
+        "right": 4,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "nl",
+        "step": 1,
+        "right": 9,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "nl",
+        "step": 4,
+        "right": 9,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ru",
+        "step": 1,
+        "right": 5,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ru",
+        "step": 4,
+        "right": 5,
+        "wrong": 0
+      },
+      {
+        "source": "redfm",
+        "language": "de",
+        "step": 1,
+        "right": 2,
+        "wrong": 0
+      },
+      {
+        "source": "redfm",
+        "language": "de",
+        "step": 4,
+        "right": 2,
+        "wrong": 0
+      },
+      {
+        "source": "redfm",
+        "language": "en",
+        "step": 1,
+        "right": 2,
+        "wrong": 0
+      },
+      {
+        "source": "redfm",
+        "language": "en",
+        "step": 4,
+        "right": 3,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "es",
+        "step": 1,
+        "right": 4,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "es",
+        "step": 4,
+        "right": 5,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "it",
+        "step": 1,
+        "right": 6,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "it",
+        "step": 4,
+        "right": 6,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "de",
+        "step": 1,
+        "right": 4,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "de",
+        "step": 4,
+        "right": 3,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "el",
+        "step": 1,
+        "right": 1,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "el",
+        "step": 4,
+        "right": 2,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "zh",
+        "step": 1,
+        "right": 5,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "zh",
+        "step": 4,
+        "right": 5,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "pl",
+        "step": 1,
+        "right": 3,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "pl",
+        "step": 4,
+        "right": 2,
+        "wrong": 0
+      },
+      {
+        "source": "redocred",
+        "language": "en",
+        "step": 1,
+        "right": 5,
+        "wrong": 13
+      },
+      {
+        "source": "redocred",
+        "language": "en",
+        "step": 4,
+        "right": 16,
+        "wrong": 43
+      },
+      {
+        "source": "sredfm",
+        "language": "hi",
+        "step": 1,
+        "right": 1,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "hi",
+        "step": 4,
+        "right": 0,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "sv",
+        "step": 1,
+        "right": 6,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "sv",
+        "step": 4,
+        "right": 7,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "vi",
+        "step": 1,
+        "right": 2,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "vi",
+        "step": 4,
+        "right": 2,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "pt",
+        "step": 1,
+        "right": 5,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "pt",
+        "step": 4,
+        "right": 5,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "en",
+        "step": 1,
+        "right": 4,
+        "wrong": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "en",
+        "step": 4,
+        "right": 6,
+        "wrong": 0
+      }
+    ]
+  },
+  "modes": {
+    "proposed_entities": {
+      "documents": [
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_dev_05754",
+          "record_sha256": "64f03780678a827a08f753738a03145f954729a0f9d859c8860f9ab64189582c",
+          "exposure": 0,
+          "counts": {
+            "tp": 0,
+            "fp": 1,
+            "fn_": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ca",
+          "id": "110379",
+          "record_sha256": "d45edd36f75d77e2eaa64240932874bd567ae5797de8bb8b3e86eba07eb165c9",
+          "exposure": 1,
+          "counts": {
+            "tp": 1,
+            "fp": 0,
+            "fn_": 2
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "ar",
+          "id": "1169039-0",
+          "record_sha256": "1f853bea9f1a57d9acd6fae16b33b79333fb6c01967fb4c79dbc2ff512225529",
+          "exposure": 2,
+          "counts": {
+            "tp": 2,
+            "fp": 0,
+            "fn_": 1
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "es",
+          "id": "6140030-0",
+          "record_sha256": "3d425664bd69e17ed41e74daeedae07ed48d6342301bb567d2fba151def75369",
+          "exposure": 3,
+          "counts": {
+            "tp": 2,
+            "fp": 0,
+            "fn_": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "it",
+          "id": "8954314-0",
+          "record_sha256": "dc0a8cc6000b2ed1824c9df89e372c914de76597b2644b882b500af7bc938868",
+          "exposure": 4,
+          "counts": {
+            "tp": 1,
+            "fp": 0,
+            "fn_": 1
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "it",
+          "id": "8993179-0",
+          "record_sha256": "bbaeecdbf4f4e71773eb4cf42d5b632570724b3d6d9aa9fb3f49e6d54743c447",
+          "exposure": 5,
+          "counts": {
+            "tp": 1,
+            "fp": 0,
+            "fn_": 1
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "zh",
+          "id": "282573-0",
+          "record_sha256": "34ca664289a7b58aaba4cf9c73b449e9f7d8e71862fa63d327aefaab7b619a9d",
+          "exposure": 6,
+          "counts": {
+            "tp": 1,
+            "fp": 0,
+            "fn_": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "zh",
+          "id": "1090572-0",
+          "record_sha256": "f7395fefd701a7e7a71fc10a5688da39df6216088eb56ea49ba41a383f337ed5",
+          "exposure": 7,
+          "counts": {
+            "tp": 3,
+            "fp": 0,
+            "fn_": 1
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ar",
+          "id": "6391274",
+          "record_sha256": "e858fbca18b737c693c308e8b40d72202f8b17ee44ff4360f4f7bf102af7b45a",
+          "exposure": 8,
+          "counts": {
+            "tp": 0,
+            "fp": 0,
+            "fn_": 6
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "fr",
+          "id": "6768798",
+          "record_sha256": "ea053c3f62729296c86f722428787caa26e859af549ff3ae7368a3a5fec6d32a",
+          "exposure": 9,
+          "counts": {
+            "tp": 3,
+            "fp": 0,
+            "fn_": 2
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "ar",
+          "id": "1169482-0",
+          "record_sha256": "0f7ff638949146f6f54d07273bffb1ae86d47cf6dec46376bed0de9219076c47",
+          "exposure": 10,
+          "counts": {
+            "tp": 1,
+            "fp": 0,
+            "fn_": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "fr",
+          "id": "13820463-0",
+          "record_sha256": "fbce67a0c4d34df52065c921c71f2e6a474f3f6ce170ddb99eed72dba4a7099c",
+          "exposure": 11,
+          "counts": {
+            "tp": 1,
+            "fp": 0,
+            "fn_": 1
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ar",
+          "id": "987366",
+          "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+          "exposure": 12,
+          "counts": {
+            "tp": 0,
+            "fp": 0,
+            "fn_": 6
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ja",
+          "id": "1697887",
+          "record_sha256": "8de2e05d69c4a93655e9ff32fc31d864581878e7a943aa128dc7e19807f46a21",
+          "exposure": 13,
+          "counts": {
+            "tp": 1,
+            "fp": 0,
+            "fn_": 2
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ko",
+          "id": "1796779",
+          "record_sha256": "ecd4d48723b1c4874323353c359ffdc1a4964be31025b6722d75cb337b60035e",
+          "exposure": 14,
+          "counts": {
+            "tp": 3,
+            "fp": 0,
+            "fn_": 2
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "nl",
+          "id": "5466118",
+          "record_sha256": "ea10f77336de51d9471869bd9fc6f074dd6cdf7939c053bf595802e8405e696c",
+          "exposure": 15,
+          "counts": {
+            "tp": 3,
+            "fp": 0,
+            "fn_": 1
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ru",
+          "id": "8367051",
+          "record_sha256": "8eba5e9a5287a06057dbf06df254859e9f3644b85df1946fb502d93892c0390d",
+          "exposure": 16,
+          "counts": {
+            "tp": 3,
+            "fp": 0,
+            "fn_": 1
+          }
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_dev_01713",
+          "record_sha256": "748e7590be675a3f7ad23d0115a18eb93dbdef7e6c79f17d5d7002e9bcfd1773",
+          "exposure": 17,
+          "counts": {
+            "tp": 0,
+            "fp": 0,
+            "fn_": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "de",
+          "id": "689985-0",
+          "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+          "exposure": 18,
+          "counts": {
+            "tp": 2,
+            "fp": 0,
+            "fn_": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "de",
+          "id": "1767632-1",
+          "record_sha256": "1ecfe1f4ac35f2159ce5839d3a6700723f1f11f73638a79c4eb7d01f3108e25d",
+          "exposure": 19,
+          "counts": {
+            "tp": 0,
+            "fp": 0,
+            "fn_": 1
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "en",
+          "id": "76346-1",
+          "record_sha256": "f391b489ba82233878186bfa7099472ea58d9d14da8ab01affe07995017b61a0",
+          "exposure": 20,
+          "counts": {
+            "tp": 1,
+            "fp": 0,
+            "fn_": 0
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "es",
+          "id": "106950-1",
+          "record_sha256": "de3365d97297adee8c0ecc20b6f16e6460266caa8eaec8a561d512efb4c9c538",
+          "exposure": 21,
+          "counts": {
+            "tp": 1,
+            "fp": 0,
+            "fn_": 0
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "es",
+          "id": "8345689",
+          "record_sha256": "2968c5334f62010b30efd9939ce62936d050baeccf403a41e373fbb612d9b9d7",
+          "exposure": 22,
+          "counts": {
+            "tp": 4,
+            "fp": 0,
+            "fn_": 1
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "fr",
+          "id": "6558596",
+          "record_sha256": "7f75b0a2e9babc2b855eaf68b5ce69338671f741b38d80f1ac25eac7e1b0e35c",
+          "exposure": 23,
+          "counts": {
+            "tp": 2,
+            "fp": 0,
+            "fn_": 2
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "it",
+          "id": "4418337",
+          "record_sha256": "48da2a0e09c41eb96322437ba0471b8cd9089fa4d7f3875cfe399a071e46ef5d",
+          "exposure": 24,
+          "counts": {
+            "tp": 3,
+            "fp": 0,
+            "fn_": 1
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "en",
+          "id": "194717-0",
+          "record_sha256": "367daa230ed2de52f89ffd147fd0f53c5486ffbd018e2357f5b1e8281e6fcd5e",
+          "exposure": 25,
+          "counts": {
+            "tp": 2,
+            "fp": 0,
+            "fn_": 1
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "de",
+          "id": "1180293",
+          "record_sha256": "cf5a06e9a2cbad21b8860b3784b3ae098340c1be65ef23a28965a9b8111a0135",
+          "exposure": 26,
+          "counts": {
+            "tp": 1,
+            "fp": 0,
+            "fn_": 3
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "el",
+          "id": "44756",
+          "record_sha256": "4b57407f478729c7ef108cd0b0c6be9562a4b0d19fcb28b809dd59bb38235486",
+          "exposure": 27,
+          "counts": {
+            "tp": 0,
+            "fp": 0,
+            "fn_": 2
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "zh",
+          "id": "579219",
+          "record_sha256": "6ed03ecc654531745c2a4972d5e106c5a7b396efa3ea0b675ef958282eb7b655",
+          "exposure": 28,
+          "counts": {
+            "tp": 3,
+            "fp": 0,
+            "fn_": 6
+          }
+        },
+        {
+          "source": "redfm",
+          "language": "fr",
+          "id": "644779-0",
+          "record_sha256": "75a08c9c61c8d2becfa70cddda67061759e43622e88aa93c9e8c803fd2be27c7",
+          "exposure": 29,
+          "counts": {
+            "tp": 5,
+            "fp": 0,
+            "fn_": 2
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "es",
+          "id": "9209753",
+          "record_sha256": "ff5f259f6d34ad780896b23c885f122490441388452db12527058165035174b8",
+          "exposure": 30,
+          "counts": {
+            "tp": 1,
+            "fp": 0,
+            "fn_": 5
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "nl",
+          "id": "4570897",
+          "record_sha256": "8fae75915c182dc0f382dc52f089b16191e92d589a5503483b994d028cbd8449",
+          "exposure": 31,
+          "counts": {
+            "tp": 6,
+            "fp": 0,
+            "fn_": 5
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "pl",
+          "id": "2492957",
+          "record_sha256": "8bc878ee6a6b6c3f9d9277f66a4bb180f8cb1f4f6468aa132340b1bf46c2a4ff",
+          "exposure": 32,
+          "counts": {
+            "tp": 2,
+            "fp": 0,
+            "fn_": 1
+          }
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Association of Australian Artistes",
+          "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+          "exposure": 33,
+          "counts": {
+            "tp": 10,
+            "fp": 17,
+            "fn_": 2
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "el",
+          "id": "729606",
+          "record_sha256": "a19639de2aaf716017e9086fef699f0ab4ece93f28e9356182da4f641338a9ef",
+          "exposure": 34,
+          "counts": {
+            "tp": 2,
+            "fp": 0,
+            "fn_": 3
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "pl",
+          "id": "39508",
+          "record_sha256": "4a49d8adb12a352ca1fd25182e54f58fba06e09bab266b0bed72b6289423804e",
+          "exposure": 35,
+          "counts": {
+            "tp": 0,
+            "fp": 0,
+            "fn_": 4
+          }
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Nicky Ladanowski",
+          "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+          "exposure": 36,
+          "counts": {
+            "tp": 6,
+            "fp": 26,
+            "fn_": 40
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "de",
+          "id": "3101527",
+          "record_sha256": "a23f797dcd99d6d3b11c95144a29be3875a2a0420acb9c4232343dfcae47884b",
+          "exposure": 37,
+          "counts": {
+            "tp": 2,
+            "fp": 0,
+            "fn_": 2
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "zh",
+          "id": "7232169",
+          "record_sha256": "f811cb3db940a99b202cd80fd9183e53bc76f03f82a2621026310d68e2aebf72",
+          "exposure": 38,
+          "counts": {
+            "tp": 2,
+            "fp": 0,
+            "fn_": 8
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "hi",
+          "id": "7503",
+          "record_sha256": "beebb0d73e9c070bd354edd08a637023af93651c7d27fa4531f0b34b767724dc",
+          "exposure": 39,
+          "counts": {
+            "tp": 0,
+            "fp": 0,
+            "fn_": 14
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "it",
+          "id": "4919053",
+          "record_sha256": "13e51f324d03f7c6eb5b7aba70a77027b937db5e7dab7c80e0e24277a0d54a01",
+          "exposure": 40,
+          "counts": {
+            "tp": 3,
+            "fp": 0,
+            "fn_": 5
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ja",
+          "id": "380743",
+          "record_sha256": "c25a854c3b22fe65c6fda95729a2689755e0d5413fe90f0898f222ed55495a69",
+          "exposure": 41,
+          "counts": {
+            "tp": 0,
+            "fp": 0,
+            "fn_": 5
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "sv",
+          "id": "848134",
+          "record_sha256": "e6b699d2c29c30bb670d5b7b8e34b8a0abfff6e09fdffb8727a5373b35c863d7",
+          "exposure": 42,
+          "counts": {
+            "tp": 5,
+            "fp": 0,
+            "fn_": 5
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "sv",
+          "id": "268162",
+          "record_sha256": "5666b507c2ee487abd43015385bf40d28420c130c3950068fdd0c67defa6f798",
+          "exposure": 43,
+          "counts": {
+            "tp": 2,
+            "fp": 0,
+            "fn_": 3
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "vi",
+          "id": "13486213",
+          "record_sha256": "d7845c32f1f1137edba0548d3a1add724b99010dfcf3ad10a3d64df2cfd7b2b3",
+          "exposure": 44,
+          "counts": {
+            "tp": 1,
+            "fp": 0,
+            "fn_": 2
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "pt",
+          "id": "4603449",
+          "record_sha256": "bc60036ba002e461333cf26b2b25276a39a03b320b43e21fbbd65d1f7182133e",
+          "exposure": 45,
+          "counts": {
+            "tp": 2,
+            "fp": 0,
+            "fn_": 2
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ru",
+          "id": "7192424",
+          "record_sha256": "3e87768c219822b5078afc0325a6037357c37b62b14184daaa0fa209a121adf2",
+          "exposure": 46,
+          "counts": {
+            "tp": 2,
+            "fp": 0,
+            "fn_": 1
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ko",
+          "id": "1071550",
+          "record_sha256": "e7c8c97032007d9aa84fc16f5f87106b7923affd2ec9bf5c21286b3d87c03d9f",
+          "exposure": 47,
+          "counts": {
+            "tp": 1,
+            "fp": 0,
+            "fn_": 4
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "pt",
+          "id": "6249262",
+          "record_sha256": "6f64b6b68e56ef784246db979582f8fb789247a4a29212eb14ba76d5f7bc6e10",
+          "exposure": 48,
+          "counts": {
+            "tp": 3,
+            "fp": 0,
+            "fn_": 5
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "hi",
+          "id": "888506",
+          "record_sha256": "6400bf9f1032ce324e70575d4a7ef3052cbdc9d46e6644f7e9c1441910cf26dc",
+          "exposure": 49,
+          "counts": {
+            "tp": 0,
+            "fp": 0,
+            "fn_": 3
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "ca",
+          "id": "273072",
+          "record_sha256": "6bb5fa20ab4d628c8cc2dde66ff7695d8b98f42a680d0367b1cc97a85b7ce7e8",
+          "exposure": 50,
+          "counts": {
+            "tp": 0,
+            "fp": 0,
+            "fn_": 5
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "en",
+          "id": "58016323",
+          "record_sha256": "24898c46ebbb3c3a6062d4ee18c796257564422f4e690268ca69c8b80488ef14",
+          "exposure": 51,
+          "counts": {
+            "tp": 3,
+            "fp": 0,
+            "fn_": 4
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "en",
+          "id": "58016323",
+          "record_sha256": "24898c46ebbb3c3a6062d4ee18c796257564422f4e690268ca69c8b80488ef14",
+          "exposure": 52,
+          "counts": {
+            "tp": 3,
+            "fp": 0,
+            "fn_": 4
+          }
+        },
+        {
+          "source": "sredfm",
+          "language": "vi",
+          "id": "2461151",
+          "record_sha256": "8a4a6ba8d18ae397409c917a81ee26eec97d84247ad8b6ef2b55d0aaa77a18a7",
+          "exposure": 53,
+          "counts": {
+            "tp": 1,
+            "fp": 0,
+            "fn_": 2
+          }
+        }
+      ]
+    }
+  }
+}

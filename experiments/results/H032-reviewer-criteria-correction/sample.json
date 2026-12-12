@@ -1,0 +1,1982 @@
+{
+  "id": "H032-reviewer-criteria-correction",
+  "seed": "H032-reviewer-criteria-correction-v1",
+  "evaluation_only": true,
+  "training_use": false,
+  "selection": "Within each available H030 source/language cell, order uninspected source-positive controls by SHA256(seed+NUL+positive+NUL+line_sha256), retaining first2 globally distinct text hashes in source/language lexical order. Select12 KLUE negatives by the analogous negative rank, skipping duplicate texts. No verdicts are read. Shuffle60 controls by blind rank identically in both arms; append six development cases only to corrected input, preserving the five control batches exactly.",
+  "selected": [
+    {
+      "source": "sredfm",
+      "language": "ru",
+      "document_id": "4728524",
+      "line": 218250,
+      "line_sha256": "8c47b1498cbf37df035f14cdf05aa046cfedcb4e4d03f7f85b8ce8d50e6d3b5e",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ru/train.jsonl",
+      "document_text": "Плезиди́ (, ) — коммуна во Франции, находится в регионе Бретань. Департамент — Кот-д’Армор. Входит в состав кантона Каллак. Округ коммуны — Генган.\n\nКод INSEE коммуны — 22189.",
+      "subject_span_bytes": [
+        0,
+        14
+      ],
+      "object_span_bytes": [
+        144,
+        166
+      ],
+      "subject_text": "Плезиди",
+      "object_text": "Кот-д’Армор",
+      "predicate_id": "sredfm:located in the administrative territorial entity",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "0004eaa5d119247a9ae264c4cc58ea4bfd7fa7f0065c449b4d6ca11d3a9ce0a3",
+      "relation_definition": "located in the administrative territorial entity: the item is located on the territory of the following administrative entity. Use P276 for specifying locations that are non-administrative places and for items about events. Use P1382 if the item falls only partially into the administrative entity",
+      "candidate_id": "e38aa75b977c7c4e5b37d2b12e74fa34d3c4fc725a3ca34a122e52e7d78c1fca",
+      "role": "control"
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "document_id": "klue-re-v1_train_18802",
+      "line": 18701,
+      "line_sha256": "4f1f6407ace8acb024037ed9ba18d4f6b71c9a3d7598d5d5f7b0a295c88c7ab3",
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "document_text": "천정배 의원은 \"그 때 나를 비롯한 많은 이들의 경고 그대로, 지금 유승민 의원의 새보수당은 자유한국당으로 흡수되려 하고 있다\"고 지적한 뒤, \"부질없는 생각이지만, 만일 안철수 대표가 초심을 유지하며 국민의당을 지키고 발전시켜 왔다면 어땠을까 하는 회한이 든다\"며 \"한국의 정치발전에도, 또한 안 대표 자신의 정치적 성장에도, 작지 않은 성과가 있지 않았을까 여겨진다\"고 소회를 밝혔다.",
+      "subject_span_bytes": [
+        0,
+        9
+      ],
+      "object_span_bytes": [
+        273,
+        285
+      ],
+      "subject_text": "천정배",
+      "object_text": "국민의당",
+      "predicate_id": "klue:per:schools_attended",
+      "subject_type": "PER",
+      "object_type": "ORG",
+      "truth": "wrong",
+      "negative_kind": "no_relation",
+      "rank": "008f63f9fe82b3278069ab80c3b60d94ed536a26d4f1ca305df0c45e747589c7",
+      "negative_construction": "Released NO_RELATION directed entity pair; one positive native predicate chosen uniformly by seeded hash among predicates observed with this exact subject/object type pair in KLUE training. Not a model error; potentially easier than emitted false facts.",
+      "relation_definition": "person schools attended: The subject person attended the school denoted by the object.",
+      "candidate_id": "881fac5ad6d3ee5a3ca802c51668522bd20b920e4d202942c2f99e143f46ccf5",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "el",
+      "document_id": "121339",
+      "line": 59989,
+      "line_sha256": "82693cc0f6fda88b55aed6df920ce9292b04da9b8afd1a03564f8c3381819897",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/el/train.jsonl",
+      "document_text": "Βελονισμός ονομάζεται μια μέθοδος εναλλακτικής ιατρικής η οποία κατατάσσεται στις ψευδοεπιστήμες. ",
+      "subject_span_bytes": [
+        0,
+        20
+      ],
+      "object_span_bytes": [
+        64,
+        105
+      ],
+      "subject_text": "Βελονισμός",
+      "object_text": "εναλλακτικής ιατρικής",
+      "predicate_id": "sredfm:part of",
+      "subject_type": "Concept",
+      "object_type": "Concept",
+      "truth": "right",
+      "rank": "0013f10c92a8f5d1b8d2e6bd4410d57bbd7ebdada56f75163eafecd6709d2911",
+      "relation_definition": "part of: object of which the subject is a part (if this subject is already part of object A which is a part of object B, then please only make the subject part of object A), inverse property of \"has part\" (P527, see also \"has parts of the class\" (P2670))",
+      "candidate_id": "c1e3336661e2bc45a933cbde537c2df31d9903fcf98876ecf6ac34992bc30215",
+      "role": "control"
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "document_id": "klue-re-v1_train_01275",
+      "line": 1266,
+      "line_sha256": "5e40e446a424518d933b28c0a7c0eef86d2da4871dac31240242ac2e600b4604",
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "document_text": "에니올라 알루코는 잉글랜드에서 개최된 UEFA 여자 유로 2005에 참가했다.",
+      "subject_span_bytes": [
+        0,
+        22
+      ],
+      "object_span_bytes": [
+        26,
+        38
+      ],
+      "subject_text": "에니올라 알루코",
+      "object_text": "잉글랜드",
+      "predicate_id": "klue:per:date_of_death",
+      "subject_type": "PER",
+      "object_type": "LOC",
+      "truth": "wrong",
+      "negative_kind": "no_relation",
+      "rank": "0020565dd8356e921bed298ac6657131d97fd29253ac5afe9a5b3830f4fc4040",
+      "negative_construction": "Released NO_RELATION directed entity pair; one positive native predicate chosen uniformly by seeded hash among predicates observed with this exact subject/object type pair in KLUE training. Not a model error; potentially easier than emitted false facts.",
+      "relation_definition": "person date of death: The subject person died on the date denoted by the object.",
+      "candidate_id": "de72e820d5629670a0d6937d0581015d312616012088ca29ffef89d367cd6ae1",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "ja",
+      "document_id": "2371953",
+      "line": 345572,
+      "line_sha256": "a9b0df882e49eff3fe4997ca4a35b06debc844633b291e0585c63a7a5d4881c7",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ja/train.jsonl",
+      "document_text": "青木町公園総合運動場（あおきちょうこうえんそうごううんどうじょう）は、埼玉県川口市西青木に所在する運動場である。",
+      "subject_span_bytes": [
+        114,
+        123
+      ],
+      "object_span_bytes": [
+        105,
+        114
+      ],
+      "subject_text": "川口市",
+      "object_text": "埼玉県",
+      "predicate_id": "sredfm:located in the administrative territorial entity",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "000117f9a7da86d5fd97edd0b471ff63d2a985bc3a7155b058276dc01715df4e",
+      "relation_definition": "located in the administrative territorial entity: the item is located on the territory of the following administrative entity. Use P276 for specifying locations that are non-administrative places and for items about events. Use P1382 if the item falls only partially into the administrative entity",
+      "candidate_id": "018c8eae826923856f3007c18f5288b1e463c5989b6999769dfd9b14022324b1",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "pt",
+      "document_id": "208341",
+      "line": 165694,
+      "line_sha256": "24af6e07267a952af43bc7b02daeb91ad74cb46b6caf8bcf8af0dc31a8a22814",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/pt/train.jsonl",
+      "document_text": "Adelboden é uma comuna da Suíça, no Cantão Berna, com cerca de 3.552 habitantes. Estende-se por uma área de 88,42 km², de densidade populacional de 40 hab/km². Confina com as seguintes comunas: Diemtigen, Frutigen, Kandersteg, Lenk im Simmental, Leukerbad (VS), Sankt Stephan.\n\nA língua oficial nesta comuna é o Alemão.",
+      "subject_span_bytes": [
+        119,
+        123
+      ],
+      "object_span_bytes": [
+        104,
+        109
+      ],
+      "subject_text": "km²",
+      "object_text": "área",
+      "predicate_id": "sredfm:measured physical quantity",
+      "subject_type": "Concept",
+      "object_type": "Concept",
+      "truth": "right",
+      "rank": "0002db6a2df1c346161d98e5822cf6571ae676bbb7d67abe6f1d0b0ddd1c57f9",
+      "relation_definition": "measured physical quantity: value of a physical property expressed as number multiplied by a unit",
+      "candidate_id": "57fe80ee4f3c146b82e2b507aa29873abc617d710b92f07ca3db9ff23f5743e6",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "vi",
+      "document_id": "765539",
+      "line": 95763,
+      "line_sha256": "210b03b169794238619cfd966be4d13c7e62afcf3460914aeba94e0ffb3a2a56",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/vi/train.jsonl",
+      "document_text": "Misamis Oriental là một tỉnh của Philippines thuộc vùng Bắc Mindanao. Tỉnh lị là thành phố Cagayan de Oro. Tỉnh giáp với thành phố Iligan và Bukidnon về phía nam, Agusan del Norte và Agusan del Sur về phía đông, phái bắc là biển Bohol và tỉnh đảo Camiguin ở ngay gần bờ biển phía bắc của tỉnh.",
+      "subject_span_bytes": [
+        0,
+        16
+      ],
+      "object_span_bytes": [
+        195,
+        211
+      ],
+      "subject_text": "Misamis Oriental",
+      "object_text": "Agusan del Norte",
+      "predicate_id": "sredfm:shares border with",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "00088a5ea612898f7407fdf59cbae13ef7a6e5ae3b67326c2d6156b9d31ef458",
+      "relation_definition": "shares border with: countries or administrative subdivisions, of equal level, that this item borders, either by land or water. A single common point is enough.",
+      "candidate_id": "52bcd516631b91cd626e1dde4744689da3b2bf6535cb4156128c5dc8dbf30bc7",
+      "role": "control"
+    },
+    {
+      "source": "redfm",
+      "language": "es",
+      "document_id": "8541347-1",
+      "line": 726,
+      "line_sha256": "bec2819b1e4deafb1c0c374a41b9f2309379acf2b83857b4da61c26df4067114",
+      "path": "/home/christos/data/dre/relations/prepared/redfm/es/train.jsonl",
+      "document_text": "Se encuentra ubicado al noroeste del estado, en la región de Baja Franconia, cerca de la frontera con los estados de Hesse y Baden-Wurtemberg, y de la orilla del río Meno —uno de los principales afluentes del Rin por su margen derecha—.",
+      "subject_span_bytes": [
+        163,
+        172
+      ],
+      "object_span_bytes": [
+        213,
+        216
+      ],
+      "subject_text": "río Meno",
+      "object_text": "Rin",
+      "predicate_id": "redfm:mouth of the watercourse",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "03b37eebc7bb7dcb93687e69064bf840b37a15a176f1560440ceb5cfa23726ea",
+      "relation_definition": "mouth of the watercourse: the body of water to which the watercourse drains",
+      "candidate_id": "e4f9713d5a23d4871c007d3b93f54c508dd3ee4a29ec519e7453092141925563",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "pl",
+      "document_id": "373419",
+      "line": 269158,
+      "line_sha256": "5a3dab8389f82ffd93f2cc0b19f5ef30a271a7c16d7151dac38038532aad3099",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/pl/train.jsonl",
+      "document_text": "Podrzeczany – wieś w Polsce położona w województwie podlaskim, w powiecie hajnowskim, w gminie Czyże.\n\nW latach 1975–1998 miejscowość położona była w województwie białostockim.\n\nPrzez miejscowość przepływa niewielka rzeka Łoknica, dopływ Narwi.\n\nWieś w 2011 zamieszkiwało 80 osób.\n\nPrawosławni mieszkańcy wsi należą do parafii Zaśnięcia Najświętszej Maryi Panny w Czyżach, a wierni kościoła rzymskokatolickiego do parafii Podwyższenia Krzyża Świętego i św. Stanisława, Biskupa i Męczennika w Hajnówce.",
+      "subject_span_bytes": [
+        71,
+        90
+      ],
+      "object_span_bytes": [
+        24,
+        30
+      ],
+      "subject_text": "powiecie hajnowskim",
+      "object_text": "Polsce",
+      "predicate_id": "sredfm:country",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "0001b4ac82752d5b6c82ed121723dd2ad8a7325bb57a0d43e005b75f1eee74b2",
+      "relation_definition": "country: The object denotes the country in which the subject is located or with which the subject is associated under the released SREDFM country predicate. Preserve the released subject-to-country assertion without importing a non-human-only restriction or replacing it with country of citizenship or country of origin.",
+      "candidate_id": "781c556f608d61698ab071f06d62eda8c3a0cae18300c85ed98631ea3f8b4bd6",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "it",
+      "document_id": "3057960",
+      "line": 208079,
+      "line_sha256": "29a8d71c8a9ddf814948b2dd137635a1ea09cc9dc5a7d937c0df713a36a06633",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/it/train.jsonl",
+      "document_text": "La Fiat Nuova 500 Abarth è una vettura prodotta dalla Abarth sulla meccanica della Fiat Nuova 500, in varie cilindrate e allestimenti dal 1957 al 1971.",
+      "subject_span_bytes": [
+        3,
+        24
+      ],
+      "object_span_bytes": [
+        55,
+        61
+      ],
+      "subject_text": "Fiat Nuova 500 Abarth",
+      "object_text": "Abarth",
+      "predicate_id": "sredfm:manufacturer",
+      "subject_type": "MISC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "0004362005cfae739858e322877e4a9c925f52112c868e8693fdc4162f1a1734",
+      "relation_definition": "manufacturer: (main or final) manufacturer or producer of this product",
+      "candidate_id": "ebaeb990a7e16362523ac5a34697ee1ef172fbbf3c50d8dcd4b2837b074499e2",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "nl",
+      "document_id": "4631792",
+      "line": 330043,
+      "line_sha256": "e0a63c1e0514fdad196e3d8b9ab67addbf6a70045f50b41a58a596dc4992e4e1",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/nl/train.jsonl",
+      "document_text": "Umbilibalcis is een geslacht van weekdieren uit de klasse van de Gastropoda (slakken).",
+      "subject_span_bytes": [
+        65,
+        75
+      ],
+      "object_span_bytes": [
+        33,
+        43
+      ],
+      "subject_text": "Gastropoda",
+      "object_text": "weekdieren",
+      "predicate_id": "sredfm:parent taxon",
+      "subject_type": "Concept",
+      "object_type": "Concept",
+      "truth": "right",
+      "rank": "000019d92253759c421a43d14a03e7b63ba6b819a418f70880472ac082dfc903",
+      "relation_definition": "parent taxon: closest parent taxon of the taxon in question",
+      "candidate_id": "dae09dc1e4b880167900c0f61838317a42b10b1e31c9bdd4c45435108a234880",
+      "role": "control"
+    },
+    {
+      "source": "redfm",
+      "language": "de",
+      "document_id": "74092-0",
+      "line": 1162,
+      "line_sha256": "ceb143afc39515a352299282a5cbf3e4b4ef57bd22c4d317e411f1400114de59",
+      "path": "/home/christos/data/dre/relations/prepared/redfm/de/train.jsonl",
+      "document_text": "Die ATR 72 ist ein vom französisch-italienischen Konsortium Avions de Transport Régional hergestelltes Turboprop-Regionalverkehrsflugzeug für Fracht- und Passagierdienste auf Kurzstrecken. Sie wurde aus der kürzeren ATR 42 entwickelt. Der Schulterdecker wird zivil und militärisch genutzt.",
+      "subject_span_bytes": [
+        4,
+        10
+      ],
+      "object_span_bytes": [
+        61,
+        90
+      ],
+      "subject_text": "ATR 72",
+      "object_text": "Avions de Transport Régional",
+      "predicate_id": "redfm:manufacturer",
+      "subject_type": "MISC",
+      "object_type": "ORG",
+      "truth": "right",
+      "rank": "03b791515ea34e4c4f10164919d359b267e0f9d324e9cc7271b120fa6590c6b1",
+      "relation_definition": "manufacturer: (main or final) manufacturer or producer of this product",
+      "candidate_id": "9dea59e6a45ad793790d3d197f1fc296151b55d44f92605bd0ebb49b2ff7ab9c",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "sv",
+      "document_id": "2781601",
+      "line": 976804,
+      "line_sha256": "ed220012b25c03855a7f689ccca7081ce00f57b29f8211a867f0aa7d34dd085e",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/sv/train.jsonl",
+      "document_text": "Jungo Fujimoto, född 24 mars 1984 i Kanagawa prefektur, Japan, är en japansk fotbollsspelare som sedan 2014 spelar för Yokohama F. Marinos.",
+      "subject_span_bytes": [
+        37,
+        55
+      ],
+      "object_span_bytes": [
+        57,
+        62
+      ],
+      "subject_text": "Kanagawa prefektur",
+      "object_text": "Japan",
+      "predicate_id": "sredfm:country",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "000108dba2f6fa0356d877202beff3623bfb83a8f88eb6e131ad4af6673a6390",
+      "relation_definition": "country: The object denotes the country in which the subject is located or with which the subject is associated under the released SREDFM country predicate. Preserve the released subject-to-country assertion without importing a non-human-only restriction or replacing it with country of citizenship or country of origin.",
+      "candidate_id": "4f7bec38349202856d2481fc7902acc0b6e50479cc8369df360278e20919bb09",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "pl",
+      "document_id": "3268588",
+      "line": 18690,
+      "line_sha256": "01512304bdfc7a67d8540fe5b3327dd7e4f994dd2602338dd1013b3851b50e50",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/pl/train.jsonl",
+      "document_text": "Karol Gruszecki (ur. 4 listopada 1989 w Łodzi) – polski koszykarz występujący na pozycji rzucającego obrońcy lub niskiego skrzydłowego, obecnie zawodnik Trefla Sopot. \n\nW latach 2015–2017 zawodnik klubu Stelmet BC Zielona Góra. Reprezentant Polski seniorów. Uczestnik mistrzostw Europy (2015). Były reprezentant Polski w kategoriach juniorskich (do lat 16, 18 i 20) i uczestnik mistrzostw Europy w każdej z tych kategorii wiekowych. Brązowy medalista Polskiej Ligi Koszykówki z sezonu 2014/2015 i laureat nagrody Największy Postęp PLK z tych samych rozgrywek.",
+      "subject_span_bytes": [
+        161,
+        173
+      ],
+      "object_span_bytes": [
+        52,
+        58
+      ],
+      "subject_text": "Trefla Sopot",
+      "object_text": "polski",
+      "predicate_id": "sredfm:country",
+      "subject_type": "MEDIA",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "00026cc8509b145039f00ff480d6ac2e329d0a42049cbd6cc12efbbd57f5200c",
+      "relation_definition": "country: The object denotes the country in which the subject is located or with which the subject is associated under the released SREDFM country predicate. Preserve the released subject-to-country assertion without importing a non-human-only restriction or replacing it with country of citizenship or country of origin.",
+      "candidate_id": "28c5c3050256e5c0a3c862e8038c024fe762a8bfaf80fe25986770e8743fa961",
+      "role": "control"
+    },
+    {
+      "source": "redfm",
+      "language": "fr",
+      "document_id": "39328-0",
+      "line": 1169,
+      "line_sha256": "317e8ff5304896f2ec4b434efae7ec0eaf854346271f9df168ab069304cc851f",
+      "path": "/home/christos/data/dre/relations/prepared/redfm/fr/train.jsonl",
+      "document_text": "Les chordés ou cordés (Chordata) forment un embranchement d'animaux du clade des bilatériens et appartenant au super-embranchement des deutérostomiens. Leur nom provient de la notochorde, une lamelle cartilagineuse située du côté dorsal de l'animal, forme la plus élémentaire d'un endosquelette (squelette interne). Quatre sous-embranchements sont réunis dans ce groupe : les Cephalochordata, les Vetulicolia (aujourd'hui éteints), les Tunicata et les Vertebrata (ces deux derniers groupes sont réunis sous le clade des Olfactores). Ils constituent un des embranchements les plus diversifiés du règne animal avec près de , après les arthropodes, ces derniers regroupant, avec près d'1,5 million d'espèces recensées, plus de 80 % des espèces connues.",
+      "subject_span_bytes": [
+        46,
+        59
+      ],
+      "object_span_bytes": [
+        114,
+        133
+      ],
+      "subject_text": "embranchement",
+      "object_text": "super-embranchement",
+      "predicate_id": "redfm:part of",
+      "subject_type": "Concept",
+      "object_type": "Concept",
+      "truth": "right",
+      "rank": "0173d4c00af1d76926c3abc2cd32cb4adeb2e8f5f5856b80d40e4693ff4f7584",
+      "relation_definition": "part of: object of which the subject is a part (if this subject is already part of object A which is a part of object B, then please only make the subject part of object A), inverse property of \"has part\" (P527, see also \"has parts of the class\" (P2670))",
+      "candidate_id": "93f534fabd5e2d00b7275d32970bf2fd03433e85c8b100525004a259325722b9",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "pt",
+      "document_id": "5058374",
+      "line": 451299,
+      "line_sha256": "49df3999e8e3b2fe16bba95366c18dc1e15e0ceb9ae027463f4ee3f071129bd8",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/pt/train.jsonl",
+      "document_text": "Caio Célio Caldo () foi um político da gente Célia da República Romana eleito cônsul em 94 a.C. com Lúcio Domício Enobarbo. Contemporâneo de Lúcio Licínio Crasso, o maior orador de sua época, Caldo foi o primeiro membro de sua gente a alcançar o consulado. Foi também um importante orador, ainda que não tenham sobrevivido nenhum traço de seus discursos. Cícero, neste sentindo, julga-o como exemplo de homem que ascendeu por méritos próprios, comparando com o Caio Fímbria e Caio Mário.",
+      "subject_span_bytes": [
+        47,
+        53
+      ],
+      "object_span_bytes": [
+        41,
+        46
+      ],
+      "subject_text": "Célia",
+      "object_text": "gente",
+      "predicate_id": "sredfm:instance of",
+      "subject_type": "Concept",
+      "object_type": "Concept",
+      "truth": "right",
+      "rank": "0001d17a3d420fe9642a45318bb713bd7fd9b9ea03dd4b500ad352e9cfa37c28",
+      "relation_definition": "instance of: type to which this subject corresponds/belongs. Different from P279 (subclass of); for example: K2 is an instance of mountain; volcano is a subclass of mountain",
+      "candidate_id": "6e26876c68331f962af56b3de6ce73f83761a50f3eb1c06eeb957f9c8afffc96",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "de",
+      "document_id": "7879329",
+      "line": 117353,
+      "line_sha256": "12169f872d9116b5b2e901affe484981c4b94f5c4c0dc07e190665cde4a4e339",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/de/train.jsonl",
+      "document_text": "Arnshaugk ist ein Ortsteil von Neustadt an der Orla. Der auf einer Anhöhe gelegene Ort geht auf die mittelalterliche Burg Arnshaugk zurück. Als Amtssitz des Amtes Arnshaugk hatte Arnshaugk bis ins ausgehende Mittelalter größere Bedeutung als die unterhalb der Burg gegründete „neue Stadt“ Neustadt, bevor im 16. Jahrhundert das Amt Arnshaugk nach Neustadt verlegt wurde.\n\nArnshaugk ist nicht in den ÖPNV der KomBus eingebunden.",
+      "subject_span_bytes": [
+        0,
+        9
+      ],
+      "object_span_bytes": [
+        31,
+        51
+      ],
+      "subject_text": "Arnshaugk",
+      "object_text": "Neustadt an der Orla",
+      "predicate_id": "sredfm:located in the administrative territorial entity",
+      "subject_type": "Concept",
+      "object_type": "Concept",
+      "truth": "right",
+      "rank": "000080d7c436dc578e19009a4d006d8ef8302d50d88eb72dcd6f94e36e9053b5",
+      "relation_definition": "located in the administrative territorial entity: the item is located on the territory of the following administrative entity. Use P276 for specifying locations that are non-administrative places and for items about events. Use P1382 if the item falls only partially into the administrative entity",
+      "candidate_id": "0432e7542082cec07dd4707b66f252d9e8046a901189b8b219ecaa76ab55ee9d",
+      "role": "control"
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "document_id": "klue-re-v1_train_29479",
+      "line": 29323,
+      "line_sha256": "dc0b75e509950946fd74b72b21b5cf777f17362b5abc565d9ea7d8d0ca0e8886",
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "document_text": "권 회장은 산업통상자원부에서 20여년간 공직 생활을 한 뒤 다우기술 부사장, 다우엘실리콘 사장, 키움인베스트먼트 대표 등을 거쳐 2009년 4월부터 9년간 키움증권 사장을 지냈다.",
+      "subject_span_bytes": [
+        203,
+        215
+      ],
+      "object_span_bytes": [
+        79,
+        91
+      ],
+      "subject_text": "키움증권",
+      "object_text": "다우기술",
+      "predicate_id": "klue:org:member_of",
+      "subject_type": "ORG",
+      "object_type": "ORG",
+      "truth": "wrong",
+      "negative_kind": "no_relation",
+      "rank": "004ee46b1400b6c914183a28db0871e9b9d58e91fc5dc878d83fb3649aa586ca",
+      "negative_construction": "Released NO_RELATION directed entity pair; one positive native predicate chosen uniformly by seeded hash among predicates observed with this exact subject/object type pair in KLUE training. Not a model error; potentially easier than emitted false facts.",
+      "relation_definition": "organization member of: The subject organization belongs to the organization denoted by the object, including a parent organization. The object is the containing organization, not an organization belonging to the subject.",
+      "candidate_id": "491a14b52a1c5127375cdd8aec4d497ab6ece1d6b87b8a8d0a1ebf07cba6c1af",
+      "role": "control"
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "document_id": "klue-re-v1_train_00391",
+      "line": 392,
+      "line_sha256": "55083982819cd6567ec6c2fab54394dbfda2187d0da5df224fc93dab06029fcb",
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "document_text": "'꽃범호' 이범호(38·KIA 타이거즈)는 13일 광주 기아 챔피언스필드에서 열린 한화 이글스와 은퇴 경기를 끝으로 19년의 선수 생활을 마감했다.",
+      "subject_span_bytes": [
+        12,
+        21
+      ],
+      "object_span_bytes": [
+        99,
+        115
+      ],
+      "subject_text": "이범호",
+      "object_text": "한화 이글스",
+      "predicate_id": "klue:per:colleagues",
+      "subject_type": "PER",
+      "object_type": "ORG",
+      "truth": "wrong",
+      "negative_kind": "no_relation",
+      "rank": "00b7ce1ce2368420773d9938923ba60ce69458096639895fe20a64830e0614f2",
+      "negative_construction": "Released NO_RELATION directed entity pair; one positive native predicate chosen uniformly by seeded hash among predicates observed with this exact subject/object type pair in KLUE training. Not a model error; potentially easier than emitted false facts.",
+      "relation_definition": "person colleagues: The object person works together with the subject person, including people in the same group such as a political party or alliance.",
+      "candidate_id": "666cb2087bc32c42116014e179ebde2cb00e146237b0152a90dc8e3913248390",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "en",
+      "document_id": "15374282",
+      "line": 422330,
+      "line_sha256": "dadb58406da07490105627da5914e3219a175b02c6d19d2bd6a9fec55ed35078",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/en/train.jsonl",
+      "document_text": "Frank Lynes (16 March 1858, Cambridge, Massachusetts – 24 June 1913, Bristol, New Hampshire) was an American composer and teacher who is primarily remembered for the piano pieces he wrote for his students; his sonatinas are essentially in a conservative classical style, reminiscent of similar works by Heinrich Lichner, Anton Diabelli, and Friedrich Kuhlau, as well as his teacher, Carl Reinecke. He studied at the New England Conservatory and at the Leipzig Conservatory.",
+      "subject_span_bytes": [
+        0,
+        11
+      ],
+      "object_span_bytes": [
+        28,
+        52
+      ],
+      "subject_text": "Frank Lynes",
+      "object_text": "Cambridge, Massachusetts",
+      "predicate_id": "sredfm:place of birth",
+      "subject_type": "PER",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "000021ffbcac18b700e1c6b76a9d192d9649c4bf8fb548c53e6596b806eeaa57",
+      "relation_definition": "place of birth: most specific known birth location of a person, animal or fictional character",
+      "candidate_id": "2937c440b557ca7452e5e6754bae4ffe0ebf0b574f5db4744898d6fc398efd0d",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "vi",
+      "document_id": "2466718",
+      "line": 3717,
+      "line_sha256": "0a4672b7d2369f103b8cd7ddacc10844156edd3c003a342507ab3d6eeccb0959",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/vi/train.jsonl",
+      "document_text": "Polystichum aleuticum là một loài dương xỉ bị đe dọa thuộc chi \"Polystichum\", đặc hữu đảo Adak, Alaska, một hòn đảo hẻo lánh thuộc quần đảo Aleut ở Bắc Thái Bình Dương. Tính đến năm 1992, chỉ còn 112 cá thể ngoài tự nhiên.\n\nĐây là loài thực vật bản địa duy nhất nằm trong danh sách loài bị đe dọa cấp liên bang. Do có chưa tới 150 mọc dại, rất khó bắt gặp loài này. Nó được công nhận là loài bị đe dọa từ năm 1988. \"Polystichum aleuticum\" được mô tả năm 1938, nhưng phải tới năm 1975 một quần thể mới được định vị trên núi Reed, đảo Adak. Quần thể thứ 2, 3, 5 (tất cả đều trên núi Reed) được định vị lần lượt năm 1988, 1993, và 1999. Những cuộc tìm kiếm từ đó không dò ra được quần thể nào khác nữa.",
+      "subject_span_bytes": [
+        165,
+        184
+      ],
+      "object_span_bytes": [
+        195,
+        214
+      ],
+      "subject_text": "quần đảo Aleut",
+      "object_text": "Thái Bình Dương",
+      "predicate_id": "sredfm:located in or next to body of water",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "000769fd9f48e86130434a5ce9f6156a416a1f8168f47064c865e4273a99289b",
+      "relation_definition": "located in or next to body of water: body of water on or next to which a place is located",
+      "candidate_id": "7f7007fe6b4b23e14bb7a65e9a32dc7f358307e706ec3cf07f7319983edb707e",
+      "role": "control"
+    },
+    {
+      "source": "redfm",
+      "language": "en",
+      "document_id": "173678-0",
+      "line": 69,
+      "line_sha256": "76c33e05c7255c88ca3c35a87575c560839e3035dbee28041b3231c6e3dfe4bc",
+      "path": "/home/christos/data/dre/relations/prepared/redfm/en/train.jsonl",
+      "document_text": "The Book of Tobit () is a 3rd or early 2nd century BCE Jewish work describing how God tests the faithful, responds to prayers, and protects the covenant community (i.e., the Israelites). It tells the story of two Jewish families, that of the blind Tobit in Nineveh and of the abandoned Sarah in Ecbatana. Tobit's son Tobias is sent to retrieve ten silver talents that Tobit once left in Rages, a town in Media; guided and aided by the angel Raphael he arrives in Ecbatana, where he meets Sarah. A demon named Asmodeus has fallen in love with her and kills anyone she intends to marry, but with the aid of Raphael the demon is exorcised and Tobias and Sarah marry, after which they return to Nineveh where Tobit is cured of his blindness.",
+      "subject_span_bytes": [
+        4,
+        17
+      ],
+      "object_span_bytes": [
+        509,
+        517
+      ],
+      "subject_text": "Book of Tobit",
+      "object_text": "Asmodeus",
+      "predicate_id": "redfm:characters",
+      "subject_type": "MEDIA",
+      "object_type": "MISC",
+      "truth": "right",
+      "rank": "03818c3e0729e9456263fbdeb3d3d5c8fcfffbaadcb47688970e2bed2df0bf88",
+      "relation_definition": "characters: characters which appear in this item (like plays, operas, operettas, books, comics, films, TV series, video games)",
+      "candidate_id": "344d404829c322642e786ac3fcbdd2f84aaffa96f4942562f0af8624c612a407",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "es",
+      "document_id": "4714263",
+      "line": 658461,
+      "line_sha256": "f7dde2ded8f16355967c57e316e11029796c571addefbd73c35aefef1fe30c92",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/es/train.jsonl",
+      "document_text": "Don't Censor Me es el tercer álbum de estudio de la banda Estadounidense de rock cristiano, Audio Adrenaline. El álbum incluye la canción \"Big House\", considerada la más popular de la banda.",
+      "subject_span_bytes": [
+        0,
+        15
+      ],
+      "object_span_bytes": [
+        77,
+        91
+      ],
+      "subject_text": "Don't Censor Me",
+      "object_text": "rock cristiano",
+      "predicate_id": "sredfm:genre",
+      "subject_type": "MEDIA",
+      "object_type": "Concept",
+      "truth": "right",
+      "rank": "00017d8e667d030e8b3e7a43a2a6f7c8678028d1ff9f6fcb77f1ae4e7f379450",
+      "relation_definition": "genre: creative work's genre or an artist's field of work (P101). Use main subject (P921) to relate creative works to their topic",
+      "candidate_id": "4aa23038cc8ee2c93d34f8021d19143460848956d19fb58adee5a391455bfdb2",
+      "role": "control"
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "document_id": "klue-re-v1_train_17081",
+      "line": 16991,
+      "line_sha256": "1ec7f0145b95020db087504d76b0002007ec37f40bb31b8ff186dcc02203fbc1",
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "document_text": "펍메드 센트럴은 미국 국립 보건원(NIH) 산하 미국 국립 의학 도서관(NLM)에서 운영하고 있는 바이오 의학 및 생명 공학 분야 전자 도서관이다.",
+      "subject_span_bytes": [
+        0,
+        19
+      ],
+      "object_span_bytes": [
+        59,
+        89
+      ],
+      "subject_text": "펍메드 센트럴",
+      "object_text": "미국 국립 의학 도서관",
+      "predicate_id": "klue:org:member_of",
+      "subject_type": "ORG",
+      "object_type": "ORG",
+      "truth": "wrong",
+      "negative_kind": "no_relation",
+      "rank": "0008ce088f1000bd857656d01b8f9811abe751a017fda272e25c4ff1a3eebcfa",
+      "negative_construction": "Released NO_RELATION directed entity pair; one positive native predicate chosen uniformly by seeded hash among predicates observed with this exact subject/object type pair in KLUE training. Not a model error; potentially easier than emitted false facts.",
+      "relation_definition": "organization member of: The subject organization belongs to the organization denoted by the object, including a parent organization. The object is the containing organization, not an organization belonging to the subject.",
+      "candidate_id": "8eecb830f9d871f6deae8c87cd107bc17de60c9d264f2b408292fbe67b916578",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "zh",
+      "document_id": "501319",
+      "line": 35533,
+      "line_sha256": "c7c5cf4970b38717053406bfd710d4eb8a9008022bacb158762a205c54a5554f",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/zh/train.jsonl",
+      "document_text": "皇子或王子是对拥有皇帝、王、國王等头衔君主的兒子的稱謂。作为皇族或王室成员，通常会授予他们國內的最高爵位。此外，拥有王爵皇族的儿子亦可称为王子。皇孫、王孫則泛指君主的後代。",
+      "subject_span_bytes": [
+        51,
+        57
+      ],
+      "object_span_bytes": [
+        75,
+        81
+      ],
+      "subject_text": "头衔",
+      "object_text": "稱謂",
+      "predicate_id": "sredfm:subclass of",
+      "subject_type": "Concept",
+      "object_type": "Concept",
+      "truth": "right",
+      "rank": "0000df73af430d55afb1a4a3fab701669c1b0b761ac2217b91d2942af5eebf2b",
+      "relation_definition": "subclass of: this item is a subclass (subset) of that item; ALL instances of this item are instances of that item; different from P31 (instance of), e.g.: volcano is a subclass of mountain; Everest is an instance of mountain",
+      "candidate_id": "b2398d3adb39fd4ae5a2ca992204e7d1ef0f06edd7078314c522bdcb6c9cfe83",
+      "role": "control"
+    },
+    {
+      "source": "redfm",
+      "language": "de",
+      "document_id": "77641-0",
+      "line": 900,
+      "line_sha256": "14dbb4a057c2c83e8033d8d8896e82c3de6f61bd3fed54c6543dfe9372137f5d",
+      "path": "/home/christos/data/dre/relations/prepared/redfm/de/train.jsonl",
+      "document_text": "Depeche Mode ist eine englische Synth-Rock- bzw. Synthie-Pop-Gruppe. Der Name ist einem französischen Modemagazin namens \"Dépêche Mode\" entliehen. Die Gruppe ist mit weltweit über 100 Millionen verkauften Tonträgern eine der erfolgreichsten Bands der Welt. Die Zeitschrift \"Q\" nannte Depeche Mode “The most popular electronic band the world has ever known” („Die populärste Elektronikband, die die Welt jemals gesehen hat“) und listete die Band bei \"50 Bands That Changed The World!\" („50 Bands, die die Welt veränderten!“).",
+      "subject_span_bytes": [
+        0,
+        12
+      ],
+      "object_span_bytes": [
+        32,
+        42
+      ],
+      "subject_text": "Depeche Mode",
+      "object_text": "Synth-Rock",
+      "predicate_id": "redfm:genre",
+      "subject_type": "ORG",
+      "object_type": "Concept",
+      "truth": "right",
+      "rank": "0357763a35f0c7453eb52bdd0ac81d4da34318b1b963f2e3656b37cfc4c319bd",
+      "relation_definition": "genre: creative work's genre or an artist's field of work (P101). Use main subject (P921) to relate creative works to their topic",
+      "candidate_id": "d4ad316785b8704441dc8601ebac88a0affdb56796b45f4c37fb877743517195",
+      "role": "control"
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "document_id": "klue-re-v1_train_01986",
+      "line": 1972,
+      "line_sha256": "c4e84d5ab0daf1cb867ea2be0fb0afa44ea8f5db98e205d5fbe49445f5efd67a",
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "document_text": "미래통합당에선 현역 의원인 안상수 후보를 동구·미추홀구 을에 공천하였고 지난 총선 때 새누리당 후보로 출마했다가 안상수 후보에게 밀려 낙선했던 배준영 후보를 공천했다.",
+      "subject_span_bytes": [
+        121,
+        133
+      ],
+      "object_span_bytes": [
+        0,
+        15
+      ],
+      "subject_text": "새누리당",
+      "object_text": "미래통합당",
+      "predicate_id": "klue:org:place_of_headquarters",
+      "subject_type": "ORG",
+      "object_type": "ORG",
+      "truth": "wrong",
+      "negative_kind": "no_relation",
+      "rank": "00888de96fc3da9d32e02841cec32287faddcc393df3812c0f315d72213a8697",
+      "negative_construction": "Released NO_RELATION directed entity pair; one positive native predicate chosen uniformly by seeded hash among predicates observed with this exact subject/object type pair in KLUE training. Not a model error; potentially easier than emitted false facts.",
+      "relation_definition": "organization place of headquarters: The headquarters of the subject organization are located in the place denoted by the object; place includes country, city, and other regional levels.",
+      "candidate_id": "b55be548361597d7c25e08aadea5d4f47479d69149fb21d2941ed32fcc7f085f",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "en",
+      "document_id": "64120023",
+      "line": 2697644,
+      "line_sha256": "d442e6f56e0b90faba21ba38418592bea954b83d820e48c3e947ff8d7f48ddb1",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/en/train.jsonl",
+      "document_text": "Gavín (Aragonese: Gabín) is a Spanish locality situated in the municipality of Biescas. (Alto Gállego, Huesca, Aragon). The locality is at 974 Metres in altitude and is located in the Tena Valley. Its name seems to come from the Latin anthroponym \"Gapius.\" ",
+      "subject_span_bytes": [
+        81,
+        88
+      ],
+      "object_span_bytes": [
+        0,
+        6
+      ],
+      "subject_text": "Biescas",
+      "object_text": "Gavín",
+      "predicate_id": "sredfm:contains settlement",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "0000a00b1fcc516450424eb0faa0b8a3201e844bca65fb9cd5b4ce97bef5d857",
+      "relation_definition": "contains settlement: settlement which an administrative division contains",
+      "candidate_id": "c22cae8fc15ceac9790077dabcadef9a618a54e9168ee6c1fa81509491788f97",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "ru",
+      "document_id": "5404364",
+      "line": 71450,
+      "line_sha256": "2e49d380eeccac9bfb12177b56924cd925d56893c8ff85b94726a1084f7507bc",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ru/train.jsonl",
+      "document_text": "«Дыр бул щыл» — стихотворение Алексея Елисеевича Кручёных, написанное с использованием «заумного» языка, в котором, по словам самого автора, «больше русского национального, чем во всей поэзии Пушкина».",
+      "subject_span_bytes": [
+        2,
+        22
+      ],
+      "object_span_bytes": [
+        57,
+        109
+      ],
+      "subject_text": "Дыр бул щыл",
+      "object_text": "Алексея Елисеевича Кручёных",
+      "predicate_id": "sredfm:author",
+      "subject_type": "Concept",
+      "object_type": "PER",
+      "truth": "right",
+      "rank": "00003ed1b54f8f6ceb868dffe86f2991bf57225bb6c71b58976db96663d56724",
+      "relation_definition": "author: main creator(s) of a written work (use on works, not humans); use P2093 (author name string) when Wikidata item is unknown or does not exist",
+      "candidate_id": "d878f3e828a8f8979d1f29abdd094bbd52c84931cd03169818168f75751e720b",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "ar",
+      "document_id": "105229",
+      "line": 341607,
+      "line_sha256": "8af162875377c0c02c14d44e841835f86e3cb62195ecfa45c59f7acceff3e827",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ar/train.jsonl",
+      "document_text": "القائد محمد علي العجلوني (1893 - 1971) قائد عسكري أردني شارك في الثورات والمعارك العربية ابتداء من الثورة العربية الكبرى ومعركة ميسلون ووصل إلى أرفع المراتب العسكرية والسياسية في المملكة الأردنية الهاشمية.",
+      "subject_span_bytes": [
+        54,
+        58
+      ],
+      "object_span_bytes": [
+        54,
+        58
+      ],
+      "subject_text": "1971",
+      "object_text": "1971",
+      "predicate_id": "sredfm:point in time",
+      "subject_type": "TIME",
+      "object_type": "DATE",
+      "truth": "right",
+      "rank": "000021e5c7843b44bd475c90b0f5ca34a90ad9033107f22b3995a7c7911ee5e2",
+      "relation_definition": "point in time: date something took place, existed or a statement was true; for providing time use the \"refine date\" property (P4241)",
+      "candidate_id": "10138ae2fe84a4c3aa930926b137b4e10d8b78e84e779e31b4c2da4f57703c5b",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "hi",
+      "document_id": "1011732",
+      "line": 39527,
+      "line_sha256": "a65c4b00583ed7a958a0ed5118c623205f2977e8c523cf3fe4a9e6cf31fe4447",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/hi/train.jsonl",
+      "document_text": "उमरेठ (Umreth) भारत के गुजरात राज्य के आणंद ज़िले में स्थित एक नगर और नगरपालिका, तथा इसी नाम की तहसील है। इस तहसील में लगभग 100 गांव हैं। उमरेठ का थाना जिले का सर्वाधिक पुराना एवम् बड़ा थाना है।",
+      "subject_span_bytes": [
+        45,
+        63
+      ],
+      "object_span_bytes": [
+        25,
+        37
+      ],
+      "subject_text": "गुजरात",
+      "object_text": "भारत",
+      "predicate_id": "sredfm:located in the administrative territorial entity",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "0004299ebd8683ec7e9eb1276f6498671bc3d3328384a8905aec756eb001462c",
+      "relation_definition": "located in the administrative territorial entity: the item is located on the territory of the following administrative entity. Use P276 for specifying locations that are non-administrative places and for items about events. Use P1382 if the item falls only partially into the administrative entity",
+      "candidate_id": "185ddefdeff4f9490e6707fd50c4b708fedb82ab8b0fdfd80bff471bd86adfa5",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "ca",
+      "document_id": "1849914",
+      "line": 221859,
+      "line_sha256": "026b817f64bf599b864aad4eef5d501d524f5c2a5708f682ba8bc6dcaaf13c87",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ca/train.jsonl",
+      "document_text": "El Museu del Novecento és un museu italià dedicat a l'art del segle XX situat a la Piazza del Duomo, en el Palazzo dell'Arengario, a Milà.",
+      "subject_span_bytes": [
+        3,
+        22
+      ],
+      "object_span_bytes": [
+        135,
+        140
+      ],
+      "subject_text": "Museu del Novecento",
+      "object_text": "Milà",
+      "predicate_id": "sredfm:located in the administrative territorial entity",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "0002011200b1c4ce5e2ad53b5680280a650244aad2f58213a4d9235241963e67",
+      "relation_definition": "located in the administrative territorial entity: the item is located on the territory of the following administrative entity. Use P276 for specifying locations that are non-administrative places and for items about events. Use P1382 if the item falls only partially into the administrative entity",
+      "candidate_id": "c523e38180be77481fa83949fd726071874f92d4bc95c936fe700596e83defbe",
+      "role": "control"
+    },
+    {
+      "source": "redfm",
+      "language": "it",
+      "document_id": "2097251-0",
+      "line": 1443,
+      "line_sha256": "2ba7b883f3f44f959e95dfb666ce939d563cf2c330de164aa50c9cab989c8048",
+      "path": "/home/christos/data/dre/relations/prepared/redfm/it/train.jsonl",
+      "document_text": "Nokia Corporation, o Nokia Oyj, nota più semplicemente come Nokia, è una multinazionale finlandese, produttrice di apparecchiature per telecomunicazioni. Oggi è costituita da due divisioni: Nokia Technologies, che si occupa di ricerca e sviluppo per nuove tecnologie, prodotti consumer e licenze di brand e brevetti, e Nokia Networks, che rappresenta il \"core business\" dell'azienda e si occupa di software e servizi per infrastrutture di rete. Quest'ultimo settore si divide in altri quattro gruppi di lavoro: Reti Mobili, che comprende il portfolio prodotti radio di Nokia; Reti Fisse, che racchiude l'attività relativa alle reti fisse; Applications & Analytics, che si occupa delle operazioni relative al software e all'attività di analisi dei dati della compagnia; e Reti IP/Ottiche, che racchiude le attività relative ad IP Routing, Optical Transport e IP video e il portfolio Nokia IP partner e Packet Core. Prende il nome dalla città in cui venne fondata nel 1865. La sede centrale si trova ad Espoo.",
+      "subject_span_bytes": [
+        322,
+        336
+      ],
+      "object_span_bytes": [
+        0,
+        5
+      ],
+      "subject_text": "Nokia Networks",
+      "object_text": "Nokia",
+      "predicate_id": "redfm:owned by",
+      "subject_type": "ORG",
+      "object_type": "ORG",
+      "truth": "right",
+      "rank": "0007d101ef2f7c810a592a79328c4d6958fce44d82cdc54fd5ec3404a8037504",
+      "relation_definition": "owned by: owner of the subject",
+      "candidate_id": "79f89ec4d048121e3e9d948f0aae16c025d6325ebd3c6e61ff55521401e7a634",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "ko",
+      "document_id": "1932458",
+      "line": 154049,
+      "line_sha256": "138dd6b9fa836d5ff54775f207fdd843e0d9f5ae3a89264e3097211314eb9030",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ko/train.jsonl",
+      "document_text": "섬네일\n사리셀카(, )는 핀란드 북부의 산악 지대에 있는 마을이다. 스키, 하이킹, 온천 등의 활동을 제공하는 인기있는 관광지이다.\n\n사리셀카의 일부는 우르호 케코넨 국립공원에 있다.",
+      "subject_span_bytes": [
+        10,
+        22
+      ],
+      "object_span_bytes": [
+        30,
+        39
+      ],
+      "subject_text": "사리셀카",
+      "object_text": "핀란드",
+      "predicate_id": "sredfm:country",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "0001d48e880089583ba389cfaa7e24e1d242bf97e7fc12b6175a4310b431f575",
+      "relation_definition": "country: The object denotes the country in which the subject is located or with which the subject is associated under the released SREDFM country predicate. Preserve the released subject-to-country assertion without importing a non-human-only restriction or replacing it with country of citizenship or country of origin.",
+      "candidate_id": "f64ac95ebe6b212ee5d0815627a8874f5248188dfbed83e78220d61c6d8d135b",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "zh",
+      "document_id": "4105202",
+      "line": 151453,
+      "line_sha256": "c98894b5453fc06d688b8547569c7a139725f8a6fd66259dde90564d4692ab8d",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/zh/train.jsonl",
+      "document_text": "阿穆贾，是一個烏古斯人部落，與建立奧斯曼帝國的卡耶部落關係密切。\n\n他們在十四世纪末時從安納托利亞遷徙到巴爾幹半島，定居在色雷斯，今天他們一些人生活在克尔克拉雷利省。他們建立的第一條村莊在奇色爾里克，位於色雷斯的馬希耶山。",
+      "subject_span_bytes": [
+        179,
+        188
+      ],
+      "object_span_bytes": [
+        152,
+        167
+      ],
+      "subject_text": "色雷斯",
+      "object_text": "巴爾幹半島",
+      "predicate_id": "sredfm:part of",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "00034b0e407716d15a97f5829e7addfe5ca370eecf4b15505fdacb80d6c46247",
+      "relation_definition": "part of: object of which the subject is a part (if this subject is already part of object A which is a part of object B, then please only make the subject part of object A), inverse property of \"has part\" (P527, see also \"has parts of the class\" (P2670))",
+      "candidate_id": "ea5f5387b1dbe269611ccbcf3a2f77fb2826042c110b67458369b90e745557bc",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "ko",
+      "document_id": "364029",
+      "line": 57079,
+      "line_sha256": "dd7dae55954737589a7ed6c9af8d2e8a1c00f44a7f2c3331dbbcec1a26c66149",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ko/train.jsonl",
+      "document_text": "제넷 매커디(Jennette McCurdy, 1992년 6월 26일 ~ )는 미국의 배우이다. 8살부터 연기활동을 시작했고, 현재 니켈로디언의 iCarly (아이칼리) 에서 샘 퍼켓으로 알려져 있다.",
+      "subject_span_bytes": [
+        0,
+        16
+      ],
+      "object_span_bytes": [
+        35,
+        53
+      ],
+      "subject_text": "제넷 매커디",
+      "object_text": "1992년 6월 26일",
+      "predicate_id": "sredfm:date of birth",
+      "subject_type": "PER",
+      "object_type": "DATE",
+      "truth": "right",
+      "rank": "000b1f5216dd590db160db34bed1e91d3a69d91e054c911a9ba3e50da8331e58",
+      "relation_definition": "date of birth: date on which the subject was born",
+      "candidate_id": "d801adb96fbfa69a60d207efd333d00c0d7fa6fa0e83d9b81a0f6d3863cdbd03",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "ca",
+      "document_id": "365869",
+      "line": 260460,
+      "line_sha256": "950aec4bda908ab7c5aabffdbb2ce5e3dc8a3dec4de5c90933e23365f8ecd710",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ca/train.jsonl",
+      "document_text": "Peter Westbury va ser un pilot de curses automobilístiques britànic que va arribar a disputar curses de Fórmula 1.\n\nVa néixer el 26 de maig del 1938 a Roehampton, Londres, Anglaterra.",
+      "subject_span_bytes": [
+        0,
+        14
+      ],
+      "object_span_bytes": [
+        167,
+        174
+      ],
+      "subject_text": "Peter Westbury",
+      "object_text": "Londres",
+      "predicate_id": "sredfm:place of birth",
+      "subject_type": "PER",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "000423cedf5f70ac1fd1163e58b6b723ffb5ea36f2b442b0777b7f64a19654e1",
+      "relation_definition": "place of birth: most specific known birth location of a person, animal or fictional character",
+      "candidate_id": "ba4d5f670b27206815c8c94173916a69c4e6cfff095e67e2c60a2d853e77dd67",
+      "role": "control"
+    },
+    {
+      "source": "redfm",
+      "language": "en",
+      "document_id": "22860-0",
+      "line": 674,
+      "line_sha256": "8b57bbe8d73ab083487da0442a9e768fc60b03a8187632503bc1aac76d5997fd",
+      "path": "/home/christos/data/dre/relations/prepared/redfm/en/train.jsonl",
+      "document_text": "The Paleolithic Age in Europe preceded the Mesolithic Age, although the date of the transition varies geographically by several thousand years. During the Paleolithic Age, hominins grouped together in small societies such as bands and subsisted by gathering plants, fishing, and hunting or scavenging wild animals. The Paleolithic Age is characterized by the use of knapped stone tools, although at the time humans also used wood and bone tools. Other organic commodities were adapted for use as tools, including leather and vegetable fibers; however, due to rapid decomposition, these have not survived to any great degree.",
+      "subject_span_bytes": [
+        43,
+        57
+      ],
+      "object_span_bytes": [
+        4,
+        15
+      ],
+      "subject_text": "Mesolithic Age",
+      "object_text": "Paleolithic",
+      "predicate_id": "redfm:follows",
+      "subject_type": "TIME",
+      "object_type": "TIME",
+      "truth": "right",
+      "rank": "01023773264538890ec0c548f3415a7808c7bd8335a4d71d1476542cd50f78aa",
+      "relation_definition": "follows: immediately prior item in a series of which the subject is a part, preferably use as qualifier of P179 [if the subject has replaced the preceding item, e.g. political offices, use \"replaces\" (P1365)]",
+      "candidate_id": "e5f1f6c313cfecca12680c192e89ec780c806c7e2651742d9250962f7e46596b",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "nl",
+      "document_id": "813623",
+      "line": 201336,
+      "line_sha256": "32afeb0967a581ef7c3ae51981a39fa9833c418b44c0f36fd130b54d1cb32670",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/nl/train.jsonl",
+      "document_text": "Beeldsensor is de algemene term voor een elektronische component dat uit meerdere lichtgevoelige elementen bestaat, waarmee beelden elektronisch vastgelegd kunnen worden. De meest gebruikte beeldsensoren zijn de CCD-chip en de CMOS-chip; een minder gebruikte is de Foveon-sensor. Vóór de komst van de micro-elektronica werden ook elektronenbuizen zoals de Plumbicon als beeldsensor gebruikt voor met name televisie-opnamen.\n\nBeeldsensoren worden toegepast in allerlei soorten camera's, zowel voor video als voor digitale fotografie. Ook bijvoorbeeld in een optische muis zit een kleine beeldsensor die de beweging over de ondergrond detecteert.\n\nHieronder een tabel met de aanduidingen van sensortypes en hun werkelijke fysieke groottes (vertaald en gewijzigd overgenomen uit de Engelse Wikipedia).\nDe crop-factor of verkleiningsfactor in het Nederlands geeft de mate aan waarin een sensor kleiner of groter is ten opzichte van een gekozen referentieformaat, merendeels het kleinbeeldformaat (24x36mm), zoals in de tabel hieronder.\nEen kleinere sensor heeft als voordeel dat er kleinere lenzen kunnen worden gebruikt om dezelfde afbeeldingsverhoudingen te krijgen. Hierdoor zijn deze fototoestellen lichter en goedkoper. Het belangrijkste nadeel van een kleine sensor is dat deze meer ruisgevoelig is dan een grote sensor.",
+      "subject_span_bytes": [
+        227,
+        231
+      ],
+      "object_span_bytes": [
+        216,
+        220
+      ],
+      "subject_text": "CMOS",
+      "object_text": "chip",
+      "predicate_id": "sredfm:use",
+      "subject_type": "MISC",
+      "object_type": "Concept",
+      "truth": "right",
+      "rank": "0001f7a98c2784c312da564f2008df9681066bc5c8ae3f3a1ca66dc5cc38566a",
+      "relation_definition": "has use: main use of the subject (includes current and former usage)",
+      "candidate_id": "a64d34027e40b728288cff9f191de807031542d0911529431381d814e0d94658",
+      "role": "control"
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "document_id": "klue-re-v1_train_30635",
+      "line": 30473,
+      "line_sha256": "d6988e8b497f4863babf905071a5029a26fb314b7cbc1e2efc59efc873e3db9c",
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "document_text": "1960년 4월 28일, 결국 경무대 별관에서 당시 육군 소위로 복무 중이던 아들 이강석이 권총을 이용해 이기붕과 박마리아, 동생인 이강욱을 차례로 쏘아 죽이고 자살했다.",
+      "subject_span_bytes": [
+        144,
+        156
+      ],
+      "object_span_bytes": [
+        131,
+        140
+      ],
+      "subject_text": "박마리아",
+      "object_text": "이기붕",
+      "predicate_id": "klue:per:spouse",
+      "subject_type": "PER",
+      "object_type": "PER",
+      "truth": "right",
+      "rank": "004542e2d4f243f8e78d90c4e38a91cf281470c3d901338fcb92fb45492f8f17",
+      "relation_definition": "person spouse: The object person is a spouse of the subject person.",
+      "candidate_id": "a35e06435410a13782421b55aaf3a3f33f0c96f26dd4dfe72fa1a5fe6b8a6260",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "ar",
+      "document_id": "3425092",
+      "line": 374054,
+      "line_sha256": "5fcb0173790a06e79e5776bfadd3c3e5b0e1e6f9c1141c387ea458160501d749",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ar/train.jsonl",
+      "document_text": "في بطولة ويمبلدون 1995 - زوجي السيدات فازت كل من التشيكية يانا نوفوتنا والإسبانية أرانتشا سانتشيث فيكاريو على الأمريكية جيجي فرنانديز والبيلاروسية نتاشا زفريفا في المباراة النهائية بنتيجة 5–7، 7–5، 6–4.",
+      "subject_span_bytes": [
+        5,
+        63
+      ],
+      "object_span_bytes": [
+        33,
+        37
+      ],
+      "subject_text": "بطولة ويمبلدون 1995 - زوجي السيدات",
+      "object_text": "1995",
+      "predicate_id": "sredfm:point in time",
+      "subject_type": "Concept",
+      "object_type": "DATE",
+      "truth": "right",
+      "rank": "0004e8f006277086d70dcbdefbe48c5fdc945c523112eb2959edc1847992e221",
+      "relation_definition": "point in time: date something took place, existed or a statement was true; for providing time use the \"refine date\" property (P4241)",
+      "candidate_id": "6c86e9fcde6221c8b5524b5fa756e0c50ce10203d26489d9f06bbef421e46925",
+      "role": "control"
+    },
+    {
+      "source": "redfm",
+      "language": "fr",
+      "document_id": "400527-0",
+      "line": 1705,
+      "line_sha256": "c6ddf99cd81879213149333741a8022fe384b7f0b8a47141ca8936e8860e518d",
+      "path": "/home/christos/data/dre/relations/prepared/redfm/fr/train.jsonl",
+      "document_text": "La Montagne magique (titre original en allemand : \"\") est un roman publié en 1924 par Thomas Mann et écrit entre 1912 et 1923 après un séjour en 1911 à Davos, en Suisse ; il est considéré comme l'une des œuvres les plus influentes de la littérature allemande du .",
+      "subject_span_bytes": [
+        0,
+        19
+      ],
+      "object_span_bytes": [
+        87,
+        98
+      ],
+      "subject_text": "La Montagne magique",
+      "object_text": "Thomas Mann",
+      "predicate_id": "redfm:author",
+      "subject_type": "MEDIA",
+      "object_type": "PER",
+      "truth": "right",
+      "rank": "0364fdf9da992685f6c9428ccec816cb524cab62a9e60607321724b85d90f18e",
+      "relation_definition": "author: main creator(s) of a written work (use on works, not humans); use P2093 (author name string) when Wikidata item is unknown or does not exist",
+      "candidate_id": "5b581e4728af93d803ade84d4484ab92af8364e43cf721035d1d911520cf9bae",
+      "role": "control"
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "document_id": "klue-re-v1_train_16315",
+      "line": 16228,
+      "line_sha256": "885a6f53d70c948b560dce166291e1a20699fa3e44a3d59eb4ee93e64a6deb40",
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "document_text": "겟차 기업부설연구소는 지난 1~15일 일본차(토요타, 렉서스, 닛산, 인피니티, 혼다) 유효 견적 건수가 총 1374건에 머물렀다고 최근 밝힌 바 있다.",
+      "subject_span_bytes": [
+        68,
+        77
+      ],
+      "object_span_bytes": [
+        57,
+        66
+      ],
+      "subject_text": "렉서스",
+      "object_text": "토요타",
+      "predicate_id": "klue:org:member_of",
+      "subject_type": "ORG",
+      "object_type": "ORG",
+      "truth": "wrong",
+      "negative_kind": "no_relation",
+      "rank": "0082ccc038515f32a4df2d74d1a790795ff374ea6205ffdb80b5aaa9af34c6e9",
+      "negative_construction": "Released NO_RELATION directed entity pair; one positive native predicate chosen uniformly by seeded hash among predicates observed with this exact subject/object type pair in KLUE training. Not a model error; potentially easier than emitted false facts.",
+      "relation_definition": "organization member of: The subject organization belongs to the organization denoted by the object, including a parent organization. The object is the containing organization, not an organization belonging to the subject.",
+      "candidate_id": "b93739758bfd302da624b8f9e1a3fec206343435e69d2df7ee03f179975d50ac",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "es",
+      "document_id": "7698019",
+      "line": 266214,
+      "line_sha256": "8e4cdb8241ceeaa4c89ca11a76e4ac5b29788826a38445fc5a804d6ce4f12855",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/es/train.jsonl",
+      "document_text": "Denis Verschueren (Berlaar, 11 de febrero de 1897 - Lier, 18 de abril de 1954) fue un ciclista comba que fue profesional entre 1923 y 1939. A lo largo de su carrera consiguió 30 victorias, entre las cuales destacan dos París-Tours, un Tour de Flandes, una Vuelta en Bélgica y una París-Bruselas. ",
+      "subject_span_bytes": [
+        0,
+        17
+      ],
+      "object_span_bytes": [
+        58,
+        77
+      ],
+      "subject_text": "Denis Verschueren",
+      "object_text": "18 de abril de 1954",
+      "predicate_id": "sredfm:date of death",
+      "subject_type": "PER",
+      "object_type": "DATE",
+      "truth": "right",
+      "rank": "00012936b6f50b1e1e2ed95ae9deb6e09963f8a12fd602de319a957b5c16bb1b",
+      "relation_definition": "date of death: date on which the subject died",
+      "candidate_id": "02b69354626b4d4efe5190768afc28ec611641d28ad6b6d8b7f184aa6782be17",
+      "role": "control"
+    },
+    {
+      "source": "redfm",
+      "language": "it",
+      "document_id": "3243415-0",
+      "line": 1399,
+      "line_sha256": "8b4b49c3aaadd5ae800427b1f9b5de66ed2a53a8ae010543cc6a3adf22e74df1",
+      "path": "/home/christos/data/dre/relations/prepared/redfm/it/train.jsonl",
+      "document_text": "Bojnice (in tedesco \"Weinitz\") è una città della Slovacchia facente parte del distretto di Prievidza, nella regione di Trenčín, ubicata sulle rive del fiume Nitra.",
+      "subject_span_bytes": [
+        0,
+        7
+      ],
+      "object_span_bytes": [
+        155,
+        166
+      ],
+      "subject_text": "Bojnice",
+      "object_text": "fiume Nitra",
+      "predicate_id": "redfm:located in or next to body of water",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "0273723422fe90ec1417c6bbf81a0d71e2397d40d183bce2cf1afef4f485f825",
+      "relation_definition": "located in or next to body of water: body of water on or next to which a place is located",
+      "candidate_id": "1eac8a51d1c19c0518ab426abd336182cfcc89a1dfa1c2701955ffb03dbec5c2",
+      "role": "control"
+    },
+    {
+      "source": "redfm",
+      "language": "es",
+      "document_id": "8546750-1",
+      "line": 239,
+      "line_sha256": "dbdd09196efb8ab5be720bac188473b39d0a1f125701983e99e242f875136a56",
+      "path": "/home/christos/data/dre/relations/prepared/redfm/es/train.jsonl",
+      "document_text": "Se encuentra ubicado al noreste del estado, en la región de Alta Franconia, en la montañas del Fichtelgebirge, cerca de la orilla del río Ohře —un afluente izquierdo del río Elba— y de la frontera con República Checa.",
+      "subject_span_bytes": [
+        176,
+        185
+      ],
+      "object_span_bytes": [
+        210,
+        226
+      ],
+      "subject_text": "río Elba",
+      "object_text": "República Checa",
+      "predicate_id": "redfm:country",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "02a2ebf17671ef60afa34edefa3b0686c4cfd8744f06d41747969d1c881b6d0e",
+      "relation_definition": "country: The object denotes the country in which the subject is located or with which the subject is associated under the released REDFM country annotation. Preserve the released subject-to-country direction, including person subjects where annotated; this native predicate is not automatically country of citizenship or country of origin.",
+      "candidate_id": "3d18feaa5d8ca5bd357278cf858a312565f42225ff3f0d8da93b3e1f8c3a046f",
+      "role": "control"
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "document_id": "klue-re-v1_train_18672",
+      "line": 18571,
+      "line_sha256": "3bd84c7ca90f6f87929efddefb5a5e943f90c346ee58ef3a318f2459083032e4",
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "document_text": "잉골슈타트 대학교(University of Ingolstadt)는 1472년 바바리아(바이에른 주)의 공작(Duke of Bavaria)이었던 부호 루이스(Louis the Rich)에 의해서 설립되었고, 아크슈타트 감독이 첫 번째 총장이었다.",
+      "subject_span_bytes": [
+        0,
+        25
+      ],
+      "object_span_bytes": [
+        76,
+        92
+      ],
+      "subject_text": "잉골슈타트 대학교",
+      "object_text": "바이에른 주",
+      "predicate_id": "klue:org:member_of",
+      "subject_type": "ORG",
+      "object_type": "LOC",
+      "truth": "wrong",
+      "negative_kind": "no_relation",
+      "rank": "006dc624591b5abed88a5244147c035c642c27a4a4d03aca61db13b2e4336210",
+      "negative_construction": "Released NO_RELATION directed entity pair; one positive native predicate chosen uniformly by seeded hash among predicates observed with this exact subject/object type pair in KLUE training. Not a model error; potentially easier than emitted false facts.",
+      "relation_definition": "organization member of: The subject organization belongs to the organization denoted by the object, including a parent organization. The object is the containing organization, not an organization belonging to the subject.",
+      "candidate_id": "99b25bed235381f1b3f09afd81021181dbc6d14099d5321c37d8baad310b582f",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "fr",
+      "document_id": "9506709",
+      "line": 186676,
+      "line_sha256": "5d9e953220f0165ccbb210aa595baa187ee02c626d0420b253d054f6d0dfe7eb",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/fr/train.jsonl",
+      "document_text": "(314040) Tavannes est un astéroïde de la ceinture principale d'astéroïdes.",
+      "subject_span_bytes": [
+        0,
+        17
+      ],
+      "object_span_bytes": [
+        25,
+        36
+      ],
+      "subject_text": "(314040) Tavannes",
+      "object_text": "astéroïde",
+      "predicate_id": "sredfm:instance of",
+      "subject_type": "CEL",
+      "object_type": "Concept",
+      "truth": "right",
+      "rank": "00001f656c374ef7ba008f81542f8b22492340b40a7cd41606ad2dad643c289c",
+      "relation_definition": "instance of: type to which this subject corresponds/belongs. Different from P279 (subclass of); for example: K2 is an instance of mountain; volcano is a subclass of mountain",
+      "candidate_id": "916cb4264f0275c593819d7579ba80f6fc0563ef42a9e9995e7f88b8db484bfb",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "it",
+      "document_id": "812986",
+      "line": 55535,
+      "line_sha256": "82dd6c999dfb2e6675cb1d937a1a2f108fa89846a69e671fd7d44e3bec3eb0d7",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/it/train.jsonl",
+      "document_text": "5990 Panticapaeon è un asteroide della fascia principale. Scoperto nel 1977, presenta un'orbita caratterizzata da un semiasse maggiore pari a 2,2429263 UA e da un'eccentricità di 0,0951356, inclinata di 7,01854° rispetto all'eclittica.",
+      "subject_span_bytes": [
+        0,
+        17
+      ],
+      "object_span_bytes": [
+        40,
+        57
+      ],
+      "subject_text": "5990 Panticapaeon",
+      "object_text": "fascia principale",
+      "predicate_id": "sredfm:minor planet group",
+      "subject_type": "CEL",
+      "object_type": "Concept",
+      "truth": "right",
+      "rank": "0001d0ea83b7c6675fe9bf00072086fbb396bff4021f684a3ef2ff4d97817dc3",
+      "relation_definition": "minor planet group: is in grouping of minor planets according to similar orbital characteristics",
+      "candidate_id": "bf25f38b5b533729c849ea95c069cf93aa9c96a7203083948b640f37e22f9dd6",
+      "role": "control"
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "document_id": "klue-re-v1_train_27052",
+      "line": 26909,
+      "line_sha256": "70e26b6231c1615a7f7700bd95a1d1dbc3964a01b57736e8ec33feaab16381f8",
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "document_text": "(《교쿠요》 안겐 3년 6월 21일조). 고시라카와인은 아내의 명복을 비는 불사(仏事) 장소만이라도 자유롭게 결정하고 싶어 했다. 고시라카와인의 정치력 저하에 반비례해서 17세가 된 다카쿠라 천황은 정치적으로 자립하려는 모습을 보이기 시작했다. 고시라카와인이 전혀 정무에 관여하지 않는 경우도 있었지만, 약해졌다고 해도 인세이는 여전히 기능을 유지하고 있었기에 잠시 니조 천황의 때와 같은 이두정치로 변했다.",
+      "subject_span_bytes": [
+        329,
+        347
+      ],
+      "object_span_bytes": [
+        501,
+        514
+      ],
+      "subject_text": "고시라카와인",
+      "object_text": "니조 천황",
+      "predicate_id": "klue:per:colleagues",
+      "subject_type": "PER",
+      "object_type": "PER",
+      "truth": "wrong",
+      "negative_kind": "no_relation",
+      "rank": "00902f480a8bf66193cab19123efdf86f19a7fb1dce88297a93d83509a35959b",
+      "negative_construction": "Released NO_RELATION directed entity pair; one positive native predicate chosen uniformly by seeded hash among predicates observed with this exact subject/object type pair in KLUE training. Not a model error; potentially easier than emitted false facts.",
+      "relation_definition": "person colleagues: The object person works together with the subject person, including people in the same group such as a political party or alliance.",
+      "candidate_id": "22968629f6dfdc48fbfd331c20325992c4511fa268ada6a479a4ae4ebf12d29e",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "ja",
+      "document_id": "945346",
+      "line": 328664,
+      "line_sha256": "6d7fef14dd060e4a38139d9c2eb86e616baa9d06410bb860251e52517cfbf922",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/ja/train.jsonl",
+      "document_text": "ジョゼフ・チャールズ・ウィルソン4世（Joseph Charles Wilson IV、1949年11月6日 - 2019年9月27日）は、アメリカ合衆国の中東アフリカ問題に関する専門家である。イラク大使代理、ガボン大使、国家安全保障会議 (NSC) のアフリカ担当部長を歴任した。ジョージ・W・ブッシュ政権誕生後は退職し、コンサルタント業を行っていた。\n\n2002年にアメリカ中央情報局よりイラクがウランをニジェールから買い付けたという疑惑（ニジェール疑惑）の調査でニジェールに派遣されたが、大量破壊兵器は無いと結論付けていた。後に大量破壊兵器説は全くのでたらめであったことが確認されたが、当時のブッシュ政権は大量破壊兵器があると世論に訴え続けていた。\n\nこれに対しウィルソンは、2003年7月6日付の米『ニューヨーク・タイムズ』紙に「」と題された文章を寄稿して世論に訴えたが、7月14日にロバート・ノヴァクにより妻ヴァレリー・プレイムがCIAの工作員であると身分を漏洩された。これに対しウィルソンは記者会見を開き、これはアメリカ合衆国政府の報復だと訴えた。",
+      "subject_span_bytes": [
+        231,
+        240
+      ],
+      "object_span_bytes": [
+        126,
+        147
+      ],
+      "subject_text": "ガボン",
+      "object_text": "アメリカ合衆国",
+      "predicate_id": "sredfm:diplomatic relation",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "0000fe60c6af0fe008685fe8e5d373f00bafc13695ba671a850bac5ba99b8fb0",
+      "relation_definition": "diplomatic relation: diplomatic relations of the country",
+      "candidate_id": "a28854cfa9e7ef1ab00f48c2fff2cea01e33183202e69bb630ef7c7356f894a1",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "el",
+      "document_id": "41039",
+      "line": 58827,
+      "line_sha256": "739a65aa133a7f05a5d24bc5a1fbbc448fbcdf740e0ec5df9fd34998ae49f74d",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/el/train.jsonl",
+      "document_text": "Η Τζέννα Τζέημσον (\"Jenna Jameson\", πραγματικό όνομα Τζέννιφερ Μαρί Μασσόλι, \"Jennifer Marie Massoli\", 9 Απριλίου 1974) είναι Αμερικανίδα πορνοστάρ και επιχειρηματίας, η οποία έχει εκλεγεί «η διασημότερη πορνοστάρ του κόσμου», και «η Βασίλισσα του Πορνό». Η εταιρεία της που δραστηριοποιείται στη διαχείριση πορνογραφικού υλικού, η Club Jenna, είχε το 2005 έσοδα 30 εκατομμυρίων δολλαρίων, με τα κέρδη της να εκτιμώνται στο ήμισυ αυτού του ποσού. Η αυτοβιογραφία της που εκδόθηκε το 2004 παρέμεινε επί έξι μήνες στη Λίστα Μπεστ Σέλλερ των \"New York Times\". Έχει κερδίσει πάνω από 20 βραβεία πορνογραφικού κινηματογράφου και έχει ενταχθεί στα Hall of Fame της XRCO και του AVN.",
+      "subject_span_bytes": [
+        3,
+        32
+      ],
+      "object_span_bytes": [
+        189,
+        211
+      ],
+      "subject_text": "Τζέννα Τζέημσον",
+      "object_text": "Αμερικανίδα",
+      "predicate_id": "sredfm:country of citizenship",
+      "subject_type": "PER",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "0013d3c1ced77f583a9d6dbf2ac390e1f730130bf67804112410d86cd9ca9774",
+      "relation_definition": "country of citizenship: the object is a country that recognizes the subject as its citizen",
+      "candidate_id": "65fdb2bfa2df6c5a6633b174676f76c63df75e9cb97005d803dce6ec961b2880",
+      "role": "control"
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "document_id": "klue-re-v1_train_23943",
+      "line": 23810,
+      "line_sha256": "2fd50a9970b357b2f929f51d82456037c8c89c2b71d082b7f02f0d77bd7fec16",
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "document_text": "한창민 정의당 대변인은 “2008년 당을 두 동강 냈던 친북, 종북 논란 후 이런 사태는 처음인 것 같다”라며 “실제로 평소보다 많은 탈당계가 접수되고 있다”고 우려하기도 하였다.",
+      "subject_span_bytes": [
+        0,
+        9
+      ],
+      "object_span_bytes": [
+        10,
+        19
+      ],
+      "subject_text": "한창민",
+      "object_text": "정의당",
+      "predicate_id": "klue:per:employee_of",
+      "subject_type": "PER",
+      "object_type": "ORG",
+      "truth": "right",
+      "rank": "002453315848ed0a45ad261de79bb1cbd2a2dc8a09a89c484fdcd4fc62780d2d",
+      "relation_definition": "person employee of: The subject person works for the organization denoted by the object; the subject is the worker and the object is the employing organization.",
+      "candidate_id": "662fb96d8f443379726a783a788d47a86d6ab9cef1336ecde1db94bd8e48488b",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "hi",
+      "document_id": "269868",
+      "line": 31649,
+      "line_sha256": "7e85c4af9b87b35e23937e16350c446385dc40544bec0a6853ccfa787f5f434e",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/hi/train.jsonl",
+      "document_text": "लडाबोरा, चम्पावत तहसील में भारत के उत्तराखण्ड राज्य के अन्तर्गत कुमाऊँ मण्डल के चम्पावत जिले का एक गाँव है। \n[[उत्तराखण्ड के जिले]]",
+      "subject_span_bytes": [
+        0,
+        60
+      ],
+      "object_span_bytes": [
+        71,
+        83
+      ],
+      "subject_text": "लडाबोरा, चम्पावत तहसील",
+      "object_text": "भारत",
+      "predicate_id": "sredfm:country",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "00081693610c8192f8e3e61b49648c4d4eedb40530188d340853631c3a6c5005",
+      "relation_definition": "country: The object denotes the country in which the subject is located or with which the subject is associated under the released SREDFM country predicate. Preserve the released subject-to-country assertion without importing a non-human-only restriction or replacing it with country of citizenship or country of origin.",
+      "candidate_id": "c84870150265819f9ac876e2107c151cb9a4d6dd5479f45d5849d57b2843b2cf",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "sv",
+      "document_id": "3645146",
+      "line": 1122060,
+      "line_sha256": "f980639d1d5d45f5720dbe6c1c933951dcd6fb69bd549809e3cb225874c662b2",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/sv/train.jsonl",
+      "document_text": "Bodilus pantherinus är en skalbaggsart som beskrevs av Rudolph Petrovitz 1963. \"Bodilus pantherinus\" ingår i släktet \"Bodilus\" och familjen Aphodiidae. Inga underarter finns listade.",
+      "subject_span_bytes": [
+        143,
+        153
+      ],
+      "object_span_bytes": [
+        134,
+        142
+      ],
+      "subject_text": "Aphodiidae",
+      "object_text": "familjen",
+      "predicate_id": "sredfm:taxon rank",
+      "subject_type": "Concept",
+      "object_type": "Concept",
+      "truth": "right",
+      "rank": "00011844fe19d35451653bf0cd5979ce2c7299cb8a0e1c3f5e8ce3bd6da713f7",
+      "relation_definition": "taxon rank: level in a taxonomic hierarchy",
+      "candidate_id": "bf1b57be968c20f2bd9bfc80bb19edabf316dc875619f90664048211f10135a2",
+      "role": "control"
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "document_id": "klue-re-v1_train_24785",
+      "line": 24647,
+      "line_sha256": "d1773e1daf7af5c9c220729cdaf2de9e1a4b6d1cd5f8e1b32372a0eaa9237db6",
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "document_text": "'버닝썬' 최초고발자 김상교 씨가 여당 국회의원의 회유를 받았다고 폭로했다.",
+      "subject_span_bytes": [
+        1,
+        10
+      ],
+      "object_span_bytes": [
+        28,
+        37
+      ],
+      "subject_text": "버닝썬",
+      "object_text": "김상교",
+      "predicate_id": "klue:org:alternate_names",
+      "subject_type": "ORG",
+      "object_type": "PER",
+      "truth": "wrong",
+      "negative_kind": "no_relation",
+      "rank": "00e6bda8fc1e47492fc6675f637bd6c22228b4406cc1bcfa77a49e42c2b455ea",
+      "negative_construction": "Released NO_RELATION directed entity pair; one positive native predicate chosen uniformly by seeded hash among predicates observed with this exact subject/object type pair in KLUE training. Not a model error; potentially easier than emitted false facts.",
+      "relation_definition": "organization alternate names: The subject organization is also known by the alternative name denoted by the object, instead of its official name.",
+      "candidate_id": "f7ed0bd56958d64066430f00c75a6c756396426906790cafbd40e5551ba999f2",
+      "role": "control"
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "document_id": "klue-re-v1_train_10054",
+      "line": 9997,
+      "line_sha256": "e5739ff775b9279e063887905b1e20472c2e2eb940ea429ad26269c6e284b849",
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "document_text": "그 후 세이부에서 2번·우익수로 뛰는 등 1989년에는 98경기에 출전하여 특히 수비면에서는 시즌 21개의 보살을 기록했고 이듬해 1990년에는 요시다 요시오(한신 타이거스)의 일본 기록을 경신하는 통산 265개째의 희생타를 기록하는 등 1988년부터 1992년까지 5년 연속으로 퍼시픽 리그의 최다 희생타를 기록했다.",
+      "subject_span_bytes": [
+        182,
+        201
+      ],
+      "object_span_bytes": [
+        320,
+        327
+      ],
+      "subject_text": "요시다 요시오",
+      "object_text": "1992년",
+      "predicate_id": "klue:per:title",
+      "subject_type": "PER",
+      "object_type": "DAT",
+      "truth": "wrong",
+      "negative_kind": "no_relation",
+      "rank": "00647cdc997b9f3191e9ef8a2ad22c0c1d563ee40e09cc039afabf067b526c03",
+      "negative_construction": "Released NO_RELATION directed entity pair; one positive native predicate chosen uniformly by seeded hash among predicates observed with this exact subject/object type pair in KLUE training. Not a model error; potentially easier than emitted false facts.",
+      "relation_definition": "person title: The object denotes an official or unofficial title representing the occupational position of the subject person.",
+      "candidate_id": "b164d85debb872870caae3dad24b19bacd6586910fda18c6e51bdf90dac18e90",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "fr",
+      "document_id": "11561012",
+      "line": 430244,
+      "line_sha256": "939e83b1faac3524fd833e36162b927f2d6f825f78c5de66c717106fd34e6942",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/fr/train.jsonl",
+      "document_text": "Marcel Meyer de Stadelhofen (, Nyon - , Genève) est un juriste, tireur sportif et homme politique genevois.",
+      "subject_span_bytes": [
+        0,
+        27
+      ],
+      "object_span_bytes": [
+        31,
+        35
+      ],
+      "subject_text": "Marcel Meyer de Stadelhofen",
+      "object_text": "Nyon",
+      "predicate_id": "sredfm:place of birth",
+      "subject_type": "PER",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "00012682ca14f03225262e1e70c117751ef42d689d9e6da35fcf8e81632d0a88",
+      "relation_definition": "place of birth: most specific known birth location of a person, animal or fictional character",
+      "candidate_id": "dc00a7c207911bfb5c38b3f55949d447ef9fbf43ae2e828f80bd2591e38a90f3",
+      "role": "control"
+    },
+    {
+      "source": "sredfm",
+      "language": "de",
+      "document_id": "1930956",
+      "line": 688185,
+      "line_sha256": "50054e6b274f292b5fa71cb2009105b1fbd87f61ee2a27a39a216221a048b9bf",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/de/train.jsonl",
+      "document_text": "Henri Mulet (* 17. Oktober 1878 in Paris; † 20. September 1967 in Draguignan) war ein französischer Organist und Komponist.\n\nEr studierte am Pariser Konservatorium bei Charles-Marie Widor und Alexandre Guilmant. Er war Organist an verschiedenen Pariser Kirchen und lehrte an der École Niedermeyer de Paris und an der Schola Cantorum von 1924 bis 1931. Von 1937 bis 1958 war er Organist an der Cathedrale von Draguignan. \n\nSein bekanntestes Werk sind die \"Esquisses byzantines\" (1914–19), besonders der letzte Satz, die Toccata über \"Tu es Petra\". Er starb 1967 kinderlos in einem Kloster.\n\n}}",
+      "subject_span_bytes": [
+        0,
+        11
+      ],
+      "object_span_bytes": [
+        35,
+        40
+      ],
+      "subject_text": "Henri Mulet",
+      "object_text": "Paris",
+      "predicate_id": "sredfm:place of birth",
+      "subject_type": "PER",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "0000d34873851749a90d476820d97a65664f29fda768f7c4876bca4e45a8aa4b",
+      "relation_definition": "place of birth: most specific known birth location of a person, animal or fictional character",
+      "candidate_id": "4f449ecdfb04f5fa644d3dc98496bd6ef479ba684fe1045f36781184b66eb0b3",
+      "role": "control"
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "document_id": "klue-re-v1_train_11241",
+      "line": 11177,
+      "line_sha256": "1f524f525d06ca1798980f28097291e1b221fb667fd1913fa2deb06a04be1005",
+      "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+      "document_text": "광주시 광산구(구청장 김삼호)가 11일 고용노동부와 한국사회적기업진흥원 주관으로 서울 청년문화공간 ‘JU동교동’에서 열린 '2019년 사회적경제 친화도시 선정 및 공공기관 사회적 가치 창출대회'에서 사회적경제 친화도시로 선정됐다.",
+      "subject_span_bytes": [
+        69,
+        99
+      ],
+      "object_span_bytes": [
+        50,
+        65
+      ],
+      "subject_text": "한국사회적기업진흥원",
+      "object_text": "고용노동부",
+      "predicate_id": "klue:org:alternate_names",
+      "subject_type": "ORG",
+      "object_type": "ORG",
+      "truth": "wrong",
+      "negative_kind": "no_relation",
+      "rank": "009e5ff3d78dc3d825285731890c1beb53eee5fb92da7b718bc727ff54ca11cf",
+      "negative_construction": "Released NO_RELATION directed entity pair; one positive native predicate chosen uniformly by seeded hash among predicates observed with this exact subject/object type pair in KLUE training. Not a model error; potentially easier than emitted false facts.",
+      "relation_definition": "organization alternate names: The subject organization is also known by the alternative name denoted by the object, instead of its official name.",
+      "candidate_id": "83437221ba85d331522d82c2f1b838e2a2739d0e7500760bfd809b71aa99b733",
+      "role": "control"
+    },
+    {
+      "source": "redfm",
+      "language": "es",
+      "document_id": "71314-1",
+      "line": 605,
+      "line_sha256": "d81ef798ad3ad2adcd02c837a248b9f7111657c54e2603d5963e21ecf7c8d3f7",
+      "path": "/home/christos/data/dre/relations/prepared/redfm/es/train.jsonl",
+      "document_text": "El río Brahmaputra le sirve de frontera norte con el estado de Assam. Meghalaya formaba parte de Assam hasta que el 21 de enero de 1972 se convirtió en un estado independiente.",
+      "subject_span_bytes": [
+        64,
+        69
+      ],
+      "object_span_bytes": [
+        71,
+        80
+      ],
+      "subject_text": "Assam",
+      "object_text": "Meghalaya",
+      "predicate_id": "redfm:shares border with",
+      "subject_type": "LOC",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "004eb1cd28943fbb912552520ab2f6e66e55a35d968901987f94ccb907848db2",
+      "relation_definition": "shares border with: countries or administrative subdivisions, of equal level, that this item borders, either by land or water. A single common point is enough.",
+      "candidate_id": "268c830979336d7369b4e06fef0974e80b2498ed40d5b2e4dd43903bdb03857e",
+      "role": "development"
+    },
+    {
+      "source": "sredfm",
+      "language": "el",
+      "document_id": "314924",
+      "line": 18193,
+      "line_sha256": "0304e94bad9e8a6ebc0bd817d5c2e493be84cbce5eda582f4924767f921adc2b",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/el/train.jsonl",
+      "document_text": "Ο Αλέν Μιμούν (\"Alain Mimoun\", 1 Ιανουαρίου 1921 - 27 Ιουνίου 2013) ήταν Γάλλος δρομέας και Ολυμπιονίκης του μαραθώνιου.",
+      "subject_span_bytes": [
+        3,
+        24
+      ],
+      "object_span_bytes": [
+        105,
+        117
+      ],
+      "subject_text": "Αλέν Μιμούν",
+      "object_text": "Γάλλος",
+      "predicate_id": "sredfm:country of citizenship",
+      "subject_type": "PER",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "001cadb8662f5036660fbc55103583c14adc7808c215ea6127915a4a13644956",
+      "relation_definition": "country of citizenship: the object is a country that recognizes the subject as its citizen",
+      "candidate_id": "992c2eb98d2aa92fc470bb939b3d2b56bd4f3e12c9e7c8e2279cb5d90494818a",
+      "role": "development"
+    },
+    {
+      "source": "sredfm",
+      "language": "it",
+      "document_id": "6372534",
+      "line": 41315,
+      "line_sha256": "31d2580f571cd97b970404d1ce2689b8451d3df9caa988a24fadbf43c0d20573",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/it/train.jsonl",
+      "document_text": "Young Person's Guide to History è un programma televisivo statunitense del 2008, creato da Craig Lewis, Peter Girardi e Hugh Davidson, sceneggiato da quest'ultimi assieme a Jason Jordan e prodotto da Funny Garbage.\n\nLo speciale televisivo, suddiviso in due parti, vede come protagonisti la maggior parte degli attori e del team creativo. Originariamente doveva essere intitolato \"Thomas Jefferson American Phantasm\".\n\nIl programma è stato trasmesso per la prima volta negli Stati Uniti su Adult Swim il 27 ottobre e il 3 novembre 2008.\n\nIl 4 novembre 2008, \"Young Person's Guide to History\" è stato trasmesso per intero, in onore della notte delle elezioni. All'inizio lo speciale doveva comprendere tre parti, tuttavia è stato modificato e tagliato in due parti.\n\n* ",
+      "subject_span_bytes": [
+        0,
+        31
+      ],
+      "object_span_bytes": [
+        59,
+        71
+      ],
+      "subject_text": "Young Person's Guide to History",
+      "object_text": "statunitense",
+      "predicate_id": "sredfm:country of origin",
+      "subject_type": "MEDIA",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "0001b3533fd37e27f23b72e8bd0bc5a8c3a6c0d60086092ec76b372427f5029a",
+      "relation_definition": "country of origin: country of origin of this item (creative work, food, phrase, product, etc.)",
+      "candidate_id": "bcf6114bfd53e45f5c4ec073171633a4d8c70b1be88bc14f5e32ea5c8d141057",
+      "role": "development"
+    },
+    {
+      "source": "sredfm",
+      "language": "de",
+      "document_id": "5117096",
+      "line": 931236,
+      "line_sha256": "f50acbf092edf056e57ca9a9df1ca1619f672c5e5ba7ab0f995ce3b0c0c22e69",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/de/train.jsonl",
+      "document_text": "Erich Martin Hering (* 10. November 1893 in Heinersdorf, ehemals Oststernberg (Neumark); † 18. August 1967 in Berlin) war ein deutscher Entomologe, der auf Miniermotten (Gracillariidae) spezialisiert war. Er war Autor eines dreibändigen Bestimmungswerkes für europäische Blattminen. Am Museum für Naturkunde in Berlin war er Kurator. Ein Teil seiner Blattminensammlung befindet sich im Museum Wiesbaden. Darüber hinaus sind dort auch die Sammlungen von Friedrich Ludwig Stellwaag, die von Hering geprüft worden sind.\n\n}}",
+      "subject_span_bytes": [
+        0,
+        19
+      ],
+      "object_span_bytes": [
+        112,
+        118
+      ],
+      "subject_text": "Erich Martin Hering",
+      "object_text": "Berlin",
+      "predicate_id": "sredfm:place of death",
+      "subject_type": "PER",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "00014b3462f0eed0c6b915eed9e7d4092c131186d5d7a278eadba8f80a852552",
+      "relation_definition": "place of death: most specific known (e.g. city instead of country, or hospital instead of city) death location of a person, animal or fictional character",
+      "candidate_id": "42ecc1822aea4958bc220836496cc3c43eba686cb7187c8def9a7b1a6ff9a277",
+      "role": "development"
+    },
+    {
+      "source": "sredfm",
+      "language": "pl",
+      "document_id": "1958893",
+      "line": 111934,
+      "line_sha256": "ce6281d1a3f18614177f6313e6075f38237e835a1a4aa62da7533c0b82a6e9a1",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/pl/train.jsonl",
+      "document_text": "Michaił Litwinczuk, biał. Міхаіл Літвінчук, ros. Михаил Литвинчук (ur. 21 czerwca 1980) – białoruski piłkarz grający na pozycji napastnika.",
+      "subject_span_bytes": [
+        0,
+        19
+      ],
+      "object_span_bytes": [
+        124,
+        135
+      ],
+      "subject_text": "Michaił Litwinczuk",
+      "object_text": "białoruski",
+      "predicate_id": "sredfm:country of citizenship",
+      "subject_type": "PER",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "000305bec0d79ac4476a735d5cd99ca17835ee8a88fde14b7c392cccf4d03d83",
+      "relation_definition": "country of citizenship: the object is a country that recognizes the subject as its citizen",
+      "candidate_id": "a70425816cd5a71ea48e0c931d9d1f8622689dabf9989ce8798d03c01ce473d0",
+      "role": "development"
+    },
+    {
+      "source": "sredfm",
+      "language": "fr",
+      "document_id": "6440170",
+      "line": 166468,
+      "line_sha256": "1e202a8f3dac7adc5cf86b1a939ac8cdf2b73e57c05ededfbfe92cbcf89859f3",
+      "path": "/home/christos/data/dre/relations/prepared/sredfm/fr/train.jsonl",
+      "document_text": "Dimítrios Diamantákos (en , né le au Pirée), est un footballeur international grec qui évolue au poste d'avant-centre au Hajduk Split.",
+      "subject_span_bytes": [
+        0,
+        23
+      ],
+      "object_span_bytes": [
+        82,
+        86
+      ],
+      "subject_text": "Dimítrios Diamantákos",
+      "object_text": "grec",
+      "predicate_id": "sredfm:country of citizenship",
+      "subject_type": "PER",
+      "object_type": "LOC",
+      "truth": "right",
+      "rank": "00012a1f769d2b4e5009aed6cb6787a81fa5f604ee6d2b0d9a47fbf21b08aee2",
+      "relation_definition": "country of citizenship: the object is a country that recognizes the subject as its citizen",
+      "candidate_id": "e225c59d08ec7aae395b19bd76eeee8d6f0769a274341e8eb6cbd40051d5751d",
+      "role": "development"
+    }
+  ],
+  "excluded_published_documents": [
+    "klue/ko/klue-re-v1_train_06927",
+    "sredfm/ca/608096",
+    "redfm/it/1508447-0",
+    "redfm/de/189898-0",
+    "sredfm/zh/1860995",
+    "redfm/fr/604103-0",
+    "sredfm/it/6372534",
+    "sredfm/hi/101951",
+    "sredfm/ko/1705044",
+    "sredfm/ru/4065829",
+    "sredfm/el/314924",
+    "sredfm/de/5117096",
+    "sredfm/en/28048523",
+    "sredfm/fr/6440170",
+    "sredfm/ja/99409",
+    "sredfm/vi/206510",
+    "redfm/es/71314-1",
+    "sredfm/pl/1958893",
+    "sredfm/sv/2724506",
+    "sredfm/nl/1719041"
+  ],
+  "cells": [
+    {
+      "source": "klue",
+      "language": "ko",
+      "positive_controls": 2
+    },
+    {
+      "source": "redfm",
+      "language": "de",
+      "positive_controls": 2
+    },
+    {
+      "source": "redfm",
+      "language": "en",
+      "positive_controls": 2
+    },
+    {
+      "source": "redfm",
+      "language": "es",
+      "positive_controls": 2
+    },
+    {
+      "source": "redfm",
+      "language": "fr",
+      "positive_controls": 2
+    },
+    {
+      "source": "redfm",
+      "language": "it",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "ar",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "ca",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "de",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "el",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "en",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "es",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "fr",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "hi",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "it",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "ja",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "ko",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "nl",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "pl",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "pt",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "ru",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "sv",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "vi",
+      "positive_controls": 2
+    },
+    {
+      "source": "sredfm",
+      "language": "zh",
+      "positive_controls": 2
+    }
+  ],
+  "inputs": {
+    "h030_sample_sha256": "b078cd5c2127210567af3f222ccab9b3c0b2fbde867a7141b6e5b51ca2b1137e",
+    "h030_training_records_sha256": "8d3cef98678cf34e0075803198e8950d87a887a243b23c994f8ef6aac0539378",
+    "preparer_sha256": "c592ef4cc1489ea7633e4fe459e24d58bf47497f72a1efc7ac3d6ef5692d8694"
+  },
+  "files": {
+    "control_input": {
+      "path": "experiments/results/H032-reviewer-criteria-correction/control-items.jsonl",
+      "sha256": "c679bf4c4a36d199f7a04362da71b9a2f72097d04543d51bf528c4d6cbcbdb48"
+    },
+    "corrected_input": {
+      "path": "experiments/results/H032-reviewer-criteria-correction/corrected-items.jsonl",
+      "sha256": "16f0f5d6484e89bdb165185f847b34854cdf54cadcceba28b0b62652b7910160"
+    },
+    "original_prompt": {
+      "path": "experiments/results/H032-reviewer-criteria-correction/original-prompt.txt",
+      "sha256": "cb2b59927bd021e42c3cdcef2165b6bfeaa2b9e17e8361602f9b09264a0eaede"
+    },
+    "corrected_prompt": {
+      "path": "experiments/results/H032-reviewer-criteria-correction/corrected-prompt.txt",
+      "sha256": "deddcc090a9e9b39ef76646c74564d998338d6e9a443253e685f473ce06c1ba7"
+    }
+  }
+}

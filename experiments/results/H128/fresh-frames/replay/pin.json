@@ -1,0 +1,14 @@
+{
+  "snapshot": 9726,
+  "manifest": "9303b4ec9c19d8677b350644d8eea4b0ada7db654704b9f665abe390ab259f8c",
+  "cohort": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+  "frames": "/home/christos/dre-scratch/experiments/work/h128-fresh-20261203T015404Z-1323811/frames",
+  "frames_sha256": "19f3c278b68a04e3d8c8bff84839979bdf2ec2b7b88658b7143607407d1f6e35",
+  "roster": [
+    30,
+    31
+  ],
+  "test": 1,
+  "binaries": "7869a1b6082241b5de09a63347904962010cb7aaf5090eae5009a6f26bfa10ab  v18-frames-tests\n",
+  "sources": "v18-frames-tests h127-v18-frames ed135c97bdd3b569ea2115c25dfd89d73c45fd7a\ntools pair-term-keeps-the-end-transition 29619f58433929912a55fb0fed7aa208b57e3bd6\n"
+}

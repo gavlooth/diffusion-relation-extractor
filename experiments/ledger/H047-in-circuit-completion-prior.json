@@ -1,0 +1,220 @@
+{
+  "id": "H047-in-circuit-completion-prior",
+  "created": "2026-11-18T09:30:00Z",
+  "status": "deployed",
+  "owner_request": {
+    "date": "2026-11-18",
+    "owner_words": ["do both an in circuit prior and the labels fix", "no i dont like i would prefer some mlp to help"],
+    "meaning": "The brake against unlabelled-slot drift is to live inside the completion circuit, with the current model as sampler and no external frozen teacher; the second quote replaces a fixed measured-rate prior by a small learned MLP. The labels fix is H046 (LabelRepair)."
+  },
+  "claim": "GUESS: tilting the current model's own completion law on unlabelled slots by an exact per-document count prior, whose expected-fact count comes from a small MLP trained only on exhaustively annotated documents, keeps the trained model's own unlabelled-slot EMPTY share above unchanged training over the H043 72-update window from 7992 without raising gold-slot CE, at a per-update cost below the frozen 7992 teacher (126.1 s vs 107.4 s unchanged, H043 test 1).",
+  "owner_delegation": {
+    "date": "2026-11-18",
+    "owner_words": "you can make the desision on your own for the ROI and the model soundness",
+    "effect": "Relayed by Main. The decisions this entry leaves to the owner (test 0: whether the feature-free count prior is wanted if the MLP adds nothing; test 4: any production change after gain versus cost) are made by Main on the measured gain, cost and the plain sentence of what the model would stop doing. Verdicts stay those computed by decide.mjs; registered criteria are unchanged."
+  },
+  "mechanism": "Completion law (design section 6.3). Production samples the latent completion from r(X)=P_theta(X|H,C,B) of the current detached all-hidden circuit (production_triplet.rs 942-946, triplet_completion.rs complete_conditioned). Treatment replaces it by r_lambda(X) proportional to P_theta(X|H,C) 1_B(X) exp(lambda_d * #EMPTY_U(X)), where U are the document's unlabelled slots (no observed group; exhaustive spare EMPTY slots are observed, not unlabelled) and lambda_d >= 0 is one number per document. Given the shared document root z, slots are independent, so P(#positive_U) under any lambda is computed exactly from two existing circuit queries: the root posterior after B (root_log_posterior plus event_root_log_ratios of every observed group) and the root-conditional EMPTY probability of each unlabelled slot (event_root_log_ratios of a relation-only EMPTY event). lambda_d solves E_{r_lambda}[#positive_U] = min(m_d, E_{r_0}[#positive_U]) by bisection on [0, 30]; the expected count falls monotonically in lambda because it is minus the derivative of a log partition. The tilt is applied as a relation-leaf evidence weight on (unlabelled slot, EMPTY) through SharedRootCircuit::weighted, and the detached step is re-prepared with prepared_relation_fork (endpoint messages reused). Sampling (sample_event, conditional bytes) and the canonical log r = log P_tilted(X|H,C) - log P_tilted(B|H,C) then run unchanged on the tilted circuit, so the whole document is drawn jointly from one root and log r is exact for the law that was sampled. Among all completion laws with E[#positive_U] equal to the target, r_lambda has the smallest KL(r || P_theta(.|H,C,B)) (I-projection; posterior regularization, Ganchev, Graca, Gillenwater and Taskar, JMLR 11:2001-2049, 2010, https://www.jmlr.org/papers/v11/ganchev10a.html, section 2 and eq. 3), so it adds the least to the section 6.3 variational gap for that count. Count target. m_d = E[N_d - L_d | N_d >= L_d] under a negative binomial NB(mu_d, alpha_d) for the document's true fact count N_d, with L_d the released positive facts of the record (unique subject entity, object entity, label other than NO_RELATION). m_d > 0 for every finite (mu, alpha), so lambda_d stays finite and no unlabelled slot loses its positive mass. The brake is one-sided: when the model already expects fewer positives than m_d the law is unchanged (lambda_d = 0); measured below, Re-DocRED extrapolation to short partial documents overstates counts, so adding positives would rest on the weakest evidence. MLP. log mu_d = a + b log T_d + w_mu . h, log alpha_d = c + w_alpha . h, h = SiLU(W1 x + b1), x = (standardized mean over the document's tokens of the detached encoder output h_final, width 640; log T_d), 32 hidden units: 20,611 parameters, f64, evaluated and trained on the host. Initialization: w_mu = w_alpha = 0, so the untrained MLP equals the feature-free Re-DocRED fit a = 0.8338, b = 0.4415, log alpha = -1.3935 (measurement.counts). Training data: only exhaustive counts, never sampled completions and never unlabelled slots as negatives. Before the first update a warm start fits it on the 3001 Re-DocRED training documents with the start checkpoint's encoder (2,701 fit, 300 early-stopping by document-id hash; Adam lr 1e-2 full batch, at most 3000 epochs, best early-stopping NLL kept, L2 1e-4; guesses), held-out Re-DocRED validation documents untouched. During training one Adam step (lr 1e-3, guess) per optimizer update on that update's Re-DocRED documents, using their pooled features from the same rollout; H046 repaired documents enter later through a new entry. No gradient path exists from the diffusion loss to the MLP or back: it is host arithmetic on detached copies, outside the optimizer, the gradient clip and the intrinsic flows. Positive-only labels on partial sources: partial documents never train the MLP; they enter only through the exact conditioning N >= L_d. It therefore cannot learn that every partial-source slot holds a relation (their positives are not training labels) or that every unlabelled slot is EMPTY (unlabelled slots never enter its loss, and m_d > 0). Checked negatives are fact-level, not count-level, and are not used here; H045's exact checked-negative conditioning composes with this law (multiply by 1_N). D-properties: touches D4 (what the latent part of the clean target is) and D6 (states built from that target); both are kept: every free field of a jointly sampled whole document is still corrupted and denoised, unlabelled slots stay integrated by an expectation and are never fixed EMPTY, and the own-prefix branch is unchanged. The bound is valid: r_lambda is normalized and supported inside B, and log r is exact for it, so section 6.3 holds as for H043's teacher. D8 is untouched: the MLP and the tilt act only on training completions; extraction, validation and their circuit are unchanged. D1, D2, D3, D5, D7, D9 are untouched; D10 cost is measured. No Approved-deviations entry is needed.",
+  "designs_compared": {
+    "M1_count_prior_leaf_tilt": "Selected. Document-level count MLP on pooled detached encoder features, exact per-document I-projection tilt of the EMPTY leaf on unlabelled slots. Labels (exhaustive fact counts) do not depend on the model's matching; the lower bound L_d is used exactly; one dual number per document; the circuit decides which slots carry the positives. Expected gain: at 8160 it brings the expected unlabelled positives from 254.8 to the target (12.6 per document for the feature-free start) on every cohort document; at 7992 it acts on 166/573 documents (mostly SREDFM, where 7992 expects about twice the Re-DocRED law). Cost: one relation-only EMPTY root-ratio query over unlabelled slots, one relation-only re-preparation of the detached circuit, readback of unlabelled-slots x 16 root states (f32) and documents x 640 pooled features, host bisection O(U x 16 x ~45) and host MLP; no extra encoder or head pass. Assumption: Re-DocRED fact counts, as a function of the encoder features and length, transfer to the partial sources (measured: 540/573 cohort documents are shorter than any Re-DocRED training document).",
+    "M2_slot_classifier_odds_replacement": "Not selected. A per-slot relation-vs-EMPTY classifier on the head's all-hidden slot features, replacing the circuit's marginal odds on unlabelled slots by its own. Slot labels exist only after the current model's matching (which slot holds which gold fact), so its targets move with the model; its inputs are the relation head's own features, which shift in the direction of the drift; per-slot odds replacement calibrates marginals only approximately under the shared root and cannot use L_d; partial sources would need a PU class prior (Elkan and Noto, KDD 2008; Kiryo et al., nnPU, NeurIPS 2017) that is unknown until H046. Cost: per-slot features (about 17,000 slots x 512 per update) need a GPU MLP with explicit gradient isolation. Gain over M1 is localisation the circuit already provides.",
+    "M3_gate_or_mixture": "Rejected. (a) Feeding the MLP into the model's root gate or EMPTY branch changes the extraction circuit (D8) with a component the diffusion objective does not train. (b) A completion mixture (1-pi) P_theta(.|B) + pi * (all unlabelled EMPTY) turns every unlabelled slot into an EMPTY target in a fraction pi of draws, against D4's rule that missing labels are not negatives, and for the same expected count its bound gap is larger than the I-projection's."
+  },
+  "signature": [
+    {"metric": "completion:unknown_empty_share", "direction": "up", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "completion:gold_ce", "direction": "not_up", "tolerance": 0}
+  ],
+  "measurement": {
+    "counts": "Before registration, CPU only (experiments/tools/in-circuit-prior-counts.mjs; output /home/christos/dre-scratch/in-circuit-prior-20261118/counts/H047-counts.json, copied to experiments/results/H047-counts.json). Exact production token counts (query_distribution, NFC + SentencePiece of best-7992's tokenizer) for all 3001 Re-DocRED training documents and the 592 drift-cohort records. Re-DocRED: 28.09 positive facts per document (95% CI 27.53-28.63), 296 tokens, 265 slots at the training layout next_power_of_two(max(256, ceil(T/2))), relation rate per slot 0.1073 (0.1052-0.1094), token range 168-790. Feature-free NB fit log E[N] = a + b log T: a 0.8338 (bootstrap 95% 0.460-1.224), b 0.4415 (0.373-0.508), log alpha -1.3935 (-1.463 to -1.325), 200 document resamples. Cohort (573 documents with an unlabelled slot; every slot count matched the layout rule): NB expected missing facts per document 12.64 (4.71% of unlabelled slots); the models' own expected unlabelled positives per document: 7992 9.60 (3.58%), H043 unchanged window 107.43 (40.0%), H043 frozen-teacher window 10.08 (3.76%), 8160 254.81 (95.0%). Documents where the model expects more than the NB target (where the brake acts): 7992 166, unchanged window 430, teacher window 170, 8160 573. By source at 7992: KLUE 1.2 model vs 12.4 law (162 documents, 53 tokens), WebRED 4.5 vs 10.9 (190, 40 tokens), REDFM 5-11 vs 11-13, SREDFM 6-44 vs 9-33 (model above the law in most SREDFM languages). 540/573 cohort documents are shorter than every Re-DocRED training document, so their target is an extrapolation; this is why the brake is one-sided.",
+    "where_numbers_come_from": "a, b, alpha: Re-DocRED training split counts at the training token layout (above, with bootstrap intervals). L_d: the record's released labels. MLP weights: warm start on Re-DocRED training documents with the start checkpoint's encoder, then online on Re-DocRED documents of each update; reported at warm start with held-out validation NLL against the feature-free fit (test 0). Later per-source and per-language counts come from H046's repaired documents with that study's measured precision and recall, through a new entry. Optimizer settings and the 32-unit width are guesses, named as such.",
+    "per_document_metrics": {
+      "completion:count_nll": "Re-DocRED validation documents (exhaustive): negative log likelihood of the document's positive fact count under the count prior (NB(mu_d, alpha_d)); control = feature-free fit, treatment = warm-started MLP.",
+      "completion:unknown_empty_share": "Tier 2: exact EMPTY mass of the measured completion law over the document's unlabelled slots divided by their count (root integrated after B). Tier 3: the trained model's own all-hidden law, as in H043.",
+      "completion:gold_ce": "Tier 2: per document K12 fresh direct gold-slot CE at the state corrupted from the law's completion, averaged over pools and fresh scores (H042 definition). Tier 3: H043's definition.",
+      "completion:direct_bound": "Tier 2 diagnostic: 12 x fresh complete NLL + log r of the law's own completion (H042 definition). At a fixed checkpoint any r other than P_theta(.|B) has a larger exact-likelihood gap by KL(r || P_theta(.|B)) >= 0, so a rise is the expected price of the brake; it is reported with its interval, not used as a kill criterion."
+    },
+    "tier_2_cohort": "Drift cohort /home/christos/dre-scratch/completion-loop-20261117/cohort-shaped.json (SHA256 297a2f6e...1947), all 10 batches, the 573 documents with an unlabelled slot; both laws share the checkpoint's matching, B, uniforms keys (pool p, phase law) and the fresh time/Gaussian streams (pool p, fresh f identical across laws); 2 pools x 2 fresh scores per document. Count test: the 497 Re-DocRED validation documents.",
+    "tier_3_cohort": "Frozen 10-batch drift cohort, 573 documents; window = equal-weight per-document mean of 8040 and 8064 (H043 rule).",
+    "controls_remeasured": "H043's window reports were made with the earlier instrument, whose gold-event digest covers counts only, so they cannot pair with identity-bound reports. Before tier 3, H043 test-0 probe-LdvM6o (snapshot-8040, latest 8064; unchanged training) and test-1 probe-VusA3c (frozen teacher) are re-measured once with the identity-bound instrument (drift-localisation-build 1f3ec6e, fc5ac09 digests) through drift-cohort-eval --bundle PROBE/latest --window 8040,8064, into unchanged-window/report.json and teacher-window/report.json. If H045 has already re-measured test-1 with the same instrument SHA256 and converter, that report is copied and its hash recorded instead. No control training is repeated.",
+    "reporting": "Tier 2: per document lambda_d, m_d, untilted and tilted expected positives, clamped count (lambda at 30), per-source summaries, the MLP's predicted mu and alpha next to the feature-free fit, warm-start curves, seconds of the tilt per physical microbatch next to the untilted completion. Tier 3: D9 step-1 and step-12 F1 and paired first/last fixed-target gold log probability at 8064 for the treatment beside H043's; D10 seconds per update and CUDA peak memory against 107.4 s (unchanged) and 126.1 s / 79.78 GB (teacher); per update the summed m_d, untilted and tilted expected positives, documents braked, MLP online NLL.",
+    "thresholds": "decide.mjs paired document bootstrap (2000 resamples, seed 20261106); min_effect and tolerance 0. Measured noise for scale: H043 tier-3 EMPTY-share paired document SD 0.10 (SE about 0.004 on 573 documents); gold-CE window difference CI half-width about 17. The bootstrap covers documents and draws, not training-run variance."
+  },
+  "confounders": [
+    "The tier-2 EMPTY-share rise at 8160 is close to guaranteed by construction (lambda is solved to meet the target); test 1 checks that the exact law does this on real documents and that gold CE does not rise. Training behaviour is only tested at tier 3.",
+    "Re-DocRED counts transfer by assumption: other relation inventories, languages and documents shorter than any Re-DocRED document. The one-sided brake only removes positives the law calls excess; where the law understates (no evidence yet), it removes real positives. Per-source targets are reported so H046 can replace them.",
+    "The MLP sees only English Re-DocRED documents; on other languages its features are outside its training data. Test 0 measures its gain on held-out Re-DocRED only, not on partial sources.",
+    "Online MLP updates use only the few Re-DocRED documents per update, so over 72 updates it stays near its warm start.",
+    "The brake cuts the expected count, not which slots carry positives; drift in positive placement (for example non-emittable positive tuples, plan step 6) is not addressed.",
+    "Tier 3 compares against re-measured H043 runs trained by a different binary (60ab81e control, a945044 teacher) on identical batches; pairing checks require equal steps, learning rates, documents, tokens, slots and microbatch shapes.",
+    "GPU arithmetic is not bit-deterministic; tiny differences can change discrete matching and draws."
+  ],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 15,
+      "cohort_document_count": 497,
+      "completion_laws": {"control": "count_prior_log_tokens_v1", "treatment": "count_prior_mlp_v1"},
+      "purpose": "Does the MLP predict exhaustive fact counts better than the three-number feature-free fit? Warm-start the MLP at 7992 on Re-DocRED training documents (one encoder pass, no head); score the 497 held-out Re-DocRED validation documents under both count laws. Publishes the 7992 start bundle with the fitted prior for tests 2 and 3. If killed, the MLP adds nothing over its initialization and the owner decides whether the feature-free count prior is wanted.",
+      "signature": [{"metric": "completion:count_nll", "direction": "down", "min_effect": 0}],
+      "guardrails": [],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-loop-20261117/pre",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/completion-prior-eval.mjs",
+        "documents": 497,
+        "args": ["--phase", "fit", "--law", "count_prior_log_tokens_v1", "--publish", "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/start-7992-prior"]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-loop-20261117/pre",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/completion-prior-eval.mjs",
+        "documents": 497,
+        "args": ["--phase", "fit", "--law", "count_prior_mlp_v1", "--publish", "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/start-7992-prior"]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 45,
+      "runs_regardless_of": [0],
+      "cohort_document_count": 573,
+      "completion_laws": {"control": "original_hidden_conditioned_v1", "treatment": "count_prior_brake_mlp_v1"},
+      "purpose": "At collapsed 8160 (prior warm-started with 8160's encoder), the tilted law against the model's own law on identical matching, B and fresh streams: the law's unlabelled EMPTY share must rise and fresh gold CE must not. Also reports exactness (achieved vs target), clamps and tilt seconds.",
+      "diagnostics": ["completion:direct_bound"],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-loop-20261117/current",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/completion-prior-eval.mjs",
+        "documents": 573,
+        "args": ["--phase", "law", "--law", "original_hidden_conditioned_v1"]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/completion-loop-20261117/current",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/completion-prior-eval.mjs",
+        "documents": 573,
+        "args": ["--phase", "law", "--law", "count_prior_brake_mlp_v1"]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 45,
+      "runs_regardless_of": [0, 1],
+      "cohort_document_count": 573,
+      "completion_laws": {"control": "original_hidden_conditioned_v1", "treatment": "count_prior_brake_mlp_v1"},
+      "purpose": "At pre-collapse 7992 (the tier-3 start, prior from test 0's publication), the brake must not raise fresh gold CE. It acts on the 166 documents where 7992 expects more positives than the count law.",
+      "signature": [],
+      "guardrails": [{"metric": "completion:gold_ce", "direction": "not_up", "tolerance": 0}],
+      "diagnostics": ["completion:unknown_empty_share", "completion:direct_bound"],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/start-7992-prior",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/completion-prior-eval.mjs",
+        "documents": 573,
+        "args": ["--phase", "law", "--law", "original_hidden_conditioned_v1"]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/start-7992-prior",
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/completion-prior-eval.mjs",
+        "documents": 573,
+        "args": ["--phase", "law", "--law", "count_prior_brake_mlp_v1"]
+      }
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 240,
+      "cohort_document_count": 573,
+      "completion_matching": "per_checkpoint",
+      "completion_laws": {"control": "original_hidden_conditioned_v1", "treatment": "count_prior_brake_mlp_v1"},
+      "purpose": "72 updates from 7992 with the tilted current-model law (no teacher), same data order as H043's probes, against H043's unchanged-training window (re-measured, measurement.controls_remeasured). Signature: the student's own EMPTY share is higher; guardrail: gold CE not higher. Endpoint, D9 and D10 reported.",
+      "diagnostics": ["completion:unknown_entropy"],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/unchanged-window/report.json"
+      },
+      "treatment": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/start-7992-prior",
+        "prod_train": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/build/target/release/prod_train",
+        "options": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/options.json",
+        "option_overrides": {"eval_interval": 72},
+        "updates": 72,
+        "paired_resume": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/control-endpoint/resume.json",
+        "snapshot_steps": [8016, 8040],
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-cohort-eval.mjs",
+        "documents": 573,
+        "eval_args": ["--law", "count_prior_brake_mlp_v1", "--window", "8040,8064",
+          "--paired-control", "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/control-endpoint"]
+      }
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 0,
+      "requires_survival": [3],
+      "cohort_document_count": 573,
+      "completion_matching": "per_checkpoint",
+      "completion_laws": {"control": "frozen_teacher_7992_v1", "treatment": "count_prior_brake_mlp_v1"},
+      "purpose": "Same treatment window against H043's frozen-teacher window (re-measured). Guardrail only: gold CE not higher than with the teacher. With test 3 surviving, the decision is gain versus cost: measured seconds per update against 126.1 s, EMPTY share and D9 reported side by side; any production change is the owner's decision.",
+      "signature": [],
+      "guardrails": [{"metric": "completion:gold_ce", "direction": "not_up", "tolerance": 0}],
+      "diagnostics": ["completion:unknown_empty_share", "completion:unknown_entropy"],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/teacher-window/report.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/test-3/treatment/report.json"
+      }
+    }
+  ],
+  "operations": {
+    "implementation": "Branch in-circuit-prior from 1f3ec6e (the 60ab81e runtime plus the identity-bound drift instrument used for the controls). dre-relations: TripletStep::unknown_count_tilt (exact root-conditional count, bisection), TripletStep::with_relation_log_weights (relation-leaf weight, prepared_relation_fork), CPU oracle tests against the enumerated 17x17 tilted conditional and an enumerated three-slot root mixture. Main crate: host CompletionPrior (MLP, NB likelihood, expected excess, Adam), bundle member completion_prior.json (format dre-completion-prior-1, listed in the manifest; extraction, evaluation and the drift instrument ignore it; prod_train refuses to resume a training bundle without it), fit_completion_prior (copies a bundle, warm-starts the prior, writes the count reports), production rollout tilt before complete_conditioned, per-update online MLP step, step metrics, and an ignored CUDA test native_completion_prior_diagnostic for tier 2. Built in an isolated target seeded with cp -a from the H043 deployment's CUDA target (ext4: --reflink=auto falls back to a full copy).",
+    "time_limits": "Tier 2: test 0 warm start = one encoder pass over 3,498 Re-DocRED documents plus host fitting, estimated 15 min, limit 30; tests 1 and 2: one cohort pass with 2 laws x 2 pools x 2 fresh scores, estimated 30-45 min each from H043's 29-30 min cohort pass and H042's 523 s for 98 records, limit 90 each. Control re-measurement: 4 checkpoints x 30 min, limit 60 each. Tier 3: 72 updates at about 108-115 s estimated (to be replaced by tier 2's measured tilt seconds), limit 4 h; validation 15 min; two cohort measurements 60 min.",
+    "production": "Production runs the frozen-teacher deployment. All GPU work needs a pause decided by Main or the owner; probes never write the production run directory or binaries; the runner runs with --service-owned-by-caller."
+  },
+  "review": {"status": "approved", "notes": "falsification-critic CriticH047 reviewed 40231ed: APPROVED, no changes required (agent://CriticH047, relayed by Main 2026-11-18). Points kept for implementation and reporting: the detached features still change as the encoder trains (forward dependence only); every lambda=30 clamp is reported with its achieved count; gold CE does not protect undisclosed true relations when the transferred count is too low, so that limit stays stated. Context from Main: H044 swap incomplete (98/573 documents, GPU memory panic, no decide.mjs verdicts); in the two finished batches swapping the final tables showed no effect on EMPTY share; localisation and cause remain inconclusive."},
+  "decision": {
+    "computed_by": "experiments/tools/decide.mjs; verdicts copied unchanged from the host decision files into experiments/results/H047-in-circuit-completion-prior.json",
+    "registered_entry_commit": "c62dd2ef2f0fb7079cec512d3b04bb82ce4800e4",
+    "registered_entry_sha256": "ba23480cea7a1f3945616cdb7b69d4a44cc17243be67fc07e02fdfdc6aa96684",
+    "completed_evidence": ["experiments/results/H047-in-circuit-completion-prior.json", "experiments/results/H047-operational-evidence.json"],
+    "decision_paths": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/test-N/decision.json",
+    "verdicts": {
+      "0": {"verdict": "SURVIVES", "metric": "completion:count_nll", "point_estimate": -0.17447783963967378, "ci95": [-0.2588409253699554, -0.08785024659327911], "n_documents": 497, "decision_sha256": "5ea46ef7ef17fdde7686f6322c9a9a81b5f3e600a29310493f8ded53b2735f21"},
+      "1": {"verdict": "SURVIVES", "metric": "completion:unknown_empty_share", "point_estimate": 0.8898348176084389, "ci95": [0.8804891859440784, 0.8984670211375159], "gold_ce": {"point_estimate": -0.023290584080026377, "ci95": [-0.029075662831592373, -0.017092495538330706], "failed": false}, "n_documents": 573, "decision_sha256": "f7f2b59eaa9a9f3f0b5b9a63c495ebc12d8e6efd10321b0fa7888a133545da28"},
+      "2": {"verdict": "SURVIVES", "gold_ce": {"point_estimate": -0.00024614802904654454, "ci95": [-0.0006974845225433679, 0.00021408463378826925], "failed": false}, "n_documents": 573, "decision_sha256": "3184649675c9af5127af7f61fe7dba96e7a5e3cffb25ac516f195d2b54679ef4"},
+      "3": {"verdict": "SURVIVES", "metric": "completion:unknown_empty_share", "control": 0.6084978716228917, "treatment": 0.9716257201205054, "point_estimate": 0.3631278484976137, "ci95": [0.34391013158981437, 0.3818290683922897], "gold_ce": {"control": 157.96379942395032, "treatment": 73.94384164036998, "point_estimate": -84.01995778358034, "ci95": [-100.89699174334774, -67.51081604950758], "failed": false}, "unknown_entropy_diagnostic": {"point_estimate": -2.04738968645793, "ci95": [-2.1615559985172705, -1.9347061820090659]}, "n_documents": 573, "decision_sha256": "d41dada325367bb6af25a884557f3fc643e970cf03bdff5182ed0ade065c20e3"},
+      "4": {"verdict": "SURVIVES", "gold_ce": {"control": 77.7979577733117, "treatment": 73.94384164036998, "point_estimate": -3.854116132941712, "ci95": [-8.381093414124166, 0.5311552527054907], "failed": false}, "unknown_empty_share_diagnostic": {"control": 0.9653300058720109, "treatment": 0.9716257201205054, "point_estimate": 0.0062957142484945106, "ci95": [0.004934362837598386, 0.007676887253039016]}, "unknown_entropy_diagnostic": {"point_estimate": -0.05356483046245397, "ci95": [-0.06253638515699499, -0.0443208732362664]}, "n_documents": 573, "decision_sha256": "0b478bf118323b6db2127c5cf528b4a0ddc5a31942a75ecce182eed200d35c23"}
+    },
+    "uncertainty": "2000 paired canonical-document percentile bootstrap resamples, seed 20261106. One training run per arm, so training-run variance is not covered. Test 4's gold-CE interval includes zero: the guardrail does not fail, and no gold-CE difference from the teacher is shown either.",
+    "cost": "Treatment 104.831 s per update (72 updates 7993-8064, 38.8-238.6 s, same batches as both controls). Paired by step: -2.548 s [-6.489, -0.055] against unchanged (107.379 s, 0.976x) and -21.312 s [-23.655, -18.774] against the frozen teacher (126.143 s, 0.831x); bootstrap over the 72 steps, one run per arm. Count prior 0.523 s per update. Peak committed CUDA 79.603 GB, equal to unchanged (79.603 GB); teacher 79.783 GB.",
+    "validation_8064_d9": {
+      "note": "Same 54 validation documents and 287 fixed targets at 8064, 53 canonical clusters, 2000 resamples. One checkpoint per arm; reported, not used for the verdict.",
+      "unchanged": {"f1_step1": 0.1597444089456869, "f1_step12": 0.1875, "f1_change": 0.027755591054313106, "f1_ci95": [-0.023806225618979375, 0.06918795736197025], "gold_log_p_step1": -13.943610008423077, "gold_log_p_step12": -15.83686533856501, "gold_log_p_change": -1.8932553301419333, "gold_log_p_ci95": [-2.4710542159638322, -1.2753505577348527]},
+      "frozen_teacher": {"f1_step1": 0.17665615141955837, "f1_step12": 0.2824858757062147, "f1_change": 0.10582972428665632, "f1_ci95": [0.051862015527234316, 0.1640797091306061], "gold_log_p_step1": -8.364171380637934, "gold_log_p_step12": -9.185129522683443, "gold_log_p_change": -0.8209581420455088, "gold_log_p_ci95": [-1.1544997237433972, -0.3994466149299061]},
+      "count_prior": {"f1_step1": 0.22153846153846155, "f1_step12": 0.30113636363636365, "f1_change": 0.0795979020979021, "f1_ci95": [0.013401651640392274, 0.14543984264373114], "gold_log_p_step1": -7.648464421582658, "gold_log_p_step12": -9.027796579849378, "gold_log_p_change": -1.3793321582667195, "gold_log_p_ci95": [-1.6443711867000612, -1.1458480360097183]},
+      "reading": "In all three arms fixed-target gold log-probability is worse at step 12 than at step 1 (intervals exclude zero); refinement raises F1 for the teacher and the count prior, not clearly for unchanged training. The harmful likelihood refinement is a defect to report; H047 does not change it."
+    },
+    "probe_segments": "train, train-resume-1 and train-resume-2 are the registered snapshot segments (stops 8016, 8040, 8064), each exit code 0 without signal; both H043 control probes ran the same three segments, also exit code 0.",
+    "disposition": "The in-circuit count prior keeps the student's own unlabelled-slot EMPTY share near the 7992 level (0.972 over the window against 0.608 unchanged) and lowers gold CE against unchanged training, without a teacher. Against the frozen teacher, gold CE is not worse (no clear difference), EMPTY share is 0.006 higher and an update is 21.3 s (17%) cheaper with 0.18 GB less peak memory. Count transfer to partial sources is still unvalidated (Re-DocRED-only counts). Any production change is the owner's decision; none is made here.",
+    "criteria_changed": false
+  },
+  "deployment": {
+    "date": "2026-11-19",
+    "decided_by": "Main, under the owner's 2026-11-18 delegation of gain-versus-cost choices (owner_delegation above); verdicts unchanged",
+    "evidence": "experiments/results/H047-production-deployment.json",
+    "source": "h047-production 6cd393979bbbca5628fac987561ce7dc2c245863: 37cd17f (with 3243d3d) + merge of in-circuit-prior 2cdef55 (crates/ equal to the tested build) + extraction emit offset -0.95 (emit-cutoff-sweep-20261118.json, 01d8920, 0626c0f)",
+    "prod_train_sha256": "9825f15c3869338e40c2f80e12024b575bfd5af39a166d9eef0de8ebdf27bc44",
+    "start": "Copy of the test-3 treatment endpoint 8064 (probe-UmPNs7/latest, manifest 5f97117d...; prior fitted at 7992 by test 0 and trained in-run, 571f1616...). Production's teacher updates 8065-8163 are not carried; H047 was never tested from a teacher-trained checkpoint.",
+    "frozen_teacher": "Removed from the unit (DRE_COMPLETION_TEACHER), as in the tested treatment. The teacher deployment directory and its run (next step 8163) are kept unchanged for restoring.",
+    "first_updates": "8065 loss 3028.55 (281.9 s, includes start), 8066 loss 2241.85 (115.1 s); 8065-8088 mean 109.07 s per update against 115.85 s for the teacher run on the same batches; peak committed CUDA 72.87 GB against 79.77 GB.",
+    "first_validation_8088": "Emit offset -0.95 on; 54 documents, 53 clusters. F1 step 1 -> 12: 0.3103 -> 0.2904, change -0.0199 [-0.0884, +0.0504]. Fixed-target gold logP -6.7538 -> -8.0003, change -1.2465 [-1.6259, -0.8051]. Re-matched gold logP -6.7538 -> -7.1837, change -0.4299 [-0.7945, -0.0589]. One checkpoint; refinement shows no F1 benefit and lowers both likelihood numbers."
+  }
+}

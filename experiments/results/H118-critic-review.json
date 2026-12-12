@@ -1,0 +1,18 @@
+{
+  "experiment": "H118-own-trajectory-rows-take-the-branch-weight",
+  "reviewer": "agent://objective-weighting.H118Critic (independent falsification-critic; exact model identity not exposed)",
+  "date": "2026-11-28",
+  "initial_verdict": "REVISE",
+  "scope": "Prospective registration review only; no experiment execution or hypothesis verdict.",
+  "disposition": "HOLD — NOT RUN. The entry remains registered with review.status=revise; the protocol permits execution only when review.status=approved.",
+  "findings": [
+    "Neither fixed-snapshot signature follows as a necessary consequence of changing own-row weights: own rows are exposed from level 1 and scored after exposure, so they do not train the first-call state; the derivation also does not require batch gradients to become more alike.",
+    "The 2–3 batch sign/mean-versus-standard-deviation rule is not the protocol's paired-bootstrap rule and can yield an unsound survive/kill decision.",
+    "The cited band-level share is not an own-row measurement; the proposed live NLL is exposed to document/cohort mix and high-contribution documents, and there are no fixed-checkpoint guardrails.",
+    "The live window's update-independence assumption conflicts with the cited report's warning that updates are dependent; the first-call cohort is small relative to its stated uncertainty.",
+    "The registered live quantities are not required consequences of the weight change, and preparation/build outside the experiment clock conflicts with the repository's 20-minute end-to-end limit."
+  ],
+  "weight_counterfactual": "Treatment weight 2 is the per-sampled-own-branch importance multiplier for P(own)=0.5. The current code weight is 1/max(reached_level, 0.01), which equals 1 only at level 1, not uniformly. The 2026-11-11 reference phrase 'Rule now: weight 1' denotes the own-term coefficient in the branch expectation, not the multiplier on a sampled own-branch row; H033's 2[-log P_theta(B | S_j^own)] includes the branch-probability correction.",
+  "registration_handling": "Keep the registered tests and signatures because the entry validator requires a nonempty test array and signature. Do not record a decide.mjs result: decision remains null. This review disposition is not approval, a SURVIVES/KILLED/NOT_EVALUABLE verdict, or experimental evidence.",
+  "reviewer_actions": "Read-only prospective review; no tests, builds, GPU work, training, or edits by reviewer."
+}

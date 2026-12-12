@@ -1,0 +1,211 @@
+{
+ "test": "H055 tests 0 and 1, report-only side numbers",
+ "excluded_documents_without_source_facts": 0,
+ "primary": {
+  "redfm": {
+   "documents": 50,
+   "languages": {
+    "de": 10,
+    "en": 10,
+    "es": 10,
+    "fr": 10,
+    "it": 10
+   },
+   "reference_facts_per_document": 12.46,
+   "labelled_facts_per_document": 3.36,
+   "mean_treatment_minus_control": {
+    "label_subset_log_p": 0.09333117919628822,
+    "label_count_nll": -0.030563590193710067
+   },
+   "documents_where_treatment_scores_the_subset_higher": 24,
+   "fitted_on_all_but_one": {
+    "source_rate_median": 0.24900672327694645,
+    "shrinkage_strength_a_median": 5.196099618774455,
+    "beta_median": -0.02299634321471607
+   },
+   "largest_leave_one_out_influence_on_the_mean_subset_difference": [
+    {
+     "name": "sample-1200",
+     "without": 0.17633170160433106
+    },
+    {
+     "name": "sample-0401",
+     "without": -0.14523706173097414
+    },
+    {
+     "name": "sample-1601",
+     "without": -0.050636137647513645
+    },
+    {
+     "name": "sample-1211",
+     "without": 0.044214069463971745
+    },
+    {
+     "name": "sample-1611",
+     "without": -0.03814939284813363
+    }
+   ]
+  },
+  "sredfm": {
+   "documents": 180,
+   "languages": {
+    "ar": 10,
+    "ca": 10,
+    "de": 10,
+    "el": 10,
+    "en": 10,
+    "es": 10,
+    "fr": 10,
+    "hi": 10,
+    "it": 10,
+    "ja": 10,
+    "ko": 10,
+    "nl": 10,
+    "pl": 10,
+    "pt": 10,
+    "ru": 10,
+    "sv": 10,
+    "vi": 10,
+    "zh": 10
+   },
+   "reference_facts_per_document": 22.07777777777778,
+   "labelled_facts_per_document": 4.055555555555555,
+   "mean_treatment_minus_control": {
+    "label_subset_log_p": 2.2150561213161657,
+    "label_count_nll": -0.19637319569386028
+   },
+   "documents_where_treatment_scores_the_subset_higher": 160,
+   "fitted_on_all_but_one": {
+    "source_rate_median": 0.17440683252540495,
+    "shrinkage_strength_a_median": 2.964819413783983,
+    "beta_median": -0.03277383877707172
+   },
+   "largest_leave_one_out_influence_on_the_mean_subset_difference": [
+    {
+     "name": "sample-5601",
+     "without": -0.11731949525310403
+    },
+    {
+     "name": "sample-4401",
+     "without": -0.04314497856176036
+    },
+    {
+     "name": "sample-8404",
+     "without": -0.04222852833058299
+    },
+    {
+     "name": "sample-7205",
+     "without": -0.03947102893613552
+    },
+    {
+     "name": "sample-8807",
+     "without": -0.0327928570669096
+    }
+   ]
+  }
+ },
+ "sensitivity_broad_reference": {
+  "reference": "primary + UNSURE and FALSE decisions the adjudicator judged true + adjudicator facts on unlisted entities, each as one tuple; the adjudication sampling weights are not applied (the subset score needs individual tuples, and unsampled decisions have no verdict)",
+  "redfm": {
+   "documents": 50,
+   "languages": {
+    "de": 10,
+    "en": 10,
+    "es": 10,
+    "fr": 10,
+    "it": 10
+   },
+   "reference_facts_per_document": 16.86,
+   "labelled_facts_per_document": 3.36,
+   "mean_treatment_minus_control": {
+    "label_subset_log_p": 0.21640579686684844,
+    "label_count_nll": -0.08738048513086077
+   },
+   "documents_where_treatment_scores_the_subset_higher": 32,
+   "fitted_on_all_but_one": {
+    "source_rate_median": 0.18623882678860554,
+    "shrinkage_strength_a_median": 5.158707952843374,
+    "beta_median": -0.006637188566509737
+   },
+   "largest_leave_one_out_influence_on_the_mean_subset_difference": [
+    {
+     "name": "sample-1200",
+     "without": 0.2126266651770415
+    },
+    {
+     "name": "sample-0401",
+     "without": -0.1810791516712757
+    },
+    {
+     "name": "sample-0011",
+     "without": 0.07768250434729504
+    },
+    {
+     "name": "sample-1611",
+     "without": -0.07028054268335807
+    },
+    {
+     "name": "sample-1211",
+     "without": 0.06962180096383255
+    }
+   ]
+  },
+  "sredfm": {
+   "documents": 180,
+   "languages": {
+    "ar": 10,
+    "ca": 10,
+    "de": 10,
+    "el": 10,
+    "en": 10,
+    "es": 10,
+    "fr": 10,
+    "hi": 10,
+    "it": 10,
+    "ja": 10,
+    "ko": 10,
+    "nl": 10,
+    "pl": 10,
+    "pt": 10,
+    "ru": 10,
+    "sv": 10,
+    "vi": 10,
+    "zh": 10
+   },
+   "reference_facts_per_document": 32.855555555555554,
+   "labelled_facts_per_document": 4.055555555555555,
+   "mean_treatment_minus_control": {
+    "label_subset_log_p": 2.302888248201659,
+    "label_count_nll": -0.11924915349126049
+   },
+   "documents_where_treatment_scores_the_subset_higher": 163,
+   "fitted_on_all_but_one": {
+    "source_rate_median": 0.1177177403375259,
+    "shrinkage_strength_a_median": 4.761214250603202,
+    "beta_median": -0.04739045892268451
+   },
+   "largest_leave_one_out_influence_on_the_mean_subset_difference": [
+    {
+     "name": "sample-5601",
+     "without": -0.09285766316753019
+    },
+    {
+     "name": "sample-7205",
+     "without": -0.04258495227790471
+    },
+    {
+     "name": "sample-8404",
+     "without": -0.04102883910391242
+    },
+    {
+     "name": "sample-4401",
+     "without": -0.03544705298833417
+    },
+    {
+     "name": "sample-3608",
+     "without": 0.029655135401688515
+    }
+   ]
+  }
+ }
+}

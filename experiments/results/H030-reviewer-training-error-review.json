@@ -1,0 +1,29 @@
+{
+  "entry": "H030-reviewer-training-error",
+  "before_reviewer_labels": true,
+  "initial_verdict": "revise",
+  "initial_findings": [
+    "Prepared non-NO_RELATION labels are positive; answer_false/answer_true metadata must not invent negatives or exclude difficult positives.",
+    "Transform contamination within language before pooling; separately averaged acceptance and support rates do not give a general source bound.",
+    "Zero H029 support is uninformative about contamination, not evidence of safety or a categorical language exclusion.",
+    "Enforce population, raw-label, blinded-input and reviewer execution contracts before payment and publication; bind the imported statistics implementation.",
+    "Inspect retained H029 disagreements without an extra reviewer arm; document-balanced labels can differ from true unlabelled emitted facts."
+  ],
+  "corrections": [
+    "All prepared non-NO_RELATION labels remain positive; only 30 KLUE NO_RELATION pairs provide the registered negative controls.",
+    "Source decisions use the language-first contamination expression and transformed Wilson/MOVER intervals with exact unsupported mass, conditional on frozen H029 points.",
+    "The numerical proxy is a conditional diagnostic, not an owner-set training gate; no language is categorically approved or excluded from noisy H029 s, including zero. This interpretation followed parent engineering direction before registration.",
+    "Admission verifies all 24 positive cells, 720 positive and 30 negative items, distinct positive documents, source/raw-label identities, blinded projection and pinned wrapper/protocol; publication rechecks actual reviewer settings.",
+    "The report evaluator identity hashes both analysis and statistics implementations."
+  ],
+  "final_verdict": "approved",
+  "final_scope": "Evaluation-only reviewer measurement after sample/source pins, committed registration and admission checks. Not training approval.",
+  "retained_technical_limits": [
+    "Reviewer acceptance can be higher on easy labelled facts than on difficult unlabelled true emissions; source labels can themselves be wrong.",
+    "Document-balanced sampling differs from emission sampling; equal candidate quotas do not remove transfer uncertainty.",
+    "Wilson/MOVER intervals are approximate and conditional on H029 point rates, not full contamination guarantees or bootstrap results.",
+    "Checkpoint5904 validation prevalence cannot establish current-training prevalence; negative controls are sparse and synthetic-predicate KLUE pairs can be easier than model errors.",
+    "All measurement labels remain evaluation-only; no GPU, model inference, service action, training or deployment is approved by this review."
+  ],
+  "review_method": "Independent static technical falsification review using a model different from the entry author. No checks, builds, reviewer calls or file edits."
+}

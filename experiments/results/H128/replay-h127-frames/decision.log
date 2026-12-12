@@ -1,0 +1,16 @@
+status SURVIVES; precondition holds: largest gaps end 8.62e-7, span 2.90e-7, log p 6.77e-6
+document 3: 2 rows; end v18 0.0484 replay 0.0354 off 0.0415 copied 0.0489
+document 2: 2 rows; end v18 0.3378 replay 0.2965 off 0.3256 copied 0.4830
+document 5: 0 rows; end v18 – replay – off – copied –
+document 4: 5 rows; end v18 0.3677 replay 0.3061 off 0.4010 copied 0.6820
+document 6: 1 rows; end v18 0.3093 replay 0.2567 off 0.2874 copied 0.3646
+document 14: 2 rows; end v18 0.4325 replay 0.4333 off 0.5499 copied 0.6363
+document 17: 18 rows; end v18 0.2822 replay 0.3165 off 0.4334 copied 0.7323
+document 16: 60 rows; end v18 0.2765 replay 0.3279 off 0.4099 copied 0.5523
+document 18: 6 rows; end v18 0.2127 replay 0.1276 off 0.2942 copied 0.4265
+document 29: 2 rows; end v18 0.2214 replay 0.2629 off 0.3625 copied 0.6186
+signature copied - v18: 0.5049 - 0.2765 = 0.2284 [0.1353, 0.3194] over 9 documents PASSES
+guardrail fixed_frame_unassisted_gold_role_span_probability: 0.0437 - 0.0349 = 0.0088 [0.0025, 0.0153] over 9 documents holds
+guardrail fixed_frame_placed_complete_gold_event_log_probability: -10.9244 - -12.0042 = 1.0798 [0.2572, 2.0836] over 10 documents holds
+copied - off: 0.5049 - 0.3451 = 0.1599 [0.0996, 0.2211] over 9 documents
+copied - v18 without document 16: 0.4990 - 0.2765 = 0.2225 [0.1212, 0.3226] over 8 documents

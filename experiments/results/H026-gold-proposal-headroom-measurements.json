@@ -1,0 +1,2827 @@
+{
+  "id": "H026-gold-proposal-headroom",
+  "computed_at": "2026-11-14T17:24:42.146Z",
+  "cohorts": {
+    "native": {
+      "provenance": {
+        "control": {
+          "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json",
+          "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760"
+        },
+        "treatment": {
+          "path": "/home/christos/dre-scratch/experiments/H026-gold-proposal-headroom/test-0/treatment/report.json",
+          "sha256": "9594c6ec2b8f4279a17eac330cee36694b06b4573b227f06bb960b7e7b967ad7"
+        },
+        "decision": {
+          "path": "/home/christos/dre-scratch/experiments/H026-gold-proposal-headroom/test-0/decision.json",
+          "sha256": "a73f754319914b989053edc7ff39468f91e7f5f7d767825fbad39496b6d78d33"
+        }
+      },
+      "decision": {
+        "id": "H026-gold-proposal-headroom",
+        "test_index": 0,
+        "tier": 2,
+        "verdict": "KILLED",
+        "reasons": [
+          "signature[0] tp: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+        ],
+        "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445",
+        "n_documents": 53,
+        "bootstrap": {
+          "resamples": 2000,
+          "seed": 20261106,
+          "confidence": 0.95,
+          "unit": "canonical_document",
+          "interval": "percentile",
+          "zero_denominator": 0
+        },
+        "signature": [
+          {
+            "metric": "tp",
+            "sources": [],
+            "direction": "up",
+            "control": 107,
+            "treatment": 102,
+            "point_estimate": -5,
+            "ci95": [
+              -11,
+              -1
+            ],
+            "n_documents": 53,
+            "min_effect": 0,
+            "passed": false,
+            "reasons": [
+              "95% CI does not exclude zero in the predicted direction",
+              "predicted effect is below min_effect"
+            ]
+          }
+        ],
+        "guardrails": [],
+        "entry_commit": "17f10f71115b6a1be625a1eb9f83e24a6ad756be",
+        "entry_sha256": "1f3f5fe983054f256547d7c898eb380bda447c8dc17afd4a878f58d2fde0dd7a",
+        "report_inventory": {
+          "control": {
+            "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760",
+            "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+            "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+            "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+          },
+          "treatment": {
+            "sha256": "9594c6ec2b8f4279a17eac330cee36694b06b4573b227f06bb960b7e7b967ad7",
+            "evaluator_sha256": "b1e438c6a1bfda0011ac4d723d621d93e3abfaa56c6d5e96976dc0776e2b0a3b",
+            "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+            "cohort_sha256": "28f8e34e26ec0649d3a4a73c28f9e5e0217e3fcde6e81dc31065704085041445"
+          }
+        },
+        "reports": {
+          "control": "/home/christos/dre-scratch/experiments/H026-gold-proposal-headroom/test-0/control/report.json",
+          "treatment": "/home/christos/dre-scratch/experiments/H026-gold-proposal-headroom/test-0/treatment/report.json"
+        },
+        "decided_at": "2026-11-14T16:59:33.925Z"
+      },
+      "control": {
+        "counts": {
+          "boundary_no_answer": 0,
+          "decoded_spans": 4581,
+          "duplicate_removed": 0,
+          "emitted_positive_slots": 13820,
+          "fact_rejected": 0,
+          "fn_": 180,
+          "fp": 44,
+          "hard_repaired": 2,
+          "missing_span": 55,
+          "pair_covered": 228,
+          "pair_gold": 282,
+          "query_slots": 15616,
+          "retained_no_relation": 1796,
+          "span_gold": 734,
+          "span_matched": 530,
+          "tokens": 11955,
+          "tp": 107,
+          "unscored_positive_slots": 13660,
+          "wrong_boundary_or_no_answer": 64,
+          "wrong_relation": 61
+        },
+        "steps": {
+          "1": {
+            "tp": 93,
+            "fp": 13,
+            "missed": 194,
+            "emitted": 11050,
+            "unjudged": 10942,
+            "distinct_raw_facts": 11050,
+            "gold_log_p_sum": -1440.197667768225,
+            "gold_targets": 287,
+            "f1": 0.4732824427480916,
+            "recall": 0.3240418118466899,
+            "gold_log_p": -5.018110340655836
+          },
+          "2": {
+            "tp": 91,
+            "fp": 27,
+            "missed": 196,
+            "emitted": 12741,
+            "unjudged": 12615,
+            "distinct_raw_facts": 12741,
+            "gold_log_p_sum": -1412.1648024441674,
+            "gold_targets": 287,
+            "f1": 0.44938271604938274,
+            "recall": 0.3170731707317073,
+            "gold_log_p": -4.920434851721838
+          },
+          "3": {
+            "tp": 100,
+            "fp": 35,
+            "missed": 187,
+            "emitted": 13422,
+            "unjudged": 13280,
+            "distinct_raw_facts": 13422,
+            "gold_log_p_sum": -1453.0474521100987,
+            "gold_targets": 287,
+            "f1": 0.47393364928909953,
+            "recall": 0.34843205574912894,
+            "gold_log_p": -5.062883108397556
+          },
+          "4": {
+            "tp": 107,
+            "fp": 44,
+            "missed": 180,
+            "emitted": 13820,
+            "unjudged": 13660,
+            "distinct_raw_facts": 13820,
+            "gold_log_p_sum": -1522.8468065706547,
+            "gold_targets": 287,
+            "f1": 0.4885844748858447,
+            "recall": 0.37282229965156793,
+            "gold_log_p": -5.306086434044093
+          }
+        },
+        "oracle": {},
+        "loss_stages": {
+          "beaten_by_boundary_variant": 19,
+          "beaten_by_empty": 18,
+          "beaten_by_non_entity_span": 6,
+          "beaten_by_other_entity_boundary_variant": 4,
+          "beaten_by_other_fact": 59,
+          "beaten_by_other_gold": 2,
+          "beaten_by_other_rated_pair": 2,
+          "beaten_by_same_pair_wrong_relation": 23,
+          "beaten_by_unrated_annotated_pair": 3,
+          "chosen_endpoint_widths": [
+            76,
+            719,
+            4864,
+            10832,
+            7548,
+            2527,
+            597,
+            312,
+            111,
+            43,
+            11
+          ],
+          "documents": 54,
+          "gold": 287,
+          "gold_all_factors_rank_one": 110,
+          "gold_joint_p_ge_1e_1": 124,
+          "gold_joint_p_ge_1e_2": 50,
+          "gold_joint_p_ge_1e_3": 31,
+          "gold_joint_p_ge_1e_4": 25,
+          "gold_joint_p_ge_1e_5": 17,
+          "gold_joint_p_ge_1e_6": 22,
+          "gold_joint_p_lt_1e_6": 18,
+          "gold_likelihood_unavailable": 0,
+          "gold_mention_widths": [
+            12,
+            60,
+            181,
+            284,
+            147,
+            46,
+            4,
+            0,
+            0,
+            0,
+            0
+          ],
+          "gold_mentions": 734,
+          "gold_mentions_in_pool": 681,
+          "gold_worst_factor_object_end": 8,
+          "gold_worst_factor_object_start": 17,
+          "gold_worst_factor_relation": 103,
+          "gold_worst_factor_subject_end": 14,
+          "gold_worst_factor_subject_start": 35,
+          "lost_after_selection": 0,
+          "only_illegal_in_pool": 0,
+          "output": 107,
+          "pair_not_in_pool": 46,
+          "pool_endpoint_widths": [
+            4944,
+            53375,
+            233505,
+            546286,
+            447370,
+            218550,
+            102646,
+            72075,
+            45647,
+            25007,
+            10965
+          ],
+          "pool_facts": 880185,
+          "pool_legal_facts": 880185,
+          "relation_not_in_pool": 41,
+          "removed_by_document_selection": 16,
+          "slots": 15616,
+          "slots_choosing_fact": 13820,
+          "slots_preferring_fact": 14039
+        },
+        "documents_evaluated": 54,
+        "documents_skipped": 0,
+        "report_wall_seconds": 188.813029234
+      },
+      "treatment": {
+        "counts": {
+          "boundary_no_answer": 0,
+          "decoded_spans": 4584,
+          "duplicate_removed": 0,
+          "emitted_positive_slots": 13820,
+          "fact_rejected": 0,
+          "fn_": 185,
+          "fp": 44,
+          "hard_repaired": 2,
+          "missing_span": 57,
+          "pair_covered": 226,
+          "pair_gold": 282,
+          "query_slots": 15616,
+          "retained_no_relation": 1796,
+          "span_gold": 734,
+          "span_matched": 529,
+          "tokens": 11955,
+          "tp": 102,
+          "unscored_positive_slots": 13665,
+          "wrong_boundary_or_no_answer": 63,
+          "wrong_relation": 65
+        },
+        "steps": {
+          "1": {
+            "tp": 93,
+            "fp": 13,
+            "missed": 194,
+            "emitted": 11051,
+            "unjudged": 10943,
+            "distinct_raw_facts": 11051,
+            "gold_log_p_sum": -1440.1972854901105,
+            "gold_targets": 287,
+            "f1": 0.4732824427480916,
+            "recall": 0.3240418118466899,
+            "gold_log_p": -5.018109008676343
+          },
+          "2": {
+            "tp": 91,
+            "fp": 27,
+            "missed": 196,
+            "emitted": 12741,
+            "unjudged": 12615,
+            "distinct_raw_facts": 12741,
+            "gold_log_p_sum": -1412.164369621314,
+            "gold_targets": 287,
+            "f1": 0.44938271604938274,
+            "recall": 0.3170731707317073,
+            "gold_log_p": -4.920433343628273
+          },
+          "3": {
+            "tp": 100,
+            "fp": 35,
+            "missed": 187,
+            "emitted": 13422,
+            "unjudged": 13280,
+            "distinct_raw_facts": 13422,
+            "gold_log_p_sum": -1453.046983273467,
+            "gold_targets": 287,
+            "f1": 0.47393364928909953,
+            "recall": 0.34843205574912894,
+            "gold_log_p": -5.0628814748204425
+          },
+          "4": {
+            "tp": 102,
+            "fp": 44,
+            "missed": 185,
+            "emitted": 13820,
+            "unjudged": 13665,
+            "distinct_raw_facts": 13820,
+            "gold_log_p_sum": -1522.8466157170478,
+            "gold_targets": 287,
+            "f1": 0.47113163972286376,
+            "recall": 0.3554006968641115,
+            "gold_log_p": -5.306085769048947
+          }
+        },
+        "oracle": {
+          "added_positive_probability_rows": 97872,
+          "already_sampled_rows": 1456,
+          "gold_triples": 287,
+          "oracle_rows": 99328,
+          "raw_tuples_per_slot": 350,
+          "representable_gold_triples": 287,
+          "unrepresentable_raw_alternatives": 0,
+          "unsupported_or_padded_owners_skipped": 0,
+          "zero_probability_unselected_rows": 0
+        },
+        "loss_stages": {
+          "beaten_by_boundary_variant": 42,
+          "beaten_by_empty": 33,
+          "beaten_by_non_entity_span": 23,
+          "beaten_by_other_entity_boundary_variant": 15,
+          "beaten_by_other_fact": 136,
+          "beaten_by_other_gold": 3,
+          "beaten_by_other_rated_pair": 4,
+          "beaten_by_same_pair_wrong_relation": 34,
+          "beaten_by_unrated_annotated_pair": 15,
+          "chosen_endpoint_widths": [
+            76,
+            719,
+            4865,
+            10829,
+            7550,
+            2527,
+            597,
+            312,
+            111,
+            43,
+            11
+          ],
+          "documents": 54,
+          "gold": 287,
+          "gold_all_factors_rank_one": 110,
+          "gold_joint_p_ge_1e_1": 124,
+          "gold_joint_p_ge_1e_2": 50,
+          "gold_joint_p_ge_1e_3": 31,
+          "gold_joint_p_ge_1e_4": 25,
+          "gold_joint_p_ge_1e_5": 17,
+          "gold_joint_p_ge_1e_6": 22,
+          "gold_joint_p_lt_1e_6": 18,
+          "gold_likelihood_unavailable": 0,
+          "gold_mention_widths": [
+            12,
+            60,
+            181,
+            284,
+            147,
+            46,
+            4,
+            0,
+            0,
+            0,
+            0
+          ],
+          "gold_mentions": 734,
+          "gold_mentions_in_pool": 684,
+          "gold_worst_factor_object_end": 8,
+          "gold_worst_factor_object_start": 17,
+          "gold_worst_factor_relation": 103,
+          "gold_worst_factor_subject_end": 14,
+          "gold_worst_factor_subject_start": 35,
+          "lost_after_selection": 0,
+          "only_illegal_in_pool": 0,
+          "output": 102,
+          "pair_not_in_pool": 0,
+          "pool_endpoint_widths": [
+            4946,
+            70097,
+            257419,
+            637289,
+            497028,
+            231706,
+            103926,
+            72076,
+            45656,
+            25006,
+            10965
+          ],
+          "pool_facts": 978057,
+          "pool_legal_facts": 978057,
+          "relation_not_in_pool": 0,
+          "removed_by_document_selection": 16,
+          "slots": 15616,
+          "slots_choosing_fact": 13820,
+          "slots_preferring_fact": 14039
+        },
+        "documents_evaluated": 54,
+        "documents_skipped": 0,
+        "report_wall_seconds": 575.91230453
+      },
+      "outcomes": {
+        "baseline_missed": 180,
+        "became_selected": 0,
+        "still_not_selected": 180,
+        "still_not_selected_reasons": {
+          "lost_to_competing_fact": 102,
+          "duplicate_or_ontology_selection": 16,
+          "lost_to_empty": 62
+        },
+        "baseline_selected_lost": 5,
+        "baseline_selected_retained": 102
+      },
+      "prefix": {
+        "1": {
+          "rows": 11051,
+          "changed_selected_fact_identities": 3
+        },
+        "2": {
+          "rows": 12741,
+          "changed_selected_fact_identities": 2
+        },
+        "3": {
+          "rows": 13422,
+          "changed_selected_fact_identities": 1
+        }
+      },
+      "fixed_target_log_p_drift": {
+        "1": {
+          "targets": 287,
+          "changed": 274,
+          "sum": 0.00038227811455726624,
+          "absolute_sum": 0.0021759942173957825,
+          "max_absolute": 0.000049591064453125,
+          "mean_signed": 0.0000013319794932308929,
+          "mean_absolute": 0.000007581861384654295
+        },
+        "2": {
+          "targets": 287,
+          "changed": 282,
+          "sum": 0.0004328228533267975,
+          "absolute_sum": 0.0025242790579795837,
+          "max_absolute": 0.0000553131103515625,
+          "mean_signed": 0.0000015080935655985974,
+          "mean_absolute": 0.000008795397414563009
+        },
+        "3": {
+          "targets": 287,
+          "changed": 284,
+          "sum": 0.00046883663162589073,
+          "absolute_sum": 0.002063003834336996,
+          "max_absolute": 0.0000476837158203125,
+          "mean_signed": 0.0000016335771136790619,
+          "mean_absolute": 0.00000718816667016375
+        },
+        "4": {
+          "targets": 287,
+          "changed": 282,
+          "sum": 0.00019085360690951347,
+          "absolute_sum": 0.002345671411603689,
+          "max_absolute": 0.00006246566772460938,
+          "mean_signed": 6.649951460261793e-7,
+          "mean_absolute": 0.000008173071120570346
+        }
+      },
+      "largest_fixed_target_drift": {
+        "1": {
+          "source": "redocred",
+          "id": "Nicky Ladanowski",
+          "triple": [
+            24,
+            19,
+            31
+          ],
+          "training_slot": 122,
+          "control": -9.144609451293945,
+          "treatment": -9.144559860229492,
+          "delta": 0.000049591064453125
+        },
+        "2": {
+          "source": "sredfm",
+          "id": "2461151",
+          "triple": [
+            5,
+            6,
+            184
+          ],
+          "training_slot": 372,
+          "control": -29.019729614257812,
+          "treatment": -29.019784927368164,
+          "delta": -0.0000553131103515625
+        },
+        "3": {
+          "source": "sredfm",
+          "id": "2461151",
+          "triple": [
+            5,
+            6,
+            184
+          ],
+          "training_slot": 372,
+          "control": -27.64241600036621,
+          "treatment": -27.64246368408203,
+          "delta": -0.0000476837158203125
+        },
+        "4": {
+          "source": "sredfm",
+          "id": "6558596",
+          "triple": [
+            2,
+            1,
+            442
+          ],
+          "training_slot": 104,
+          "control": -7.859502792358398,
+          "treatment": -7.859565258026123,
+          "delta": -0.00006246566772460938
+        }
+      },
+      "previously_selected_gold_lost": [
+        {
+          "source": "redfm",
+          "id": "1169039-0",
+          "triple": [
+            0,
+            5,
+            175
+          ],
+          "control": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.01235959678888321,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 10.019821166992188,
+            "legal_representable": true,
+            "loss_reason": null,
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": true,
+            "step": 4,
+            "triple": [
+              0,
+              5,
+              175
+            ],
+            "valid_proposal_present": true
+          },
+          "treatment": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.0011404282413423061,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 10.194524765014648,
+            "legal_representable": true,
+            "loss_reason": "another_positive_tuple_ranks_higher",
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": false,
+            "step": 4,
+            "triple": [
+              0,
+              5,
+              175
+            ],
+            "valid_proposal_present": true
+          }
+        },
+        {
+          "source": "redfm",
+          "id": "1090572-0",
+          "triple": [
+            4,
+            2,
+            30
+          ],
+          "control": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.0006900354637764394,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 4.560011863708496,
+            "legal_representable": true,
+            "loss_reason": null,
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": true,
+            "step": 4,
+            "triple": [
+              4,
+              2,
+              30
+            ],
+            "valid_proposal_present": true
+          },
+          "treatment": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.00041309266816824675,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 6.491040229797363,
+            "legal_representable": true,
+            "loss_reason": "another_positive_tuple_ranks_higher",
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": false,
+            "step": 4,
+            "triple": [
+              4,
+              2,
+              30
+            ],
+            "valid_proposal_present": true
+          }
+        },
+        {
+          "source": "sredfm",
+          "id": "4919053",
+          "triple": [
+            15,
+            3,
+            582
+          ],
+          "control": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.007928252220153809,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 7.172241687774658,
+            "legal_representable": true,
+            "loss_reason": null,
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": true,
+            "step": 4,
+            "triple": [
+              15,
+              3,
+              582
+            ],
+            "valid_proposal_present": true
+          },
+          "treatment": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.0027259034104645252,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 9.929681777954102,
+            "legal_representable": true,
+            "loss_reason": "another_positive_tuple_ranks_higher",
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": false,
+            "step": 4,
+            "triple": [
+              15,
+              3,
+              582
+            ],
+            "valid_proposal_present": true
+          }
+        },
+        {
+          "source": "sredfm",
+          "id": "58016323",
+          "triple": [
+            1,
+            2,
+            396
+          ],
+          "control": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.03652088716626167,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 9.212726593017578,
+            "legal_representable": true,
+            "loss_reason": null,
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": true,
+            "step": 4,
+            "triple": [
+              1,
+              2,
+              396
+            ],
+            "valid_proposal_present": true
+          },
+          "treatment": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.00467196898534894,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 11.339248657226562,
+            "legal_representable": true,
+            "loss_reason": "another_positive_tuple_ranks_higher",
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": false,
+            "step": 4,
+            "triple": [
+              1,
+              2,
+              396
+            ],
+            "valid_proposal_present": true
+          }
+        },
+        {
+          "source": "sredfm",
+          "id": "58016323",
+          "triple": [
+            1,
+            2,
+            396
+          ],
+          "control": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.03652088716626167,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 9.212726593017578,
+            "legal_representable": true,
+            "loss_reason": null,
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": true,
+            "step": 4,
+            "triple": [
+              1,
+              2,
+              396
+            ],
+            "valid_proposal_present": true
+          },
+          "treatment": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.00467196898534894,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 11.339248657226562,
+            "legal_representable": true,
+            "loss_reason": "another_positive_tuple_ranks_higher",
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": false,
+            "step": 4,
+            "triple": [
+              1,
+              2,
+              396
+            ],
+            "valid_proposal_present": true
+          }
+        }
+      ],
+      "document_counts": [
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_dev_05754",
+          "record_sha256": "64f03780678a827a08f753738a03145f954729a0f9d859c8860f9ab64189582c",
+          "tp_control": 0,
+          "tp_treatment": 0,
+          "fp_control": 1,
+          "fp_treatment": 1
+        },
+        {
+          "source": "sredfm",
+          "language": "ca",
+          "id": "110379",
+          "record_sha256": "d45edd36f75d77e2eaa64240932874bd567ae5797de8bb8b3e86eba07eb165c9",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redfm",
+          "language": "ar",
+          "id": "1169039-0",
+          "record_sha256": "1f853bea9f1a57d9acd6fae16b33b79333fb6c01967fb4c79dbc2ff512225529",
+          "tp_control": 2,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redfm",
+          "language": "es",
+          "id": "6140030-0",
+          "record_sha256": "3d425664bd69e17ed41e74daeedae07ed48d6342301bb567d2fba151def75369",
+          "tp_control": 2,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redfm",
+          "language": "it",
+          "id": "8954314-0",
+          "record_sha256": "dc0a8cc6000b2ed1824c9df89e372c914de76597b2644b882b500af7bc938868",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redfm",
+          "language": "it",
+          "id": "8993179-0",
+          "record_sha256": "bbaeecdbf4f4e71773eb4cf42d5b632570724b3d6d9aa9fb3f49e6d54743c447",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redfm",
+          "language": "zh",
+          "id": "282573-0",
+          "record_sha256": "34ca664289a7b58aaba4cf9c73b449e9f7d8e71862fa63d327aefaab7b619a9d",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redfm",
+          "language": "zh",
+          "id": "1090572-0",
+          "record_sha256": "f7395fefd701a7e7a71fc10a5688da39df6216088eb56ea49ba41a383f337ed5",
+          "tp_control": 3,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "ar",
+          "id": "6391274",
+          "record_sha256": "e858fbca18b737c693c308e8b40d72202f8b17ee44ff4360f4f7bf102af7b45a",
+          "tp_control": 0,
+          "tp_treatment": 0,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "fr",
+          "id": "6768798",
+          "record_sha256": "ea053c3f62729296c86f722428787caa26e859af549ff3ae7368a3a5fec6d32a",
+          "tp_control": 3,
+          "tp_treatment": 3,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redfm",
+          "language": "ar",
+          "id": "1169482-0",
+          "record_sha256": "0f7ff638949146f6f54d07273bffb1ae86d47cf6dec46376bed0de9219076c47",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redfm",
+          "language": "fr",
+          "id": "13820463-0",
+          "record_sha256": "fbce67a0c4d34df52065c921c71f2e6a474f3f6ce170ddb99eed72dba4a7099c",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "ar",
+          "id": "987366",
+          "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+          "tp_control": 0,
+          "tp_treatment": 0,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "ja",
+          "id": "1697887",
+          "record_sha256": "8de2e05d69c4a93655e9ff32fc31d864581878e7a943aa128dc7e19807f46a21",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "ko",
+          "id": "1796779",
+          "record_sha256": "ecd4d48723b1c4874323353c359ffdc1a4964be31025b6722d75cb337b60035e",
+          "tp_control": 3,
+          "tp_treatment": 3,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "nl",
+          "id": "5466118",
+          "record_sha256": "ea10f77336de51d9471869bd9fc6f074dd6cdf7939c053bf595802e8405e696c",
+          "tp_control": 3,
+          "tp_treatment": 3,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "ru",
+          "id": "8367051",
+          "record_sha256": "8eba5e9a5287a06057dbf06df254859e9f3644b85df1946fb502d93892c0390d",
+          "tp_control": 3,
+          "tp_treatment": 3,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "klue",
+          "language": "ko",
+          "id": "klue-re-v1_dev_01713",
+          "record_sha256": "748e7590be675a3f7ad23d0115a18eb93dbdef7e6c79f17d5d7002e9bcfd1773",
+          "tp_control": 0,
+          "tp_treatment": 0,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redfm",
+          "language": "de",
+          "id": "689985-0",
+          "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+          "tp_control": 2,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redfm",
+          "language": "de",
+          "id": "1767632-1",
+          "record_sha256": "1ecfe1f4ac35f2159ce5839d3a6700723f1f11f73638a79c4eb7d01f3108e25d",
+          "tp_control": 0,
+          "tp_treatment": 0,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redfm",
+          "language": "en",
+          "id": "76346-1",
+          "record_sha256": "f391b489ba82233878186bfa7099472ea58d9d14da8ab01affe07995017b61a0",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redfm",
+          "language": "es",
+          "id": "106950-1",
+          "record_sha256": "de3365d97297adee8c0ecc20b6f16e6460266caa8eaec8a561d512efb4c9c538",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "es",
+          "id": "8345689",
+          "record_sha256": "2968c5334f62010b30efd9939ce62936d050baeccf403a41e373fbb612d9b9d7",
+          "tp_control": 4,
+          "tp_treatment": 4,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "fr",
+          "id": "6558596",
+          "record_sha256": "7f75b0a2e9babc2b855eaf68b5ce69338671f741b38d80f1ac25eac7e1b0e35c",
+          "tp_control": 2,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "it",
+          "id": "4418337",
+          "record_sha256": "48da2a0e09c41eb96322437ba0471b8cd9089fa4d7f3875cfe399a071e46ef5d",
+          "tp_control": 3,
+          "tp_treatment": 3,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redfm",
+          "language": "en",
+          "id": "194717-0",
+          "record_sha256": "367daa230ed2de52f89ffd147fd0f53c5486ffbd018e2357f5b1e8281e6fcd5e",
+          "tp_control": 2,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "de",
+          "id": "1180293",
+          "record_sha256": "cf5a06e9a2cbad21b8860b3784b3ae098340c1be65ef23a28965a9b8111a0135",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "el",
+          "id": "44756",
+          "record_sha256": "4b57407f478729c7ef108cd0b0c6be9562a4b0d19fcb28b809dd59bb38235486",
+          "tp_control": 0,
+          "tp_treatment": 0,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "zh",
+          "id": "579219",
+          "record_sha256": "6ed03ecc654531745c2a4972d5e106c5a7b396efa3ea0b675ef958282eb7b655",
+          "tp_control": 3,
+          "tp_treatment": 3,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redfm",
+          "language": "fr",
+          "id": "644779-0",
+          "record_sha256": "75a08c9c61c8d2becfa70cddda67061759e43622e88aa93c9e8c803fd2be27c7",
+          "tp_control": 5,
+          "tp_treatment": 5,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "es",
+          "id": "9209753",
+          "record_sha256": "ff5f259f6d34ad780896b23c885f122490441388452db12527058165035174b8",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "nl",
+          "id": "4570897",
+          "record_sha256": "8fae75915c182dc0f382dc52f089b16191e92d589a5503483b994d028cbd8449",
+          "tp_control": 6,
+          "tp_treatment": 6,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "pl",
+          "id": "2492957",
+          "record_sha256": "8bc878ee6a6b6c3f9d9277f66a4bb180f8cb1f4f6468aa132340b1bf46c2a4ff",
+          "tp_control": 2,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Association of Australian Artistes",
+          "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+          "tp_control": 10,
+          "tp_treatment": 10,
+          "fp_control": 17,
+          "fp_treatment": 17
+        },
+        {
+          "source": "sredfm",
+          "language": "el",
+          "id": "729606",
+          "record_sha256": "a19639de2aaf716017e9086fef699f0ab4ece93f28e9356182da4f641338a9ef",
+          "tp_control": 2,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "pl",
+          "id": "39508",
+          "record_sha256": "4a49d8adb12a352ca1fd25182e54f58fba06e09bab266b0bed72b6289423804e",
+          "tp_control": 0,
+          "tp_treatment": 0,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Nicky Ladanowski",
+          "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+          "tp_control": 6,
+          "tp_treatment": 6,
+          "fp_control": 26,
+          "fp_treatment": 26
+        },
+        {
+          "source": "sredfm",
+          "language": "de",
+          "id": "3101527",
+          "record_sha256": "a23f797dcd99d6d3b11c95144a29be3875a2a0420acb9c4232343dfcae47884b",
+          "tp_control": 2,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "zh",
+          "id": "7232169",
+          "record_sha256": "f811cb3db940a99b202cd80fd9183e53bc76f03f82a2621026310d68e2aebf72",
+          "tp_control": 2,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "hi",
+          "id": "7503",
+          "record_sha256": "beebb0d73e9c070bd354edd08a637023af93651c7d27fa4531f0b34b767724dc",
+          "tp_control": 0,
+          "tp_treatment": 0,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "it",
+          "id": "4919053",
+          "record_sha256": "13e51f324d03f7c6eb5b7aba70a77027b937db5e7dab7c80e0e24277a0d54a01",
+          "tp_control": 3,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "ja",
+          "id": "380743",
+          "record_sha256": "c25a854c3b22fe65c6fda95729a2689755e0d5413fe90f0898f222ed55495a69",
+          "tp_control": 0,
+          "tp_treatment": 0,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "sv",
+          "id": "848134",
+          "record_sha256": "e6b699d2c29c30bb670d5b7b8e34b8a0abfff6e09fdffb8727a5373b35c863d7",
+          "tp_control": 5,
+          "tp_treatment": 5,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "sv",
+          "id": "268162",
+          "record_sha256": "5666b507c2ee487abd43015385bf40d28420c130c3950068fdd0c67defa6f798",
+          "tp_control": 2,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "vi",
+          "id": "13486213",
+          "record_sha256": "d7845c32f1f1137edba0548d3a1add724b99010dfcf3ad10a3d64df2cfd7b2b3",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "pt",
+          "id": "4603449",
+          "record_sha256": "bc60036ba002e461333cf26b2b25276a39a03b320b43e21fbbd65d1f7182133e",
+          "tp_control": 2,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "ru",
+          "id": "7192424",
+          "record_sha256": "3e87768c219822b5078afc0325a6037357c37b62b14184daaa0fa209a121adf2",
+          "tp_control": 2,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "ko",
+          "id": "1071550",
+          "record_sha256": "e7c8c97032007d9aa84fc16f5f87106b7923affd2ec9bf5c21286b3d87c03d9f",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "pt",
+          "id": "6249262",
+          "record_sha256": "6f64b6b68e56ef784246db979582f8fb789247a4a29212eb14ba76d5f7bc6e10",
+          "tp_control": 3,
+          "tp_treatment": 3,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "hi",
+          "id": "888506",
+          "record_sha256": "6400bf9f1032ce324e70575d4a7ef3052cbdc9d46e6644f7e9c1441910cf26dc",
+          "tp_control": 0,
+          "tp_treatment": 0,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "ca",
+          "id": "273072",
+          "record_sha256": "6bb5fa20ab4d628c8cc2dde66ff7695d8b98f42a680d0367b1cc97a85b7ce7e8",
+          "tp_control": 0,
+          "tp_treatment": 0,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "en",
+          "id": "58016323",
+          "record_sha256": "24898c46ebbb3c3a6062d4ee18c796257564422f4e690268ca69c8b80488ef14",
+          "tp_control": 3,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "en",
+          "id": "58016323",
+          "record_sha256": "24898c46ebbb3c3a6062d4ee18c796257564422f4e690268ca69c8b80488ef14",
+          "tp_control": 3,
+          "tp_treatment": 2,
+          "fp_control": 0,
+          "fp_treatment": 0
+        },
+        {
+          "source": "sredfm",
+          "language": "vi",
+          "id": "2461151",
+          "record_sha256": "8a4a6ba8d18ae397409c917a81ee26eec97d84247ad8b6ef2b55d0aaa77a18a7",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 0,
+          "fp_treatment": 0
+        }
+      ],
+      "admission": {
+        "admitted": true,
+        "checked_gold_likelihood_steps": 4,
+        "checked_prefix_steps": 3,
+        "derived_trajectory": {
+          "admission_policy": "pinned model/reference/evaluator, immutable inputs, ordered cohort, full-width seeds, complete gold targets and fixed first-step slots are hard; derived prefix outputs and all-step gold-logP differences are descriptive, with no numeric or selected-output drift gate",
+          "all_step_gold_likelihood_exact": false,
+          "derived_prefix_exact": false,
+          "derived_prefix_steps": 3,
+          "full_width_seeds_checked": true,
+          "gold_likelihood_steps": 4,
+          "gold_target_identities_checked": true,
+          "immutable_inputs_checked": true,
+          "ordered_document_identities_checked": true,
+          "same_input_state_verified": false,
+          "step_one_training_slots_checked": true
+        },
+        "evaluator_identity_required": false,
+        "numeric_prefix_policy": "measured_not_gated",
+        "reference": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json",
+        "reference_evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "reference_sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760",
+        "selected_output_policy": "measured_not_gated"
+      },
+      "gold_log_p_differences": {
+        "1": {
+          "metric": "fixed_target_gold_log_p",
+          "sources": [],
+          "direction": "up",
+          "control": -5.018110340655836,
+          "treatment": -5.018109008676343,
+          "point_estimate": 0.0000013319794929245177,
+          "ci95": [
+            2.3163370643786152e-7,
+            0.000002408892346061897
+          ],
+          "n_documents": 51,
+          "step": 1,
+          "treatment_step": 1,
+          "component": "joint",
+          "aggregation": "sum training_joint_log_p / fixed gold targets",
+          "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+          "min_effect": 0
+        },
+        "2": {
+          "metric": "fixed_target_gold_log_p",
+          "sources": [],
+          "direction": "up",
+          "control": -4.920434851721838,
+          "treatment": -4.920433343628273,
+          "point_estimate": 0.000001508093565583124,
+          "ci95": [
+            -2.6359378111351364e-7,
+            0.0000028515743694113027
+          ],
+          "n_documents": 51,
+          "step": 2,
+          "treatment_step": 2,
+          "component": "joint",
+          "aggregation": "sum training_joint_log_p / fixed gold targets",
+          "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+          "min_effect": 0
+        },
+        "3": {
+          "metric": "fixed_target_gold_log_p",
+          "sources": [],
+          "direction": "up",
+          "control": -5.062883108397556,
+          "treatment": -5.0628814748204425,
+          "point_estimate": 0.0000016335771135800314,
+          "ci95": [
+            1.8308305060887875e-7,
+            0.000002845241299676004
+          ],
+          "n_documents": 51,
+          "step": 3,
+          "treatment_step": 3,
+          "component": "joint",
+          "aggregation": "sum training_joint_log_p / fixed gold targets",
+          "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+          "min_effect": 0
+        },
+        "4": {
+          "metric": "fixed_target_gold_log_p",
+          "sources": [],
+          "direction": "up",
+          "control": -5.306086434044093,
+          "treatment": -5.306085769048947,
+          "point_estimate": 6.64995146060221e-7,
+          "ci95": [
+            -7.847071651134741e-7,
+            0.0000020984243390698133
+          ],
+          "n_documents": 51,
+          "step": 4,
+          "treatment_step": 4,
+          "component": "joint",
+          "aggregation": "sum training_joint_log_p / fixed gold targets",
+          "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+          "min_effect": 0
+        }
+      }
+    },
+    "redocred": {
+      "provenance": {
+        "control": {
+          "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json",
+          "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228"
+        },
+        "treatment": {
+          "path": "/home/christos/dre-scratch/experiments/H026-gold-proposal-headroom/test-1/treatment/report.json",
+          "sha256": "7928335011e9c3c5bc572426702d02d936a2763a643e5c2ca59ca87fd47137e4"
+        },
+        "decision": {
+          "path": "/home/christos/dre-scratch/experiments/H026-gold-proposal-headroom/test-1/decision.json",
+          "sha256": "2ca3f2f14c7a6967af98661b825a2daf5272cab9d60b9cf9065d19c76bb34d8f"
+        }
+      },
+      "decision": {
+        "id": "H026-gold-proposal-headroom",
+        "test_index": 1,
+        "tier": 2,
+        "verdict": "KILLED",
+        "reasons": [
+          "signature[0] tp: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+        ],
+        "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f",
+        "n_documents": 40,
+        "bootstrap": {
+          "resamples": 2000,
+          "seed": 20261106,
+          "confidence": 0.95,
+          "unit": "canonical_document",
+          "interval": "percentile",
+          "zero_denominator": 0
+        },
+        "signature": [
+          {
+            "metric": "tp",
+            "sources": [],
+            "direction": "up",
+            "control": 427,
+            "treatment": 421,
+            "point_estimate": -6,
+            "ci95": [
+              -12,
+              -1.9750000000001364
+            ],
+            "n_documents": 40,
+            "min_effect": 0,
+            "passed": false,
+            "reasons": [
+              "95% CI does not exclude zero in the predicted direction",
+              "predicted effect is below min_effect"
+            ]
+          }
+        ],
+        "guardrails": [],
+        "entry_commit": "17f10f71115b6a1be625a1eb9f83e24a6ad756be",
+        "entry_sha256": "1f3f5fe983054f256547d7c898eb380bda447c8dc17afd4a878f58d2fde0dd7a",
+        "report_inventory": {
+          "control": {
+            "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228",
+            "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+            "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+            "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+          },
+          "treatment": {
+            "sha256": "7928335011e9c3c5bc572426702d02d936a2763a643e5c2ca59ca87fd47137e4",
+            "evaluator_sha256": "b1e438c6a1bfda0011ac4d723d621d93e3abfaa56c6d5e96976dc0776e2b0a3b",
+            "model_sha256": "99f88cc819f6544396b13355756c4975dba9e483757c1f55217143bddae59eb3",
+            "cohort_sha256": "3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f"
+          }
+        },
+        "reports": {
+          "control": "/home/christos/dre-scratch/experiments/H026-gold-proposal-headroom/test-1/control/report.json",
+          "treatment": "/home/christos/dre-scratch/experiments/H026-gold-proposal-headroom/test-1/treatment/report.json"
+        },
+        "decided_at": "2026-11-14T17:22:08.969Z"
+      },
+      "control": {
+        "counts": {
+          "boundary_no_answer": 0,
+          "decoded_spans": 987,
+          "duplicate_removed": 0,
+          "emitted_positive_slots": 2053,
+          "fact_rejected": 0,
+          "fn_": 971,
+          "fp": 837,
+          "hard_repaired": 0,
+          "missing_span": 375,
+          "pair_covered": 802,
+          "pair_gold": 1102,
+          "query_slots": 11520,
+          "retained_no_relation": 9467,
+          "span_gold": 1075,
+          "span_matched": 647,
+          "tokens": 12899,
+          "tp": 427,
+          "unscored_positive_slots": 620,
+          "wrong_boundary_or_no_answer": 419,
+          "wrong_relation": 177
+        },
+        "steps": {
+          "1": {
+            "tp": 272,
+            "fp": 191,
+            "missed": 1126,
+            "emitted": 625,
+            "unjudged": 107,
+            "distinct_raw_facts": 625,
+            "gold_log_p_sum": -6841.434169722721,
+            "gold_targets": 1398,
+            "f1": 0.292315959161741,
+            "recall": 0.19456366237482117,
+            "gold_log_p": -4.893729735137855
+          },
+          "2": {
+            "tp": 348,
+            "fp": 397,
+            "missed": 1050,
+            "emitted": 1105,
+            "unjudged": 259,
+            "distinct_raw_facts": 1105,
+            "gold_log_p_sum": -6397.605098659638,
+            "gold_targets": 1398,
+            "f1": 0.324778348110126,
+            "recall": 0.24892703862660945,
+            "gold_log_p": -4.5762554353788545
+          },
+          "3": {
+            "tp": 395,
+            "fp": 653,
+            "missed": 1003,
+            "emitted": 1613,
+            "unjudged": 436,
+            "distinct_raw_facts": 1613,
+            "gold_log_p_sum": -6599.0119693377055,
+            "gold_targets": 1398,
+            "f1": 0.32297628781684384,
+            "recall": 0.2825464949928469,
+            "gold_log_p": -4.72032329709421
+          },
+          "4": {
+            "tp": 427,
+            "fp": 837,
+            "missed": 971,
+            "emitted": 2053,
+            "unjudged": 620,
+            "distinct_raw_facts": 2053,
+            "gold_log_p_sum": -6936.53982174769,
+            "gold_targets": 1398,
+            "f1": 0.3208114199849737,
+            "recall": 0.3054363376251788,
+            "gold_log_p": -4.961759529147132
+          }
+        },
+        "oracle": {},
+        "loss_stages": {
+          "beaten_by_boundary_variant": 48,
+          "beaten_by_empty": 428,
+          "beaten_by_non_entity_span": 3,
+          "beaten_by_other_entity_boundary_variant": 13,
+          "beaten_by_other_fact": 273,
+          "beaten_by_other_gold": 73,
+          "beaten_by_other_rated_pair": 65,
+          "beaten_by_same_pair_wrong_relation": 63,
+          "beaten_by_unrated_annotated_pair": 8,
+          "chosen_endpoint_widths": [
+            0,
+            126,
+            1051,
+            1679,
+            950,
+            160,
+            44,
+            37,
+            22,
+            29,
+            8
+          ],
+          "documents": 40,
+          "gold": 1398,
+          "gold_all_factors_rank_one": 450,
+          "gold_joint_p_ge_1e_1": 593,
+          "gold_joint_p_ge_1e_2": 278,
+          "gold_joint_p_ge_1e_3": 196,
+          "gold_joint_p_ge_1e_4": 138,
+          "gold_joint_p_ge_1e_5": 82,
+          "gold_joint_p_ge_1e_6": 48,
+          "gold_joint_p_lt_1e_6": 63,
+          "gold_likelihood_unavailable": 0,
+          "gold_mention_widths": [
+            3,
+            65,
+            340,
+            425,
+            206,
+            34,
+            2,
+            0,
+            0,
+            0,
+            0
+          ],
+          "gold_mentions": 1075,
+          "gold_mentions_in_pool": 994,
+          "gold_worst_factor_object_end": 32,
+          "gold_worst_factor_object_start": 124,
+          "gold_worst_factor_relation": 500,
+          "gold_worst_factor_subject_end": 74,
+          "gold_worst_factor_subject_start": 218,
+          "lost_after_selection": 0,
+          "only_illegal_in_pool": 0,
+          "output": 427,
+          "pair_not_in_pool": 125,
+          "pool_endpoint_widths": [
+            459,
+            30188,
+            200627,
+            335557,
+            219804,
+            81286,
+            56175,
+            60570,
+            55624,
+            38615,
+            12247
+          ],
+          "pool_facts": 545576,
+          "pool_legal_facts": 545576,
+          "relation_not_in_pool": 111,
+          "removed_by_document_selection": 34,
+          "slots": 11520,
+          "slots_choosing_fact": 2053,
+          "slots_preferring_fact": 2455
+        },
+        "documents_evaluated": 40,
+        "documents_skipped": 0,
+        "report_wall_seconds": 361.342235424
+      },
+      "treatment": {
+        "counts": {
+          "boundary_no_answer": 0,
+          "decoded_spans": 988,
+          "duplicate_removed": 0,
+          "emitted_positive_slots": 2046,
+          "fact_rejected": 0,
+          "fn_": 977,
+          "fp": 838,
+          "hard_repaired": 0,
+          "missing_span": 387,
+          "pair_covered": 790,
+          "pair_gold": 1102,
+          "query_slots": 11520,
+          "retained_no_relation": 9474,
+          "span_gold": 1075,
+          "span_matched": 644,
+          "tokens": 12899,
+          "tp": 421,
+          "unscored_positive_slots": 625,
+          "wrong_boundary_or_no_answer": 410,
+          "wrong_relation": 180
+        },
+        "steps": {
+          "1": {
+            "tp": 272,
+            "fp": 191,
+            "missed": 1126,
+            "emitted": 625,
+            "unjudged": 107,
+            "distinct_raw_facts": 625,
+            "gold_log_p_sum": -6841.473475286737,
+            "gold_targets": 1398,
+            "f1": 0.292315959161741,
+            "recall": 0.19456366237482117,
+            "gold_log_p": -4.89375785070582
+          },
+          "2": {
+            "tp": 348,
+            "fp": 397,
+            "missed": 1050,
+            "emitted": 1105,
+            "unjudged": 259,
+            "distinct_raw_facts": 1105,
+            "gold_log_p_sum": -6397.645944108721,
+            "gold_targets": 1398,
+            "f1": 0.324778348110126,
+            "recall": 0.24892703862660945,
+            "gold_log_p": -4.576284652438284
+          },
+          "3": {
+            "tp": 395,
+            "fp": 653,
+            "missed": 1003,
+            "emitted": 1613,
+            "unjudged": 436,
+            "distinct_raw_facts": 1613,
+            "gold_log_p_sum": -6599.059535964392,
+            "gold_targets": 1398,
+            "f1": 0.32297628781684384,
+            "recall": 0.2825464949928469,
+            "gold_log_p": -4.7203573218629415
+          },
+          "4": {
+            "tp": 421,
+            "fp": 838,
+            "missed": 977,
+            "emitted": 2046,
+            "unjudged": 625,
+            "distinct_raw_facts": 2046,
+            "gold_log_p_sum": -6936.591272030957,
+            "gold_targets": 1398,
+            "f1": 0.3168987579977418,
+            "recall": 0.3011444921316166,
+            "gold_log_p": -4.961796331924862
+          }
+        },
+        "oracle": {
+          "added_positive_probability_rows": 1464083,
+          "already_sampled_rows": 9197,
+          "gold_triples": 1398,
+          "oracle_rows": 1473280,
+          "raw_tuples_per_slot": 4723,
+          "representable_gold_triples": 1398,
+          "unrepresentable_raw_alternatives": 0,
+          "unsupported_or_padded_owners_skipped": 0,
+          "zero_probability_unselected_rows": 0
+        },
+        "loss_stages": {
+          "beaten_by_boundary_variant": 70,
+          "beaten_by_empty": 555,
+          "beaten_by_non_entity_span": 4,
+          "beaten_by_other_entity_boundary_variant": 28,
+          "beaten_by_other_fact": 385,
+          "beaten_by_other_gold": 96,
+          "beaten_by_other_rated_pair": 110,
+          "beaten_by_same_pair_wrong_relation": 69,
+          "beaten_by_unrated_annotated_pair": 8,
+          "chosen_endpoint_widths": [
+            0,
+            126,
+            1045,
+            1671,
+            947,
+            162,
+            44,
+            38,
+            22,
+            29,
+            8
+          ],
+          "documents": 40,
+          "gold": 1398,
+          "gold_all_factors_rank_one": 450,
+          "gold_joint_p_ge_1e_1": 592,
+          "gold_joint_p_ge_1e_2": 279,
+          "gold_joint_p_ge_1e_3": 196,
+          "gold_joint_p_ge_1e_4": 138,
+          "gold_joint_p_ge_1e_5": 82,
+          "gold_joint_p_ge_1e_6": 48,
+          "gold_joint_p_lt_1e_6": 63,
+          "gold_likelihood_unavailable": 0,
+          "gold_mention_widths": [
+            3,
+            65,
+            340,
+            425,
+            206,
+            34,
+            2,
+            0,
+            0,
+            0,
+            0
+          ],
+          "gold_mentions": 1075,
+          "gold_mentions_in_pool": 1016,
+          "gold_worst_factor_object_end": 32,
+          "gold_worst_factor_object_start": 124,
+          "gold_worst_factor_relation": 500,
+          "gold_worst_factor_subject_end": 74,
+          "gold_worst_factor_subject_start": 218,
+          "lost_after_selection": 0,
+          "only_illegal_in_pool": 0,
+          "output": 421,
+          "pair_not_in_pool": 0,
+          "pool_endpoint_widths": [
+            462,
+            131960,
+            1231582,
+            1439079,
+            820061,
+            165047,
+            64093,
+            60583,
+            55620,
+            38626,
+            12249
+          ],
+          "pool_facts": 2009681,
+          "pool_legal_facts": 2009681,
+          "relation_not_in_pool": 0,
+          "removed_by_document_selection": 37,
+          "slots": 11520,
+          "slots_choosing_fact": 2046,
+          "slots_preferring_fact": 2455
+        },
+        "documents_evaluated": 40,
+        "documents_skipped": 0,
+        "report_wall_seconds": 1333.12723146
+      },
+      "outcomes": {
+        "baseline_missed": 971,
+        "became_selected": 0,
+        "still_not_selected": 971,
+        "still_not_selected_reasons": {
+          "lost_to_competing_fact": 300,
+          "lost_to_empty": 637,
+          "duplicate_or_ontology_selection": 34
+        },
+        "baseline_selected_lost": 6,
+        "baseline_selected_retained": 421
+      },
+      "prefix": {
+        "1": {
+          "rows": 625,
+          "changed_selected_fact_identities": 0
+        },
+        "2": {
+          "rows": 1105,
+          "changed_selected_fact_identities": 0
+        },
+        "3": {
+          "rows": 1613,
+          "changed_selected_fact_identities": 0
+        }
+      },
+      "fixed_target_log_p_drift": {
+        "1": {
+          "targets": 1398,
+          "changed": 1384,
+          "sum": -0.039305564016103745,
+          "absolute_sum": 0.0900295339524746,
+          "max_absolute": 0.023572444915771484,
+          "mean_signed": -0.000028115567965739447,
+          "mean_absolute": 0.00006439880826357266
+        },
+        "2": {
+          "targets": 1398,
+          "changed": 1382,
+          "sum": -0.04084544908255339,
+          "absolute_sum": 0.09712190460413694,
+          "max_absolute": 0.027242183685302734,
+          "mean_signed": -0.000029217059429580392,
+          "mean_absolute": 0.00006947203476690768
+        },
+        "3": {
+          "targets": 1398,
+          "changed": 1386,
+          "sum": -0.04756662668660283,
+          "absolute_sum": 0.12751835817471147,
+          "max_absolute": 0.0343780517578125,
+          "mean_signed": -0.00003402476873147556,
+          "mean_absolute": 0.000091214848479765
+        },
+        "4": {
+          "targets": 1398,
+          "changed": 1383,
+          "sum": -0.05145028326660395,
+          "absolute_sum": 0.174311856739223,
+          "max_absolute": 0.036887407302856445,
+          "mean_signed": -0.00003680277773004574,
+          "mean_absolute": 0.00012468659280344993
+        }
+      },
+      "largest_fixed_target_drift": {
+        "1": {
+          "source": "redocred",
+          "id": "ROKETSAN",
+          "triple": [
+            18,
+            0,
+            188
+          ],
+          "training_slot": 8,
+          "control": -4.6541008949279785,
+          "treatment": -4.67767333984375,
+          "delta": -0.023572444915771484
+        },
+        "2": {
+          "source": "redocred",
+          "id": "ROKETSAN",
+          "triple": [
+            18,
+            0,
+            188
+          ],
+          "training_slot": 8,
+          "control": -4.398916244506836,
+          "treatment": -4.426158428192139,
+          "delta": -0.027242183685302734
+        },
+        "3": {
+          "source": "redocred",
+          "id": "ROKETSAN",
+          "triple": [
+            18,
+            0,
+            188
+          ],
+          "training_slot": 8,
+          "control": -4.178012371063232,
+          "treatment": -4.212390422821045,
+          "delta": -0.0343780517578125
+        },
+        "4": {
+          "source": "redocred",
+          "id": "ROKETSAN",
+          "triple": [
+            18,
+            0,
+            188
+          ],
+          "training_slot": 8,
+          "control": -3.94232177734375,
+          "treatment": -3.9792091846466064,
+          "delta": -0.036887407302856445
+        }
+      },
+      "previously_selected_gold_lost": [
+        {
+          "source": "redocred",
+          "id": "Clear and Present Danger (film)",
+          "triple": [
+            0,
+            12,
+            175
+          ],
+          "control": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.0316571369767189,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 0.820192813873291,
+            "legal_representable": true,
+            "loss_reason": null,
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": true,
+            "step": 4,
+            "triple": [
+              0,
+              12,
+              175
+            ],
+            "valid_proposal_present": true
+          },
+          "treatment": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.0014717050362378359,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 0.9150528907775879,
+            "legal_representable": true,
+            "loss_reason": "another_positive_tuple_ranks_higher",
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": false,
+            "step": 4,
+            "triple": [
+              0,
+              12,
+              175
+            ],
+            "valid_proposal_present": true
+          }
+        },
+        {
+          "source": "redocred",
+          "id": "Link River",
+          "triple": [
+            6,
+            9,
+            425
+          ],
+          "control": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.297546923160553,
+            "best_positive_in_some_slot": true,
+            "best_slot_log_odds": 0.7623217105865479,
+            "legal_representable": true,
+            "loss_reason": null,
+            "no_non_gold_tie_in_some_best_slot": true,
+            "selected": true,
+            "step": 4,
+            "triple": [
+              6,
+              9,
+              425
+            ],
+            "valid_proposal_present": true
+          },
+          "treatment": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.0008259844034910202,
+            "best_positive_in_some_slot": true,
+            "best_slot_log_odds": 2.8574776649475098,
+            "legal_representable": true,
+            "loss_reason": "duplicate_or_ontology_selection",
+            "no_non_gold_tie_in_some_best_slot": true,
+            "selected": false,
+            "step": 4,
+            "triple": [
+              6,
+              9,
+              425
+            ],
+            "valid_proposal_present": true
+          }
+        },
+        {
+          "source": "redocred",
+          "id": "Link River",
+          "triple": [
+            2,
+            4,
+            237
+          ],
+          "control": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.07490144670009613,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 5.671813011169434,
+            "legal_representable": true,
+            "loss_reason": null,
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": true,
+            "step": 4,
+            "triple": [
+              2,
+              4,
+              237
+            ],
+            "valid_proposal_present": true
+          },
+          "treatment": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.07490044832229614,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 5.671809196472168,
+            "legal_representable": true,
+            "loss_reason": "another_positive_tuple_ranks_higher",
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": false,
+            "step": 4,
+            "triple": [
+              2,
+              4,
+              237
+            ],
+            "valid_proposal_present": true
+          }
+        },
+        {
+          "source": "redocred",
+          "id": "Lehmann Bernheimer",
+          "triple": [
+            8,
+            3,
+            116
+          ],
+          "control": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.9091707468032837,
+            "best_positive_in_some_slot": true,
+            "best_slot_log_odds": 2.9821879863739014,
+            "legal_representable": true,
+            "loss_reason": null,
+            "no_non_gold_tie_in_some_best_slot": true,
+            "selected": true,
+            "step": 4,
+            "triple": [
+              8,
+              3,
+              116
+            ],
+            "valid_proposal_present": true
+          },
+          "treatment": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.006140873767435551,
+            "best_positive_in_some_slot": true,
+            "best_slot_log_odds": 4.21212911605835,
+            "legal_representable": true,
+            "loss_reason": "duplicate_or_ontology_selection",
+            "no_non_gold_tie_in_some_best_slot": true,
+            "selected": false,
+            "step": 4,
+            "triple": [
+              8,
+              3,
+              116
+            ],
+            "valid_proposal_present": true
+          }
+        },
+        {
+          "source": "redocred",
+          "id": "Rockefeller Brothers Fund",
+          "triple": [
+            5,
+            8,
+            382
+          ],
+          "control": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.09568013995885849,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 0.557537317276001,
+            "legal_representable": true,
+            "loss_reason": null,
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": true,
+            "step": 4,
+            "triple": [
+              5,
+              8,
+              382
+            ],
+            "valid_proposal_present": true
+          },
+          "treatment": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.00011475884821265936,
+            "best_positive_in_some_slot": false,
+            "best_slot_log_odds": 1.9837207794189453,
+            "legal_representable": true,
+            "loss_reason": "another_positive_tuple_ranks_higher",
+            "no_non_gold_tie_in_some_best_slot": false,
+            "selected": false,
+            "step": 4,
+            "triple": [
+              5,
+              8,
+              382
+            ],
+            "valid_proposal_present": true
+          }
+        },
+        {
+          "source": "redocred",
+          "id": "Fingerpori",
+          "triple": [
+            0,
+            1,
+            31
+          ],
+          "control": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.050479259341955185,
+            "best_positive_in_some_slot": true,
+            "best_slot_log_odds": 3.1373181343078613,
+            "legal_representable": true,
+            "loss_reason": null,
+            "no_non_gold_tie_in_some_best_slot": true,
+            "selected": true,
+            "step": 4,
+            "triple": [
+              0,
+              1,
+              31
+            ],
+            "valid_proposal_present": true
+          },
+          "treatment": {
+            "beats_empty": true,
+            "best_exact_tuple_probability": 0.05048064514994621,
+            "best_positive_in_some_slot": true,
+            "best_slot_log_odds": 3.1373417377471924,
+            "legal_representable": true,
+            "loss_reason": "duplicate_or_ontology_selection",
+            "no_non_gold_tie_in_some_best_slot": true,
+            "selected": false,
+            "step": 4,
+            "triple": [
+              0,
+              1,
+              31
+            ],
+            "valid_proposal_present": true
+          }
+        }
+      ],
+      "document_counts": [
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Tartu",
+          "record_sha256": "505562ce3f89e69932e1ed16dc82e36d7d5b554830227e41e23b8ac9fb2af6d4",
+          "tp_control": 17,
+          "tp_treatment": 17,
+          "fp_control": 18,
+          "fp_treatment": 18
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Carey Business School",
+          "record_sha256": "b71938a7cf595afdd35bcb7e89d24a7bcce3700c0011b1de81ecc94d97b6c46d",
+          "tp_control": 19,
+          "tp_treatment": 19,
+          "fp_control": 11,
+          "fp_treatment": 11
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Ocean Waves (film)",
+          "record_sha256": "280ebf26119f5e8909110fe13b07a404e239444286b9d6fe92074ac02701d4ae",
+          "tp_control": 6,
+          "tp_treatment": 6,
+          "fp_control": 28,
+          "fp_treatment": 28
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Wayne Gretzky Drive",
+          "record_sha256": "1b9c9ffaec698b230d103546ebf05a261805aaa70c4567232653bc83fb086363",
+          "tp_control": 19,
+          "tp_treatment": 19,
+          "fp_control": 8,
+          "fp_treatment": 8
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Siberia Governorate",
+          "record_sha256": "76105462a29121ba2def07c638b2e6ae2b1073af49563c049eb8dc78b17976e8",
+          "tp_control": 9,
+          "tp_treatment": 9,
+          "fp_control": 18,
+          "fp_treatment": 18
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Clear and Present Danger (film)",
+          "record_sha256": "7659394f2eed1f0c6719610db94f9ec56975921264efee0bac8118430123b0ac",
+          "tp_control": 12,
+          "tp_treatment": 11,
+          "fp_control": 30,
+          "fp_treatment": 30
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Glandularia",
+          "record_sha256": "3e67fbb404fcba43625f0706cee924451a732c7f405b142be103659f7c387d4c",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 23,
+          "fp_treatment": 23
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Carl Dix",
+          "record_sha256": "05a12d51efc280e3e71be5629e75055f7b2c373e55038d80cf3e944f6576b60d",
+          "tp_control": 1,
+          "tp_treatment": 1,
+          "fp_control": 8,
+          "fp_treatment": 8
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Guarenas Cathedral",
+          "record_sha256": "ce95cf67117c54d03b6c5601eb7c87e35e3eec8c275161a6c23a0923df219f6c",
+          "tp_control": 13,
+          "tp_treatment": 13,
+          "fp_control": 29,
+          "fp_treatment": 29
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Scimitar oryx",
+          "record_sha256": "88cc8bb0cf6daea5b8f443691fc3ac6ee1b0d7ad682f2a62d7530abbe9ee4992",
+          "tp_control": 0,
+          "tp_treatment": 0,
+          "fp_control": 17,
+          "fp_treatment": 17
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Ernesto D'Alessio",
+          "record_sha256": "d5eed01e5006457b0fff9c4f490a4fda7cb6e750b5d9038b0c5581326f9eb670",
+          "tp_control": 18,
+          "tp_treatment": 18,
+          "fp_control": 19,
+          "fp_treatment": 19
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Link River",
+          "record_sha256": "74aea5fdb2bdfd643d7424dd2a0ecfa417c30659606c9493f80cf39566ff8caf",
+          "tp_control": 25,
+          "tp_treatment": 23,
+          "fp_control": 23,
+          "fp_treatment": 23
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "San Pablito, Puebla",
+          "record_sha256": "00532d5bda4fc6e2b0a9480edce8e8deff0c19233f47d30f941102c97b664ca2",
+          "tp_control": 14,
+          "tp_treatment": 14,
+          "fp_control": 42,
+          "fp_treatment": 42
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "I Knew You Were Trouble",
+          "record_sha256": "eaa6586494726c0cd79541adbbb49f32bc00b0d15de4dc1892d34c2b1dea839b",
+          "tp_control": 14,
+          "tp_treatment": 14,
+          "fp_control": 14,
+          "fp_treatment": 14
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Metropolitan statistical area",
+          "record_sha256": "8d836ace86c12e4f0bae8381adf1970bee4d5e706cbbc42c7ec685202ba42d37",
+          "tp_control": 10,
+          "tp_treatment": 10,
+          "fp_control": 18,
+          "fp_treatment": 18
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Raimundo Fernández-Villaverde, Marquis of Pozo Rubio",
+          "record_sha256": "fc9da55d56c2df131f25ef304424f08bb12c4a0c3980168d21cbf748c8c0cdf4",
+          "tp_control": 13,
+          "tp_treatment": 13,
+          "fp_control": 18,
+          "fp_treatment": 19
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Admission to the Union",
+          "record_sha256": "0a30f1a561d1cb8738b806420fc8ced214cfd8560ce4f72b6b740c78df49cbd0",
+          "tp_control": 3,
+          "tp_treatment": 3,
+          "fp_control": 2,
+          "fp_treatment": 2
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "L'Oblat",
+          "record_sha256": "3c95bf65712cb900909f3c64a661d1325bf963c632263aa269808d8912e9045f",
+          "tp_control": 10,
+          "tp_treatment": 10,
+          "fp_control": 17,
+          "fp_treatment": 17
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Ali Abdullah Ahmed",
+          "record_sha256": "a066b8e5f9aadffe696b942fb2864f44de966fe2047eb1f24db0e23266b1b416",
+          "tp_control": 12,
+          "tp_treatment": 12,
+          "fp_control": 19,
+          "fp_treatment": 19
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "The Christian Manifesto",
+          "record_sha256": "a47b44b11c673f72318c79ef895c32732d64e9f5431019dc126449b6addbc20a",
+          "tp_control": 7,
+          "tp_treatment": 7,
+          "fp_control": 12,
+          "fp_treatment": 12
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Association of Australian Artistes",
+          "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+          "tp_control": 10,
+          "tp_treatment": 10,
+          "fp_control": 17,
+          "fp_treatment": 17
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Fyllingen Fotball",
+          "record_sha256": "cd909769fb7cff829bfd56228f3199131d739901a92b64590e679772ccf96699",
+          "tp_control": 14,
+          "tp_treatment": 14,
+          "fp_control": 28,
+          "fp_treatment": 28
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "University College London Hospitals NHS Foundation Trust",
+          "record_sha256": "8455f3dcd8fcb328d729ae75900874182cb001dce4121029593075078c106475",
+          "tp_control": 23,
+          "tp_treatment": 23,
+          "fp_control": 11,
+          "fp_treatment": 11
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Nicky Ladanowski",
+          "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+          "tp_control": 6,
+          "tp_treatment": 6,
+          "fp_control": 26,
+          "fp_treatment": 26
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Surreal (song)",
+          "record_sha256": "7ff0fdb2a0642b910c0c7f2c0782855b0f673399a92d802437a5cd151adfd2a6",
+          "tp_control": 16,
+          "tp_treatment": 16,
+          "fp_control": 23,
+          "fp_treatment": 23
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Two Doors Down",
+          "record_sha256": "26498e2e341d1df486a2fca0fad1e0baf5d9277e892b79bcde8c9c244329a659",
+          "tp_control": 8,
+          "tp_treatment": 8,
+          "fp_control": 12,
+          "fp_treatment": 12
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Lehmann Bernheimer",
+          "record_sha256": "ac8cf5f83b6027963c133600af385662fd8789e171bc1815ce0c591dc0cf2f2d",
+          "tp_control": 14,
+          "tp_treatment": 13,
+          "fp_control": 20,
+          "fp_treatment": 20
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "ROKETSAN",
+          "record_sha256": "bd8f398dcb2cf1e29e9887567d7613ae0f3773e25a78633081c941f5250bf5e8",
+          "tp_control": 14,
+          "tp_treatment": 14,
+          "fp_control": 25,
+          "fp_treatment": 25
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "WUIS",
+          "record_sha256": "b182f35a276163227c1e57e4fb9f52341e32c665c3477b1e68385c513128a0ea",
+          "tp_control": 26,
+          "tp_treatment": 26,
+          "fp_control": 15,
+          "fp_treatment": 15
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "ABBA Live",
+          "record_sha256": "689eb404964f1e93c3455308a10aa190d9f4f4afb45ba9c45f080a36a828f7c7",
+          "tp_control": 9,
+          "tp_treatment": 9,
+          "fp_control": 18,
+          "fp_treatment": 18
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Lookin Ass",
+          "record_sha256": "bce8b158591553199ef436a82a81c57665dbdddc5c2e8dad6bc1981fddc13b01",
+          "tp_control": 6,
+          "tp_treatment": 6,
+          "fp_control": 8,
+          "fp_treatment": 8
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Tropic of Cancer (film)",
+          "record_sha256": "84b6a22bcbed81649c7a12b02a598d568811f5072e4ea66fdf75b22e9dff7da2",
+          "tp_control": 9,
+          "tp_treatment": 9,
+          "fp_control": 31,
+          "fp_treatment": 31
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Rockefeller Brothers Fund",
+          "record_sha256": "a9a0b5e2aac58e27524477e909263a3bed87b493d155b6f72f0cac51cc099cb5",
+          "tp_control": 7,
+          "tp_treatment": 6,
+          "fp_control": 25,
+          "fp_treatment": 25
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "ELAM (Latin American School of Medicine) Cuba",
+          "record_sha256": "c6e5fe807f5b411a0686d2ae4d88f8c63567978c76dd1f67e5c510fddf83db6e",
+          "tp_control": 10,
+          "tp_treatment": 10,
+          "fp_control": 32,
+          "fp_treatment": 32
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Fingerpori",
+          "record_sha256": "f40cb02ccd5feb5985fc01882bfd6fe0557eeb506e49016b4c69a7e07fbadd9f",
+          "tp_control": 6,
+          "tp_treatment": 5,
+          "fp_control": 27,
+          "fp_treatment": 27
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Between Five and Seven",
+          "record_sha256": "e25a670fdc339dc45f7f2839619c1a10ace997b3532894ee481874025a47feca",
+          "tp_control": 4,
+          "tp_treatment": 4,
+          "fp_control": 15,
+          "fp_treatment": 15
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Cassin's finch",
+          "record_sha256": "878dc5e7d8fa136737e014216157180139253636eeb1987118ebb9d525a65eeb",
+          "tp_control": 7,
+          "tp_treatment": 7,
+          "fp_control": 22,
+          "fp_treatment": 22
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Scott Porter",
+          "record_sha256": "c8745c0130be9a9f67fe9cf973975e61aba6a6e4f2887771ee5458c66e6b0c26",
+          "tp_control": 7,
+          "tp_treatment": 7,
+          "fp_control": 48,
+          "fp_treatment": 48
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Cinema Verity",
+          "record_sha256": "d755d3ef6c9f26efa0dd256d367ca9c292d03a7f33b004407df2e81f98f9c419",
+          "tp_control": 6,
+          "tp_treatment": 6,
+          "fp_control": 30,
+          "fp_treatment": 30
+        },
+        {
+          "source": "redocred",
+          "language": "en",
+          "id": "Bill DeMott",
+          "record_sha256": "1fd800e739276d76dd8c32dce8ef92c3c5314579158971956da6a09d0640b8d9",
+          "tp_control": 2,
+          "tp_treatment": 2,
+          "fp_control": 30,
+          "fp_treatment": 30
+        }
+      ],
+      "admission": {
+        "admitted": true,
+        "checked_gold_likelihood_steps": 4,
+        "checked_prefix_steps": 3,
+        "derived_trajectory": {
+          "admission_policy": "pinned model/reference/evaluator, immutable inputs, ordered cohort, full-width seeds, complete gold targets and fixed first-step slots are hard; derived prefix outputs and all-step gold-logP differences are descriptive, with no numeric or selected-output drift gate",
+          "all_step_gold_likelihood_exact": false,
+          "derived_prefix_exact": false,
+          "derived_prefix_steps": 3,
+          "full_width_seeds_checked": true,
+          "gold_likelihood_steps": 4,
+          "gold_target_identities_checked": true,
+          "immutable_inputs_checked": true,
+          "ordered_document_identities_checked": true,
+          "same_input_state_verified": false,
+          "step_one_training_slots_checked": true
+        },
+        "evaluator_identity_required": false,
+        "numeric_prefix_policy": "measured_not_gated",
+        "reference": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json",
+        "reference_evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "reference_sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228",
+        "selected_output_policy": "measured_not_gated"
+      },
+      "gold_log_p_differences": {
+        "1": {
+          "metric": "fixed_target_gold_log_p",
+          "sources": [],
+          "direction": "up",
+          "control": -4.893729735137855,
+          "treatment": -4.89375785070582,
+          "point_estimate": -0.000028115567965336652,
+          "ci95": [
+            -0.0000842069229763709,
+            0.0000012473513521848993
+          ],
+          "n_documents": 39,
+          "step": 1,
+          "treatment_step": 1,
+          "component": "joint",
+          "aggregation": "sum training_joint_log_p / fixed gold targets",
+          "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+          "min_effect": 0
+        },
+        "2": {
+          "metric": "fixed_target_gold_log_p",
+          "sources": [],
+          "direction": "up",
+          "control": -4.5762554353788545,
+          "treatment": -4.576284652438284,
+          "point_estimate": -0.00002921705942959818,
+          "ci95": [
+            -0.0000870008235166031,
+            9.421982822166427e-7
+          ],
+          "n_documents": 39,
+          "step": 2,
+          "treatment_step": 2,
+          "component": "joint",
+          "aggregation": "sum training_joint_log_p / fixed gold targets",
+          "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+          "min_effect": 0
+        },
+        "3": {
+          "metric": "fixed_target_gold_log_p",
+          "sources": [],
+          "direction": "up",
+          "control": -4.72032329709421,
+          "treatment": -4.7203573218629415,
+          "point_estimate": -0.00003402476873137772,
+          "ci95": [
+            -0.00010280201899408592,
+            0.0000013495774288774235
+          ],
+          "n_documents": 39,
+          "step": 3,
+          "treatment_step": 3,
+          "component": "joint",
+          "aggregation": "sum training_joint_log_p / fixed gold targets",
+          "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+          "min_effect": 0
+        },
+        "4": {
+          "metric": "fixed_target_gold_log_p",
+          "sources": [],
+          "direction": "up",
+          "control": -4.961759529147132,
+          "treatment": -4.961796331924862,
+          "point_estimate": -0.00003680277773021601,
+          "ci95": [
+            -0.00011226723745019206,
+            0.0000023584331376280673
+          ],
+          "n_documents": 39,
+          "step": 4,
+          "treatment_step": 4,
+          "component": "joint",
+          "aggregation": "sum training_joint_log_p / fixed gold targets",
+          "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+          "min_effect": 0
+        }
+      }
+    }
+  },
+  "execution": {
+    "run-held.sh": "#!/bin/bash\nset -euo pipefail\nroot=/home/christos/dre-scratch/self-evidence-test-20261114\nservice=dre-shared-scorer-20261101.service\ncd /home/christos\nfor cohort in native redocred; do\n  /home/christos/.bun/bin/bun \"$root/source/experiments/tools/runner.mjs\" --batch \"$root/proposal-headroom/batch-$cohort.json\" --service-owned-by-caller --dry-run > \"$root/proposal-headroom/plan-$cohort.log\" 2>&1\n  (\n    flock 9\n    date -u +%FT%TZ > \"$root/proposal-headroom/$cohort-start.txt\"\n    systemctl --user show \"$service\" -p ActiveState -p SubState -p MainPID > \"$root/proposal-headroom/$cohort-service-before.txt\"\n    if systemctl --user is-active --quiet \"$service\"; then echo 'Production must remain inactive' >&2; exit 1; fi\n    export DRE_VALIDATION_DOCUMENT_WORKERS=1\n    status=0\n    /home/christos/.bun/bin/bun \"$root/source/experiments/tools/runner.mjs\" --batch \"$root/proposal-headroom/batch-$cohort.json\" --service-owned-by-caller > \"$root/proposal-headroom/runner-$cohort.stdout.log\" 2> \"$root/proposal-headroom/runner-$cohort.stderr.log\" || status=$?\n    systemctl --user show \"$service\" -p ActiveState -p SubState -p MainPID > \"$root/proposal-headroom/$cohort-service-after.txt\"\n    date -u +%FT%TZ > \"$root/proposal-headroom/$cohort-end.txt\"\n    if systemctl --user is-active --quiet \"$service\"; then echo 'Production unexpectedly active' >&2; exit 1; fi\n    exit \"$status\"\n  ) 9>/tmp/dre-gpu.lock\n done\n",
+    "batch-native.json": "{\"entries\":[{\"entry\":\"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H026-gold-proposal-headroom.json\",\"test\":0}],\"budget\":{\"daily_pause_minutes\":240}}\n",
+    "batch-redocred.json": "{\"entries\":[{\"entry\":\"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H026-gold-proposal-headroom.json\",\"test\":1}],\"budget\":{\"daily_pause_minutes\":240}}\n",
+    "native-start.txt": "2026-11-14T16:49:44Z\n",
+    "native-end.txt": "2026-11-14T16:59:34Z\n",
+    "native-service-before.txt": "MainPID=0\nActiveState=inactive\nSubState=dead\n",
+    "native-service-after.txt": "MainPID=0\nActiveState=inactive\nSubState=dead\n",
+    "redocred-start.txt": "2026-11-14T16:59:41Z\n",
+    "redocred-end.txt": "2026-11-14T17:22:09Z\n",
+    "redocred-service-before.txt": "MainPID=0\nActiveState=inactive\nSubState=dead\n",
+    "redocred-service-after.txt": "MainPID=0\nActiveState=inactive\nSubState=dead\n",
+    "build/start.txt": "2026-11-14T16:47:42Z\n",
+    "build/end.txt": "2026-11-14T16:48:24Z\n",
+    "build/evaluator.sha256": "b1e438c6a1bfda0011ac4d723d621d93e3abfaa56c6d5e96976dc0776e2b0a3b  ../proposal-headroom/bin/eval_modes\n",
+    "test-0/treatment/action.json": {
+      "hash": "70f6e26aecb59db0961dcb2c99551e7de79f8af9c1abd07f19bac0e303624e0e",
+      "action": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/self-evidence-test-20261114/input",
+        "bundle_manifest_sha256": "0cd1adc42f31a87ce386f7508ba31baa7967d756271192e430db7db22384c224",
+        "eval": "/home/christos/dre-scratch/self-evidence-test-20261114/proposal-headroom/bin/eval_modes",
+        "documents": 54,
+        "args": [
+          "--production-validation",
+          "true",
+          "--oracle-gold-proposals",
+          "true",
+          "--trajectory-reference",
+          "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json"
+        ]
+      },
+      "completed": true
+    },
+    "test-0/treatment/timing.json": {
+      "start": "2026-11-14T16:49:55.368Z",
+      "end": "2026-11-14T16:59:33.433Z",
+      "seconds": 578.065,
+      "reused_from": null
+    },
+    "test-0/treatment/eval.timing.json": {
+      "command": [
+        "/home/christos/dre-scratch/self-evidence-test-20261114/proposal-headroom/bin/eval_modes",
+        "--bundle",
+        "/home/christos/dre-scratch/self-evidence-test-20261114/input",
+        "--output",
+        "/home/christos/dre-scratch/experiments/H026-gold-proposal-headroom/test-0/treatment/report.json",
+        "--documents",
+        "54",
+        "--modes",
+        "proposed",
+        "--bootstrap",
+        "200",
+        "--threads",
+        "1",
+        "--production-validation",
+        "true",
+        "--oracle-gold-proposals",
+        "true",
+        "--trajectory-reference",
+        "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json"
+      ],
+      "gpu_environment": {
+        "BURN_DEVICE": "cuda",
+        "DRE_CUDA_MEMORY_LIMIT_BYTES": "80000000000",
+        "DRE_CUDA_MEMORY_RESERVE_BYTES": "27000000000",
+        "CUDA_CACHE_MAXSIZE": "8589934592",
+        "CUDA_CACHE_PATH": "/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5",
+        "CUBECL_ENVIRONMENT": "triplet-exact-output-20261031-radius24"
+      },
+      "start": "2026-11-14T16:49:55.369Z",
+      "end": "2026-11-14T16:59:33.135Z",
+      "seconds": 577.766,
+      "code": 0,
+      "signal": null,
+      "killed": false
+    },
+    "test-1/treatment/action.json": {
+      "hash": "f5ac6a1693c83cc69e5eac8a7876e661dd03648cd0b83c962ce5fd3c47941aa1",
+      "action": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/self-evidence-test-20261114/input",
+        "bundle_manifest_sha256": "0cd1adc42f31a87ce386f7508ba31baa7967d756271192e430db7db22384c224",
+        "eval": "/home/christos/dre-scratch/self-evidence-test-20261114/proposal-headroom/bin/eval_modes",
+        "documents": 40,
+        "args": [
+          "--cohort",
+          "/home/christos/dre-scratch/improvement-eval-20261112/cohort.json",
+          "--oracle-gold-proposals",
+          "true",
+          "--trajectory-reference",
+          "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json"
+        ]
+      },
+      "completed": true
+    },
+    "test-1/treatment/timing.json": {
+      "start": "2026-11-14T16:59:48.389Z",
+      "end": "2026-11-14T17:22:06.445Z",
+      "seconds": 1338.056,
+      "reused_from": null
+    },
+    "test-1/treatment/eval.timing.json": {
+      "command": [
+        "/home/christos/dre-scratch/self-evidence-test-20261114/proposal-headroom/bin/eval_modes",
+        "--bundle",
+        "/home/christos/dre-scratch/self-evidence-test-20261114/input",
+        "--output",
+        "/home/christos/dre-scratch/experiments/H026-gold-proposal-headroom/test-1/treatment/report.json",
+        "--documents",
+        "40",
+        "--modes",
+        "proposed",
+        "--bootstrap",
+        "200",
+        "--threads",
+        "1",
+        "--cohort",
+        "/home/christos/dre-scratch/improvement-eval-20261112/cohort.json",
+        "--oracle-gold-proposals",
+        "true",
+        "--trajectory-reference",
+        "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json"
+      ],
+      "gpu_environment": {
+        "BURN_DEVICE": "cuda",
+        "DRE_CUDA_MEMORY_LIMIT_BYTES": "80000000000",
+        "DRE_CUDA_MEMORY_RESERVE_BYTES": "27000000000",
+        "CUDA_CACHE_MAXSIZE": "8589934592",
+        "CUDA_CACHE_PATH": "/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5",
+        "CUBECL_ENVIRONMENT": "triplet-exact-output-20261031-radius24"
+      },
+      "start": "2026-11-14T16:59:48.391Z",
+      "end": "2026-11-14T17:22:04.790Z",
+      "seconds": 1336.399,
+      "code": 0,
+      "signal": null,
+      "killed": false
+    }
+  }
+}

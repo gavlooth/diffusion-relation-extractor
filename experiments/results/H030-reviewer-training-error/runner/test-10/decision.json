@@ -1,0 +1,150 @@
+{
+  "id": "H030-reviewer-training-error",
+  "test_index": 10,
+  "tier": 1,
+  "verdict": "SURVIVES",
+  "reasons": [
+    "all predicted signatures pass and no guardrail fails"
+  ],
+  "cohort_sha256": "55211720a3c2587fe71a4ec5f0f69eaf097a35431abae131b2af0d8402cde40b",
+  "n_documents": 750,
+  "bootstrap": {
+    "applied": false,
+    "reason": "reviewer_true_acceptance uses analytic sampling intervals, not document resampling",
+    "confidence": 0.95
+  },
+  "signature": [
+    {
+      "metric": "reviewer_true_acceptance",
+      "sources": [
+        "sredfm"
+      ],
+      "languages": [
+        "ca"
+      ],
+      "direction": "up",
+      "control": 0.5,
+      "treatment": 0.7,
+      "point_estimate": 0.19999999999999996,
+      "ci95": [
+        0.02124212541285042,
+        0.3333525173175619
+      ],
+      "decision_scope": "Conditional hypothesis using fixed observed H029 point rates, not an owner-set training approval threshold or a language eligibility rule. Zero observed support does not establish zero population support.",
+      "true_acceptance": {
+        "point_estimate": 0.7,
+        "ci95": [
+          0.5212421254128504,
+          0.8333525173175619
+        ]
+      },
+      "false_rejection": {
+        "point_estimate": 0.3,
+        "ci95": [
+          0.16664748268243793,
+          0.47875787458714947
+        ]
+      },
+      "contamination": {
+        "requested": 0,
+        "corrected": 0,
+        "requested_formula": "s*(1-q)/(q*(1-s))",
+        "corrected_formula": "s*(1-q)/(q*u)",
+        "interpretation": "Corrected uses only actually unsupported baseline mass u, excluding uncertain mass; requested assumes all non-supported mass is unsupported. These are model-based ratios, not empirical contamination measurements. Applying either ratio to pooled q assumes homogeneous language acceptance; use stratified contamination for source decisions."
+      },
+      "totals": {
+        "n": 30,
+        "supported": 21,
+        "unsupported": 9,
+        "uncertain": 0,
+        "no_verdict": 0
+      },
+      "cells": [
+        {
+          "n": 30,
+          "supported": 21,
+          "unsupported": 9,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "ca",
+          "weight": 1,
+          "true_acceptance": {
+            "point_estimate": 0.7,
+            "ci95": [
+              0.5212421254128504,
+              0.8333525173175619
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.3,
+            "ci95": [
+              0.16664748268243793,
+              0.47875787458714947
+            ]
+          }
+        }
+      ],
+      "baseline": {
+        "supported_share": 0,
+        "unsupported_share": 1,
+        "gate": 0.5,
+        "rows": [
+          {
+            "source": "sredfm",
+            "language": "ca",
+            "supported_share": 0,
+            "unsupported_share": 1
+          }
+        ],
+        "aggregation": "equal weight per selected language",
+        "method": "fixed_H029_last_step_weighted_point",
+        "gate_definition": "s*(1-q)/(q*u) < s iff q > 1/(1+u), for 0 < s < 1, u > 0 and q > 0; u defaults to 1-s only when unsupported_share is absent",
+        "zero_support_limit": true,
+        "uncertainty_note": "H029 validation at an older checkpoint is fixed here; baseline sampling uncertainty and transfer to training are not covered.",
+        "zero_support_note": "Gate 0.5 is the continuous-limit criterion q>1/(1+u), equal to 0.5 when u=1. Algebraic c=0 for q>0 at s=0 is not empirical proof of zero contamination or strict improvement over s=0."
+      },
+      "interval": {
+        "confidence": 0.95,
+        "method": "wilson",
+        "adjustment": "none",
+        "cell_method": "two-sided Wilson score, z=1.959963984540054",
+        "pooling": "q=sum(w*q_i); [q-sqrt(sum(w^2*(q_i-L_i)^2)), q+sqrt(sum(w^2*(U_i-q_i)^2))], clipped to [0,1]; w=1/languages; single cell uses Wilson directly",
+        "difference": "acceptance CI endpoints minus fixed gate",
+        "false_rejection": "unsupported/n, with the same marginal Wilson/MOVER construction; uncertain and no_verdict are not unsupported",
+        "scope": "Approximate marginal 95% coverage for independent binomial language cells, conditional on fixed H029 baselines and language weights; not simultaneous across tests. No document clustering, reviewer bias, baseline uncertainty, or checkpoint-transfer uncertainty is covered."
+      },
+      "uncertain_interpretation": "uncertain and no_verdict are not supported",
+      "aggregation": "single-language supported/n minus fixed H029-derived contamination gate",
+      "bootstrap": {
+        "applied": false,
+        "reason": "analytic Wilson/MOVER intervals, not document resampling"
+      },
+      "min_effect": 0,
+      "passed": true,
+      "reasons": []
+    }
+  ],
+  "guardrails": [],
+  "entry_commit": "727e3a25ef044368fcb4a914648054f0e198ecc7",
+  "entry_sha256": "7d60b92d7eb189bf7f9f6981253c0190f1cb71803ca77ff454fccc1521e06210",
+  "report_inventory": {
+    "control": {
+      "sha256": "8ab8e5467cee945e8285bcaa9c5c9c12d816816da8177955f5bd0f792a610ba3",
+      "evaluator_sha256": "2457a97fc99f43d88648f5fdb28e5401ea43a726792da6c9fa6679a03eafb5f9",
+      "model_sha256": "f4754cb7553b75580835cf88ee0994ef3e7b37d34794bb8eb058996b7d02b147",
+      "cohort_sha256": "55211720a3c2587fe71a4ec5f0f69eaf097a35431abae131b2af0d8402cde40b"
+    },
+    "treatment": {
+      "sha256": "8ab8e5467cee945e8285bcaa9c5c9c12d816816da8177955f5bd0f792a610ba3",
+      "evaluator_sha256": "2457a97fc99f43d88648f5fdb28e5401ea43a726792da6c9fa6679a03eafb5f9",
+      "model_sha256": "f4754cb7553b75580835cf88ee0994ef3e7b37d34794bb8eb058996b7d02b147",
+      "cohort_sha256": "55211720a3c2587fe71a4ec5f0f69eaf097a35431abae131b2af0d8402cde40b"
+    }
+  },
+  "reports": {
+    "control": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/test-10/control/report.json",
+    "treatment": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/test-10/treatment/report.json"
+  },
+  "decided_at": "2026-11-15T09:53:48.006Z"
+}

@@ -1,0 +1,55 @@
+{
+  "id": "H023-combined-capacity-growth",
+  "created": "2026-11-13T00:00:00Z",
+  "status": "deployed",
+  "claim": "The owner-approved current encoder512->640 and SwiGLU1024->1536/final2048->3072 expansion can retain the old initial real-arithmetic function through explicit normalized tensor migration, preserve learned unchanged native state and expose nondead new capacity. This entry first admits only finite migration mathematics, not extraction quality. After native correctness/reload checks, the owner directs ordinary production continuation and early observation without a long paired quality comparison or a new statistical adoption gate.",
+  "mechanism": "Keep the current20-block encoder family, widen every actual serialized encoder block and source/relay stream to640; local/relay heads10x64; Kron remains4x32x64 per direction; Wavelet groups8->10 retain64channels with band-major gate scatter; Lngram routes/tables unchanged with compensated RMS/gate scale. FFN stages5/10/17 become1536 and20 becomes3072, initialized varied incoming/zero outgoing additions. Normalize raw-prefix padding with RMS gamma/epsilon transforms, separate readout norm epsilon from gate floor and compensate after-sqrt oHC gate epsilon/rows. A shared residual bank map prefix512+new128@[128,512] retains existing head512 and all four EMPTY biases exactly. Its varied nonzero weights send immediate adjoints to initially zero new encoder channels. Explicit native migration carries old ParamIds/Adam clocks and mapped moments; no dormant512 fallback, blanket reset or new diffusion mechanism.",
+  "signature": [{"metric":"stage:live_added_capacity","direction":"up","min_effect":0}],
+  "guardrails": [],
+  "confounders": [
+    "Finite engineered arithmetic is not a real document/model run. Empty counts are used in report adapters; no invented TP/FP/F1 or quality claim. Guardrail-only survival is implementation-math admission, not demonstrated quality or statistical proof of all programs.",
+    "Real-arithmetic prefix function preservation does not imply bit-identical FP32 kernels. Lngram hard route bits near zero can flip from reduction rounding. Native CUDA checks must inspect route margins/decisions and meaningful established numerical tolerances rather than impose a bitwise-output gate.",
+    "Rescaled coordinates theta'=c theta map Adam first moment m/c and second/max-second v/c^2; untouched coordinates/tensors remain exact. Existing per-tensor clocks remain, expanded coordinates start with zero moments but share inherited clock, and the fresh residual bank parameter has clock0. AdamW future trajectories are not invariant or claimed identical.",
+    "Residual bank projection weights are varied/nonzero while every new encoder stream coordinate is initially zero. Zeroing both ends would create dead capacity; validate new-coordinate adjoints, varied FFN/attention/wavelet features and finite first normal-update learning separately from quality.",
+    "The owner requests capacity growth then ordinary continuation, not another internally invented short adaptation quality gate. Early normal-update cost/finite gradients and scheduled first/last F1/likelihood are observations, not statistical treatment-effect or guaranteed-improvement verdicts. D1-D10 remain unchanged.",
+    "Current live source is87d64fd7 with separately identified unbuilt df8d67f9/9f46fb1d fixes and5af08af7 docs. Build once using the stable absolute vendor build cwd/cache; do not silently deploy experiment-worktree-only mechanisms or mutate active guard SOURCE."
+  ],
+  "source": {
+    "contract":"docs/references/soft_diffusion.md D1-D10; experiments/README.md",
+    "design":"experiments/H023-combined-capacity-design.json",
+    "production_source":"87d64fd76073f0de1e90d6068e2bfdd7b8380d20",
+    "unbuilt_source_fixes":["df8d67f9","9f46fb1d"],
+    "admission":"Independent different-model critic approval and committed ledger/preparer precede results. Run cheapest FP64 finite arithmetic on Spark slow CPU cores via existing runner/decide before model implementation/build. Native preservation/reload/small CUDA correctness then permit owner-directed fresh latest-checkpoint continuation, not a quality superiority declaration. Parent separately authorizes operational build/deployment ownership."
+  },
+  "finite_contract": {
+    "preparer":"experiments/tools/prepare-capacity-growth-contract.mjs",
+    "scope":"Deterministic actual512->640 and1024->1536/2048->3072 finite migration arithmetic in JS FP64 on Spark. No model, GPU, corpus, build or pause.",
+    "checks":[
+      "RMSNorm prefix padding: epsilon'=.8epsilon,gamma'=sqrt(.8)gamma; exact zero, small epsilon-sensitive and ordinary inputs. Forward values and directional old-input/parameter gradients versus independent analytic formula/central differences.",
+      "oHC flattened streams: per-stream input row map s*512+j->s*640+j, old gate rows*=sqrt(.8), after-sqrt gate epsilon*=sqrt(.8). Compare all16 projected gate channels and mapped directional gradients, including zero derivative W/epsilon and epsilon-sensitive inputs.",
+      "Readout gate norm/output norm epsilon*=.8 while additive sigmoid gate floor remains unchanged; old gate rows/gamma*=sqrt(.8). Compare all4 gates and combined normalized bank. Demonstrate unsplit shared epsilon is not the admitted mapping.",
+      "Lngram compensated discretizer/key/smoothing norms and query gamma left unchanged; query scales1/sqrt(.8), cancelling dot/sqrt640. Deterministic known positive/negative route logits retain signs in FP64 and raw margins are reported; do not claim universal FP32 route identity.",
+      "Wavelet groups8->10 with groupwidth64: every old band-major gate8*b+g->10*b+g for5bands, old input/value/output subblocks retained. Compare grouped band mixing and demonstrate contiguous40-prefix copying is not equivalent.",
+      "SwiGLU old subblocks exact, independently varied added incoming gate/value units with zero new output rows: unchanged forward plus nonzero/varied added-output weight gradients. Residual bank prefix+new128W with nonzero variedW and newchannels0: unchanged values and nonzero new-coordinate adjoints. Preserve old-direction gradients and show zero-both-ends would be dead.",
+      "Rescaled parameter moment formula m/c,v/c^2 and interleaved/scattered old-coordinate placement; untouched payload identities are a later native proof, not simulated checkpoint evidence."
+    ],
+    "numerics":"Predetermined FP64 algebra absolute2e-10+relative2e-12*max magnitude; central differences useh=1e-5 relative to bounded nonzero directions and gradient absolute2e-6+relative2e-5*max magnitude. Zero-input RMS+epsilon after-sqrt derivative uses analytic W/epsilon and a directional step far belowepsilon, avoiding a false central-difference claim at unrelated scales. These are correctness tolerances, not quality thresholds. Failed/missing/nonfinite checks abort before reports.",
+    "evidence":"Raw case labels/dimensions/input recipes/normalization values/scatter maps/signed gradients/route margins/adjoints/residuals and source/entry hashes retained. Native adapter uses empty task counts, gold=1 per explicitly labeled mathematical case and invariant_failures0 only after all checks pass. stage:live_added_capacity is only a mechanism description; test0 explicitly has no quality signature.",
+    "cost":"CPU only, taskset0-4,10-14 nice10 on Spark; record actual wall/RSS. No invented owner budget or pause cap."
+  },
+  "tests":[{
+    "tier":1,"kind":"offline","cost_minutes":0,"signature":[],
+    "guardrails":[{"metric":"stage:invariant_failures","direction":"not_up","tolerance":0}],
+    "control":{"kind":"report","path":"/home/christos/dre-scratch/experiments/H023-combined-capacity-growth/finite/control.json"},
+    "treatment":{"kind":"report","path":"/home/christos/dre-scratch/experiments/H023-combined-capacity-growth/finite/treatment.json"},
+    "purpose":"Finite migration-math correctness admission only. Native tensor/reload/CUDA proof follows implementation; ordinary owner-directed continuation is not a new paired quality experiment."
+  }],
+  "review":{"status":"approved","notes":"Independent different-model review approved the corrected finite arithmetic preparer and normalized migration design conditionally, not implementation quality. Every failed/missing/nonfinite deterministic check aborts before reports; controller requires preparer exit0 and verifies final manifest/report/entry hashes before runner. Exclusive output creation rejects stale/partial directories. Native correctness/reload and source+relay/both-bank/head/EMPTY/route-margin proofs remain required. Independence confirmed separately; identities retained only in private evidence."},
+  "decision":{"verdict":"SURVIVES","scope":"Test0 finite migration-math admission only, not quality superiority","registered_entry_commit":"1426af1009074fe32ed7f27ca54afbb26364f0b4","registered_entry_sha256":"2b7ac6b5242962ae4f2345ff35a39b8eb4643b3a522a0533d4c12d71ba1d0b49","path":"/home/christos/dre-scratch/experiments/H023-combined-capacity-growth/test-0/decision.json","sha256":"60793ac47320ea79ffe8aa4226d06cffe31b26399b82b5e39499684d00a82836","production_basis":"Explicit owner capacity expansion and continuation after actual CUDA/native preservation/reload, not a new quality gate","built_source":"6c30b3ea9a886296d52e31cfb7ebeed800e6024e","fresh_source_and_target_step":5258,"lost_completed_updates":0,"ordinary_saved_steps":[5259,5260,5261],"runtime":"/home/christos/dre-scratch/triplet-runs/soft-diffusion-20261113-capacity-6c30b3ea","production_observed":"active/running; scheduled40 restored active/waiting; native54every24 unchanged","result":"experiments/results/H023-combined-capacity-growth.json","evidence":"/home/christos/dre-scratch/experiments/H023-combined-capacity-growth/completion.json"},
+  "production_continuation": {
+    "authorization":"Owner approved both width and FFN growth and continuation after correctness/reload checks; bridge512 acceptable. No long paired comparison or invented statistical quality gate.",
+    "native_proof":"Same production release build; exact unchanged native payload and raw resume comparison, explicit changed-coordinate/moment transforms with clocks retained, new-state zeros, strict native reload, small direct-rustc actual CUDA forward/gradient/known-route correctness check. Keep four EMPTY biases and entire head exactly unchanged.",
+    "operational":"Fresh latest production checkpoint only, never stale trial promotion. Existing bounded cutover/controller with PID-aware restoration, both GPU locks, GPU_ENV, coherent strict guard/unit, scheduled54every24 and40every240 plus heartbeats retained. Observe a few ordinary saved updates for finite objective/gradients/added-capacity change/timing/memory, then leave production active indefinitely.",
+    "reporting":"Existing native model/config/posterior identity and parameter inventory fields suffice, plus narrowly needed new-coordinate finite/gradient/change diagnostics; first/last F1/likelihood unchanged ordinary validation. No quality guarantee."
+  }
+}

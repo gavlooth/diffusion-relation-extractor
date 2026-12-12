@@ -1,0 +1,309 @@
+{
+  "id": "H135-start-first-soft-end",
+  "created": "2026-12-04T15:04:48Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "requested_by": "Main, by H134's own rule (decision at 7aeed5d5 on end-given-drawn-start-at-last-call): a real effect \"justifies one thing only, the timing test of the start-first form that keeps the end soft (option C from the H132 notes) under a new entry, per Cost before build\", the form carrying the pair score with nothing beyond the band. Entry and code facts only: no code, no run; one critic pass next.",
+  "follows": [
+    "H134-end-given-drawn-start-at-the-last-call (REAL, 7aeed5d5): at conversion, last call only, t - a0 judged F1 +2.16 points [0.26, 3.98], judged right +9 [1, 17], guardrail not failed; t - c and c - a0 not above 0 alone; d - a0 -0.04 [-1.72, 1.36]; t - d +2.20 [0.95, 3.54], +9 [4, 15]",
+    "H133-span-as-one-soft-state (WITHDRAWN_ON_GAIN_AGAINST_COST): measured 6.4x per update, 5.2-8.3x in extraction, floor 3.7-4.1x",
+    "H132-pair-term-with-ordered-masking-per-role (83c8bb34, never built): its option C, checked read-only on 807d0e61 and reported to Main: an end whose start is not held keeps a soft state from a keyed untempered start, not used as circuit evidence until the start is held",
+    "H128-pair-term-keeps-the-end-transition (DROPPED_ON_COST) and H129 (KILLED on cost): the pair term inside the chain's sums for every start"
+  ],
+  "base": "Branch start-first-soft-end off slot-born-run-1b (807d0e61), worktree ~/Documents/code/dre-h135. 807d0e61 holds the live-math-bug fixes 3ed0548b (gate rows) and 71b82c73 (chain posteriors in log space): both checked with git merge-base --is-ancestor. Snapshot 10458 (dense-label-validation/bundle-a) for every timing.",
+  "claim": "The end of each span is drawn from its law given the start, with the span prior's pair score for the interval inside the band and nothing beyond it (H134's t), in training and in extraction alike, inside one exact normalised circuit law at about the current head's cost. It is cheap because the pair law is normalised per start (start, then end given start): a hidden end without evidence weighs one for every start, so the chain never sums over starts. The price: an end's soft evidence is left out of the circuit while its start is not held, and that end's soft state is its law given one keyed draw of the start. Every field keeps a soft state at every call. This entry only measures the cost; whether to build is decided from that measurement against H134's interval.",
+  "mechanism": "Law. Per slot and role (subject: fields 1, 2; object: fields 3, 4), with the start's chain state z0 and the end's z1 as today. Today the end's leaf is l_e(j | z1) = exp(psi_e(j) + log pi_e(j, z1)) / N_e(z1), with psi_e the end's per-slot potential (pointer potential plus the span prior's unary end term a_e R03(j), divided by gamma; triplet_head.rs:279-281) and N_e the Eq. (10) normaliser of that row (chain_circuit.rs:584-590). H135 replaces the end's per-slot row by a row keyed on the slot's start value i: psi_e^i(j, b) = psi_e(j) - a_e R03(j)/gamma + a_e s(i, J)/gamma when the raw interval from i to (j, b) covers tokens I..J with J - I + 1 <= W, + b_r when it is wider (b_r one learned offset per role, initialised at 0, which is H134's t exactly at conversion, and trained by the gold event), and -inf when (j, b) is not coherent with i (empty or reversed span; after a NONE start only NONE). That is H134's arm t exactly (last_call_redraw.rs end_law on 749e90a3; coherence and covered tokens by SourcePointerContext::span_cover, pointer.rs). The leaf is l_e(j | i, z1) = exp(psi_e^i(j) + log pi_e(j, z1)) / N_e^i(z1), the same Eq. (10) normaliser taken over the keyed row. The circuit's joint is the chain times, per slot, l_s(i | z0) l_e(j | i, z1) and the relation leaf: one normalised law, because l_e(. | i, z1) sums to one for every i and z1. Which start. i is the start value the slot's state holds: a revealed or supplied start in the condition; the drawn start in a joint draw; the target's start in training's gold event. When the start is hidden and the end carries no evidence, the end's leaf is one whatever i (chain_circuit.rs:638-651: a hidden field without soft evidence has leaf one), so no i is needed and no sum over starts is formed. Evidence. Soft evidence (virtual_evidence values and endpoint_missing, triplet_head.rs:563-578) acts on an end only while its start is held; then it multiplies the keyed row, one row per slot. While the start is hidden the end's leaf carries no evidence and is one. Starts and relations keep their evidence as today. An end's evidence applies only when its soft state was formed keyed on the start value now held; otherwise it is left out at that call (the one-draw law is -inf on ends incoherent with its keyed start, and evidence_log gives those the neutral factor, triplet_head.rs:552-555, which would favour them once a different start is held). The same rule holds at the extraction re-mask site and in training (D6). Soft state. Every hidden end keeps a distribution and a visibility lambda in (0, omega_s) at every call that has a soft mask (S1 Eq. 3, triplet_head.rs:497-499), shown to the network (input mixture :507-531) and to the other slots. Start held: the end's exact marginal under the keyed row (the existing log-space law, chain_likelihood.rs:362). Start hidden: P(j | i*, E') = sum over z1 of P(z1 | i*, E') l_e(j | i*, z1), with i* one keyed draw from the start's untempered canonical marginal (the soft-mask pass is untempered: extract.rs:632) and P(z1 | i*, E') proportional to sum over z0 of alpha(z0) l_s(i* | z0) T(z0, z1) beta(z1) (the end's leaf is one); its expectation over the keyed draw is the end's exact marginal. lambda from the entropy of that law. The start's own soft state is its exact marginal (its leaf is plain while the end carries no evidence). Order. An end is never held while its start is hidden, in forward and reverse alike. Each role's two keyed levels are sorted: the start takes max(r_s, r_e) and the end min(r_s, r_e), forward (training corruption, production_triplet.rs:234-236, and the own-trajectory states, :800-812) and reverse (reverse.rs:62-65 levels, :188-200 due rule). A field is revealed when its level reaches the call's level, so a revealed end always has a revealed start. The pair's set of levels is distributed exactly as S1 Eq. (2) draws it and the expected number of hidden fields per pair stays 2x (x = l/tau), so the row weight 1/l (production_triplet.rs:577-580, S2 Table 5) is unchanged; only which field of the pair reveals first is fixed. Start and end are one pair in the reverse process: when both are due they are one candidate; an end alone is eligible only with its start held; re-masking a start re-masks its end (coupled re-mask, an extra adaptation forced by cost: a held end under a hidden start would put a sum over starts back into the start's leaf). Last call (reverse.rs:188, :211-213): every hidden field commits from one joint draw, the end drawn from l_e(. | i*, z1) at the drawn start and state. D8. The output is a draw from one exact normalised circuit law: P(x | E') with E' the call's condition minus the soft evidence on ends whose start is not held (or whose soft state was keyed on another start). The draw at a call is exact under it: the end's leaf is one when it carries no evidence, so the states' posterior does not involve the end, and the joint draw takes the states first and the tokens after (chain_queries.rs:829-866); the end is then drawn from l_e(. | i*, z1). The queries other than the draw, site by site: (1) remask scores of held rows (chain_queries.rs:640-650): a held start whose end is held is scored and left out as a pair, both hidden in \"rest\", score log P(start, end | C) - log P(rest); the keyed row is built on the held-law potential too (held_field, :563-582); (2) the dependence score delta (chain_queries.rs:656-683): a pair candidate is put back to its condition as a pair, with alone = log P(i, j | C) = log P(i | C) + log sum over z1 of P(z1 | i, C) l_e(j | i, z1), the keyed-start law; (3) confidence (chain_queries.rs:626-634): the pair's confidence is the chain rule, log P(i | C) for the start and log P(j | i, C) for the end, the pair ranked at the lower of the two, in both the candidate ranking and the held cutoff (reverse.rs:226-266); no end's confidence is read alone; (4) content changes (field_state.rs:618-624): for an end with a hidden start, sum over j of P(j | i1*, E') P(j | i2*, E') with two independent keyed starts, whose expectation is exactly sum over j of P(j)^2; (5) the soft-mask and terminal records (extract.rs:633, :671) and the re-masked leave-one-out laws (extract.rs:1282-1290, chain_queries.rs:184) use the keyed-draw law for ends with a hidden start and are marked as estimates. Every other query is exact under E'. D8 holds exactly; no owner sentence is needed for D8. It is not H128's law: there the pair term weighed the start by how good its ends are (one pair potential summed over every start); here the start's law is not reweighted by its ends. That is a different model, normalised per start, not an approximation of H128's sums. Why it is cheap. H128, H129 and H133 formed the chain's sums with the pair term inside for every start: a per-start transfer Q (T + 1) S^2 per role (H128: 137.7G multiply-adds per role per sweep at Q 256, T 512, S 1,024, against the head's four transfers 1.074G) or band folds. H135 forms none: (1) the keyed row sums to one for every start, so a hidden end without evidence weighs one; (2) evidence enters only on ends whose start is held, one row per slot; (3) the soft state of an end with a hidden start uses one keyed start, one S^2 transfer per slot and role instead of T S^2; (4) the order keeps a held end from ever weighing a hidden start, which would put a per-start sum back into the start's leaf. (5) Exclusion and supplied-mention programs (chain_partial.rs:169-196, :212-233) need the end's keyed normaliser at each distinct excluded or supplied start: K V S per program slot and role, where an absent set makes every slot of the document a program slot (chain_partial.rs:291-299); or Q (V + K W) S by a log-space reverse cumulative sum over tokens with a [Q, V, S] working tensor (4.3 GB at T 4,072). This is the one sum over starts left; it grows with K, not T. Tail. Beyond the band the keyed row has psi_e - a_e R03/gamma + b_r, b_r one learned offset per role initialised at 0 (H134's t exactly at conversion, where t drew 0.06% of coherent ends beyond the band against 19.1% for a0) and trained by the gold event, so the rare wider gold mentions set the tail mass by likelihood rather than by hand; the cost is one constant per row region. W is the span prior's max_width (default 28, src/config.rs:200; span_prior.rs:116-124 Simplification R02), left to the owner (AGENTS:37) and not changed here.",
+  "owner_rule": {
+    "hard_rule": "Owner, 2026-12-04, exact words (SESSION_REPORT.md, 2026-12-04 10:30 UTC entry): \"that makes sense, pick the start and end but move the whole thing in intermediate states. the way i see it is the whole start and end is a state, but maybe not settled, like 20% and mixies and moves\". Earlier the same day, exact words (relayed by Main, recorded in H133's owner_reading_confirmed): \"the rule is soft state no binary masking everything else may vary, this is the hard rule.\" and \"ok i terate, in general i dont care if the end is desided with the start i only care if the masking is soft, like not doing ( it is either that choice of subject/objec/relation or none).\"",
+    "how_met": "Start and end both keep a soft distribution and an intermediate visibility at every call; a hidden start never puts its end at lambda = 0 or E_MASK: the end shows its law given a keyed start. The order delays an end's reveal (commitment), not its soft state. Dropping the end's evidence while its start is hidden and the one-draw soft state are among \"everything else may vary\".",
+    "existing_exceptions": "Unchanged and reported, as confirmed by the owner on 2026-12-04 (\"good, you are correct, finally.\"): a newborn slot's first call (present = false for every field, the diffusion's start state; triplet_head.rs:494-499) and the 20% of training documents without the soft coin (S1's p_sm = 0.8, src/config.rs:193-195; production_triplet.rs:703, :911-924).",
+    "d3_yes": "Owner, 2026-12-04 (relayed by Main), to the D3 sentence: \"yes, please, this is something you didn't need my permission\". The build's precondition is met; recorded under Approved deviations."
+  },
+  "evidence": {
+    "h134": "At conversion, last call only, on the 16-document dense roster at 10458: t - a0 judged F1 +2.16 points [0.26, 3.98], judged right +9 [1, 17] of 599 misses, guardrail wrong - right -5 [-13, 2]; control 54/25/599. The pair score was trained only as the span prior's interval logits, never as the end's law in the circuit. d (pair score inside the band, today's unary term beyond it) gained nothing (-0.04 [-1.72, 1.36]) while t - d was above 0 (+2.20 [0.95, 3.54]): the gain came with zero score beyond the band, where t drew 0.06% of ends against 19.1% for a0. Cross-mention span sides fell 375 -> 103, exact rose 1,499 -> 1,556.",
+    "not_shown": "H134 does not show the gain at every call, after training, with the end's evidence left out while its start is hidden, with the order, or on documents with wider mentions; nor its cost in training. Nor the exposure gap: training keys the row only on gold starts and held starts that agree with a gold alias (production_triplet.rs:271-284), while extraction draws starts that may match no mention.",
+    "long_mentions": "Labelled mentions wider than the band, from the prepared files (experiments/tools/h135/long_mentions.mjs, result experiments/results/H135/long_mentions.json; no tokenizer run: tokens >= whitespace words because the tokenizer splits at whitespace, crates/dre-text/src/bin/train_tokenizer.rs:90, and tokens <= UTF-8 bytes). Training, the 26 shards the loader reads (11,915,691 documents: the scan's 11,915,447 plus its 244 skips): 129,843,037 distinct mentions, 55,138,837 of them labelled (subject or object of a relation). Labelled: 4 certainly wider than 28 tokens (more than 28 words), 52,185,751 certainly within (at most 28 bytes), 2,953,082 undetermined (5.4%). All mentions: 2,728 certainly wider, 5,765,358 undetermined; 14,911 have more than 14 words. Roster (16 documents): 331 labelled mentions, 0 certainly wider, 320 certainly within, 11 undetermined; the longest has 7 words. The undetermined share is settled only with the tokenizer (tests[0] reports it). Settled with the tokenizer in tests[0]: Tokenizer count (the loader's own mention token spans, prod_train --scan-mention-widths): training 11,915,447 documents, 55,136,926 labelled mentions, 8,010 wider than 28 tokens (0.0145%); all mentions 64,351 wider; widest 726 tokens. Roster: 331 labelled mentions, 0 wider, widest 18 tokens.",
+    "misses": "Launch a's 599 misses (dense-label-validation report.json, missed_where): never generated 242 (102 fewer slots born than labelled facts, 140 slots spent on EMPTY or duplicates), generated with one wrong side 176 (entity choice), right pair with another relation 92, inexact endpoints 66, generated exact but dropped by selection 23."
+  },
+  "code_facts": {
+    "a_end_leaf_and_soft_state": "End potential: pointer token potential plus the span prior's weighted token prior, added per endpoint field at triplet_head.rs:279-281; the priors are the R03 log-mean-exp start/end priors times softplus strengths (model.rs:148-151; span_prior.rs:143-150 strengths, :237-250 R03 and token_priors), built at extract.rs:395 (extraction) and production_triplet.rs:694-696 (training). In the circuit each field's potential is per document-slot [Dd, Qm, V] (ChainCall.potentials) and the leaf is normalised per slot and state by log_product(potential, table) (FieldBank, chain_circuit.rs:450-462, :574-594); a hidden field without soft evidence has leaf one (leaf_event, :638-651). Soft state: SoftMask::from_canonical (triplet_head.rs:631-660), lambda (:494-499), input mixture (:507-531), circuit evidence (:563-578). Formed in extraction at extract.rs:629-639 (the untempered soft-mask pass, canonical marginals, record_call) and :966-970 (pre-opening), in training at production_triplet.rs:806-810 (own-trajectory exposure) and :911-924 (attached pass, soft-coin documents only).",
+    "b_pair_logits": "The span prior scores every interval of at most W tokens (span_prior.rs:116-124 intervals, :164-181 forward, logits flat over SpanPriorOutput.spans); R03 then reduces them to separate start and end priors (:237-250) and only those reach the slots (cache.token_priors at extract.rs:395, production_triplet.rs:694-696). H135's keyed row needs the interval logits themselves, kept beside the cache and gathered per slot by (row, first token, width) for the band of its start value: W values per slot and role, then -a_e R03 and the coherence mask on the end's per-slot row before the Eq. (10) normaliser. H134 built this row on the host (last_call_redraw.rs end_law, interval scores indexed first * W + width - 1, src/extract/last_call.rs on 749e90a3); H135 builds it on the device for every call, training included, with gradient to the interval logits and the strength.",
+    "c_log_space": "71b82c73 is in the base. Posterior laws are formed in log space (swept_log_posteriors, chain_likelihood.rs:345-410: token law log_product_masses(event, table, leaf) at :362, byte shares in log space :389-396, log_add and log_scatter at chain_kernels.rs:50 and :587, log_product_masses at chain_log_product.rs:321); CanonicalFieldMarginals carry log masses (chain_circuit.rs:197-201); the soft mask's evidence keeps a legal value's log mass however small and gives the neutral 0 only outside the support (evidence_log, triplet_head.rs:552). What this requires of a pair path: (1) the keyed row is an ordinary per-slot event row, so the existing log-space law path applies to it unchanged; (2) the keyed-start soft law is formed in log space too, log P(z1 | i*) by log products of log alpha + log l_s(i*) with the log transfer and log beta, the law by log_product_masses with the keyed row, never by linear products; (3) the band term is added inside the log row, never as a linear e^phi - 1 correction; (4) incoherent pairs are -inf in the row (outside the support: neutral evidence, never read), and a coherent pair below f32's range keeps its log mass.",
+    "d_keyed_byte_normaliser": "Keyed end normaliser under byte evidence (found by the raw-byte fixture after the build, 2026-12-04; chain_circuit.rs conditioned_bytes). Eq. (10) normalises a leaf by the model's own row, N(s) = sum_j psi^i(j) pi(j,s) with psi^i(j) = psi_e(j) sum_b p(b|j) w_i(j,b), w_i the keyed row's byte weights (its band term at b = 0, its term at b > 0, zero at the start's own bytes); soft evidence multiplies the leaf after normalisation. conditioned_bytes writes a byte factor u as the tilted law p' = p e^u / E_p e^u with a token factor log E_p e^u, so a keyed row summed over p' has tau' = log sum_b p' w, which equals tau = log sum_b p w only where w is constant over the token's bytes: true for the head's unkeyed row, false for the keyed row. So N must read tau and the leaf numerator tau' plus the evidence; Delta = tau - tau' added to the potential and taken from the evidence gives exactly that. Delta is the exact term Eq. (10) requires, not a correction, and not a 14th part: it is part (1)'s keyed-row normaliser under part (3)'s evidence rule wherever byte factors exist (production soft masks carry them, chain_circuit.rs:437). Tilting the keyed row's bytes directly in the bank would need the untilted byte law carried through the bank and the likelihood operation's packed inputs (chain_likelihood.rs:622, :734), one more [D, Q, V, C] tensor per end, for the same two keyed-row evaluations; the Delta form has the same arithmetic and no extra tensor, so it is taken. Its cost is profiled as component keyed_end_byte_normaliser."
+  },
+  "cost_estimate": "Arithmetic, treated as true until tests[0] times it (S = 1,024, W = 28; Q slots, V = T + 1 token classes per document). (a) Circuit: the keyed row replaces the end's row and goes through the same Eq. (10) normaliser (chain_circuit.rs:587-590), so its multiply-adds are unchanged; building it is elementwise, about 2 Q (V + W) per pass (0.27M at Q 256, T 512 against the head's four transfers 1.074G). (b) Soft-mask pass, per end with a hidden start: the keyed transfer (S^2 per slot and role, 0.27G per role at Q 256), the keyed normaliser and log_product_masses (2 Q V S per role: 0.27G at T 512, 2.1G at T 4,072), and the second keyed draw for content changes (one more S^2 transfer per slot and role). The plain end row is formed nowhere for those slots (confidence and content changes use the pair forms), so these replace it rather than add to it only where that row was formed before. (c) Program slots: the keyed normaliser at each distinct excluded or supplied start, K V S per program slot and role (10.7G per role at Q 256, V 4,073, K 10), K measured on the facts batch in tests[0]; or Q (V + K W) S with a [Q, V, S] working tensor (4.3 GB at T 4,072). On partially labelled documents with checked negatives this may be the largest term. (d) Pair delta and pair leave-one-out: one more condition pass per call with the pairs put back together. (e) The host end draw at a drawn start, at every call that draws: in extraction and in training's own-trajectory calls; H134 measured 3.24 s per document for 4 arms at Q 256, T 4,072, 64 byte classes (about 0.8 s per arm per call); its count per training update comes from the head's profile in tests[0]. A device form would remove it; none is designed here. The share of an update in each site is measured by tests[0]; the per-update ratio is not predicted here. Parts: the design has 13 parts the current head does not have (the head has none of them; H134 exercised 1, 2 and 11 at the last call only): (1) the keyed end row with the band pair score, the per-role tail offset and the coherence mask, in every pass and on the held-law potential; (2) the interval logits kept beside the cache and gathered per slot; (3) the evidence rule keyed on the start the end's soft state was formed at; (4) the keyed-start soft law at the four soft-mask sites; (5) the second keyed draw for content changes; (6) sorted levels per role, forward and reverse; (7) the pair candidate with chain-rule confidence ranked at the lower of the two, in ranking and held cutoff; (8) the pair leave-one-out remask score; (9) the pair delta; (10) the coupled re-mask; (11) the end drawn at the drawn start in the joint draw, extraction and own-trajectory training; (12) the keyed normalisers per distinct excluded or supplied start in program slots; (13) the records from the keyed-draw law marked as estimates. Said plainly: the one-keyed-start soft state (4) has needed a second repair for the same decision. The two-draw content-change estimator (5) repairs its bias, and the start-keyed evidence rule (3) repairs its support; (13) marks what remains an estimate.",
+  "contract": {
+    "D1": "Kept.",
+    "D2": "Kept: every unsupplied field has a distribution and an intermediate visibility at every call, ends included while their start is hidden (the two existing exceptions unchanged, owner_rule.existing_exceptions); no predicted value becomes absorbing (re-masking kept, coupled for a role).",
+    "D3": "Weakened, with the owner's yes (2026-12-04, relayed by Main: \"yes, please, this is something you didn't need my permission\"), recorded under Approved deviations in docs/references/soft_diffusion.md. Sentence put to the owner: \"While a span's start is still undecided, the circuit would ignore the model's current soft guess about that span's end; the guess would still be shown to the network, but it would no longer change the probabilities the circuit computes for that slot until the start is decided (D3; S1 section 3.1; your decision of 2026-11-02, \\\"evidence soft masking is essential\\\").\" The input for an end with a hidden start is the law given one keyed start, an unbiased one-draw estimate of its marginal whose entropy runs lower than the marginal's (higher lambda).",
+    "D4": "Kept, with each role's keyed levels sorted (start the larger, end the smaller): the pair's level set and the 1/l row weight are unchanged.",
+    "D5": "Kept: the reverse process commits an end only with its start held or committed with it; re-masking a start re-masks its end.",
+    "D6": "Kept: the same coherent support, keyed row, evidence rule, soft-state rule and order in training (both soft-mask sites, the gold event, own-trajectory exposure) and extraction.",
+    "D7": "Kept.",
+    "D8": "Kept exactly: the output is a draw from one exact normalised circuit law P(x | E'), E' the condition without the evidence on ends whose start is not held (mechanism.exactness_D8). The law changes (the end's leaf is keyed on its start); held-out likelihood and extraction quality are measured after training.",
+    "D9": "Kept: first- and last-call numbers side by side.",
+    "D10": "tests[0] reports training and extraction seconds and memory.",
+    "sources": "Departs from: S1 section 2.1 Eq. (2) only in which field of a pair reveals first (the sorted levels keep its level set and the noise weighting 1/l, S2 Table 5); S2 section 5 / Algorithm 3 (an end not eligible alone while its start is hidden); S2 Eq. (12) (delta for a pair candidate, put back as a pair); H110 / X25 held-row ranking (pair scores ranked at the lower of the chain-rule pair, and the coupled held cutoff). The coupled re-mask is an extra adaptation forced by cost: a held end under a hidden start would put the sum over starts back into the start's leaf; it departs from the 2026-10-19 decision on learned remasking without removing a property (the start's re-mask is still learned, and an end can still be re-masked alone). Allowed by the owner's words of 2026-12-04 (owner_rule) except D3, which needs his yes."
+  },
+  "candidates": [
+    {
+      "name": "Keyed row (start, then end given start), end evidence left out while its start is hidden, soft state from one keyed untempered start, ordered reveal, coupled re-mask",
+      "status": "adopted",
+      "note": "No per-start sum anywhere; D8 exact."
+    },
+    {
+      "name": "Same, soft state from the end's exact marginal (sum over starts)",
+      "status": "not chosen",
+      "note": "Evaluated 2026-12-04 under the redesign rule (redesign_check): exact, but P(start, z1 | C) for every start is a [T x S] by [S x S] product per slot and role (the per-start transfer); at the batches' own shapes 1.37x (10459), 1.93x (tokens), 1.86x (facts256) per update, each outside the head's fresh-run range; and the end's evidence still cannot stay in the circuit without a sum over starts."
+    },
+    {
+      "name": "Same, end evidence kept while the start is hidden",
+      "status": "not chosen",
+      "note": "The end's evidence then depends on the start: a per-start sum in the start's leaf (band folds Q T W S = 3.76G plus the per-start transfer)."
+    },
+    {
+      "name": "H128's pair potential (undirected) inside the chain",
+      "status": "not chosen",
+      "note": "Measured 3.7-6.4x (H128, H129, H133)."
+    },
+    {
+      "name": "Pair score inside the band, today's unary term beyond it (H134's d)",
+      "status": "not chosen",
+      "note": "Gained nothing at conversion (d - a0 -0.04 [-1.72, 1.36])."
+    }
+  ],
+  "confounders": [
+    "H134's gain was at conversion, last call only, with the pair score never trained as the end's law; the trained form may gain more or less.",
+    "Leaving out the end's evidence while its start is hidden may lose some of today's refinement on ends; the paired roster test after the build measures the net.",
+    "The keyed soft state adds noise to the network input of those ends; its visibility runs higher than the exact marginal's would.",
+    "The ordered reveal changes how many calls a span takes to commit; calls per document are reported.",
+    "Labelled mentions wider than W depend on the trained pointer potential alone; 4 of 55,138,837 labelled training mentions are certainly wider and 2,953,082 undetermined.",
+    "Every hidden start loses its end's soft evidence at every call; H134 kept it in the state posterior, so H134 does not bound this loss."
+  ],
+  "decision_rule": {
+    "command": "bun experiments/tools/h135/report.mjs ENTRY OUT_DIR --test 0 (written with the timing tools)",
+    "note": "Written before any run. The build waits for the owner's yes to the D3 sentence, recorded under Approved deviations; tests[0] does not. Read on tests[0], per batch: the predicted H135 seconds per update (the head's plus every added operation's measured seconds times its count per update) and peak memory, against the spread of the head's seconds there, the range over every fresh-process head run that exists for that batch; the worst batch decides. Extraction seconds on document 16 and the 528-token document are a gate under the same rule, against the range of every fresh-process head run on each. Decided now: H135 is built for training (after the owner's yes) only if, on every batch and both documents, the predicted seconds lie within the head's range and the predicted peak memory fits the device limit; otherwise it is not built and the work turns to never-generated facts and entity choice. After a build, tests[1] repeats the timing on the built form and the same rule applies before any training; training itself needs a launch note (tests[4]). Narrative, not part of the rule: H135 recovered at least 1, about 9 and at most 17 of 599 misses at conversion (+2.16 F1 [0.26, 3.98]); never-generated facts (242) and entity choice (176) together address 418 of 599 with unmeasured gain."
+  },
+  "signature": [
+    {
+      "metric": "judged_f1_last_call",
+      "direction": "up",
+      "min_effect": 0
+    },
+    {
+      "metric": "distinct_judged_right_facts_last_call_per_document",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "distinct_judged_wrong_minus_right_facts_last_call_per_document",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "reported_cost": [
+    "update_seconds",
+    "update_seconds_hardest_batch",
+    "peak_memory_bytes",
+    "soft_mask_pass_seconds_per_update",
+    "extraction_seconds_per_document",
+    "calls_per_document",
+    "host_end_draw_seconds_per_call"
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 100,
+      "command": "bash experiments/tools/h135/timing.sh (launches of at most 20 minutes each, split by batch and document)",
+      "purpose": "Cost before build (AGENTS.md), timing first and the only test before the decision to build. Head, fresh process each, from a kernel dir with run-1b's burn.toml and cubecl.toml: seconds per update and peak memory on the scan's hardest batches (18e4f773, work/h130-hardest: batch-tokens.json, 2 documents / 8,143 tokens; batch-facts+candidate_pairs.json, 11 documents / 8,157 tokens / 15,922 facts) and on batch 10459 (3e5e8c23be2e), at least two unprofiled runs each, and one profiled run for the counts (soft-mask passes, condition passes, own-trajectory calls, program slots and their distinct excluded starts K per update); extraction seconds on document 16 (240 tokens) and Song of Freedom (528 tokens). Stand-ins for the mechanism (no mechanism built), timed with random tensors at each batch's own token counts, slot counts and measured K, forward and with gradient: the keyed row and its normaliser; the keyed-start soft law per slot and role (keyed transfer, keyed normaliser, log_product_masses), both Q V S terms at the longest document's V; the second keyed draw; the program-slot keyed normalisers at the measured K and V; the pair delta / leave-one-out pass (one condition pass, from the head's profile); the host end draw at a drawn start times its count per training update and per extraction call; the peak memory of the [Q, V, S] suffix tensor if that form is chosen. Predicted H135 seconds = the head's + each added operation's seconds times its count. Also the tokenizer's count of labelled mentions wider than 28 tokens (the undetermined ones of the prepared-file bound)."
+    },
+    {
+      "tier": 2,
+      "kind": "offline",
+      "cost_minutes": 40,
+      "requires_survival": [
+        0
+      ],
+      "command": "bash experiments/tools/h135/timing_built.sh (written with the build)",
+      "purpose": "Only after the decision to build: the built form's own seconds per update and peak memory on the same three batches and seconds on the same two documents, beside the head; the decision rule applied again before any training."
+    },
+    {
+      "tier": 3,
+      "kind": "offline",
+      "cost_minutes": 20,
+      "requires_survival": [
+        0,
+        1
+      ],
+      "command": "bash experiments/tools/h135/fixtures.sh (written with the build)",
+      "purpose": "f64 enumeration on a toy: the keyed-row joint equals the enumerated directed law in every query (marginals, scores, draws, gold event), forward and backward; a hidden end without evidence weighs one for every start; evidence only on ends with a held start; the keyed-start soft law's mean over starts equals the exact end marginal; the order: no revealed end under a hidden start in forward or reverse, re-masking a start re-masks its end; no field's visibility forced to zero by the order; coherence and the byte/alias cases as in H134; log-space laws keep sub-f32 masses. Also: the pair leave-one-out and the pair delta against enumeration; the two-draw content-change estimator's mean against the exact sum of P(j)^2; the evidence-support rule (end evidence only when its soft state was keyed on the start now held); the sorted-level forward law (each pair's level set identical in law to the independent draw)."
+    },
+    {
+      "tier": 4,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 40,
+      "requires_survival": [
+        0,
+        1,
+        2
+      ],
+      "command": "bash experiments/tools/h135/dense.sh (written with the build)",
+      "purpose": "The 16-document dense roster at 10458, seed 20261015, the built form at conversion against launch a, per-document paired bootstrap as in H134; reported, not a gate on training. Also reported at the last call: ends drawn at a start that matches no labelled mention start, and their exact-end rate (the exposure gap: training keys only on gold or gold-agreeing starts); the share of hidden starts whose end evidence was left out, per call.",
+      "expectation": "Written before the run (2026-12-05, Main's decision): the built form's last call near H134's arm t on the same roster at 10458, 63 right, 28 wrong, 16.9% judged F1 (H134 7aeed5d5; the head's last call there: 54 right, 25 wrong, 14.75%). The order is the paired run first: if the interval of built minus head is not above zero for judged F1 and for right facts, or the guardrail lies wholly on the adverse side, H135 stops there with no profiling launch.",
+      "result": "Run 2026-12-05 at converted 10458 against the head, 16 documents, seed 20261015 (results/h135/dense, db5d52c8). The head's run reproduces launch a on every document. Last call: built 50 right / 40 wrong / 603 missed, F1 13.46%; head 54 / 25 / 599, 14.75%; expected about 63 / 28, 16.9%. decide.mjs's rule (signature intervals must exclude zero; guardrail fails only when wholly adverse): KILLED. Judged F1 -1.30 points [-6.11, +3.36] and right facts -4 [-22, +15] do not exclude zero; the guardrail (+19 [-3, +41]) does not fail. First call: +2.38 points [+0.77, +4.25]. Accounting from the saved outputs (results/h135/dense/accounting.json; recomputed judgements match both sides' counts on every document). Of the head's 54 right, the built side keeps 28; of the 26 lost, 9 were pooled at the last call but not selected, 5 had the same pair emitted with another relation, 8 were generated at an earlier call and not at the last, 4 were never generated. Of the built side's 40 wrong, 17 are also wrong on the head, 2 are relations the head emitted on inexact (unscorable) spans, 21 are new. Terminal positive slots: 826 distinct of 2,020 against 1,106 of 2,046 (duplicates 0.59 against 0.46; 87% of the built duplicates are on exact mention spans against 78%); the saved slots carry no history, so they cannot tell exact spans collapsing onto one fact from the coupled re-mask redrawing a pair. Re-masked fields: 6,307 against 6,481, of which start-and-end pairs 1,849 against 417. Calls: 249 against 242. Scorable share of emitted facts at the last call: 100 of 211 against 84 of 217. Extraction seconds 1,250 against 584. The difference sits in the reverse call: refinement +386 s, of which soft mask +118, scores +100, dependence +68, draw +50, call pass +21; the pre-opening pass +21, own posterior +18, network +19; keyed_end_byte_normaliser 10 s. Launches: built a1-a3 in one launch (991 s wall), a4 in a second (315 s), the head in one (665 s); no launch exceeded 20 minutes (the 1,250 s is the built side's summed extraction seconds over two launches). The soft-mask counter estimated_ends reads 0 because extract.rs:1054-1060 copies the relation and endpoint families into the call statistics but not estimated_ends (SoftMaskStatistics::add, extract/steps.rs:33, is unused there); the path itself is formed: the soft mask is set from keyed laws (extract.rs:992 pre-opening, :643-652 record block), SoftMask::from_canonical carries the keyed token and byte laws (triplet_head.rs:639-661), and the saved last-call slots mark 2,531 of 2,531 ends whose start and end were hidden as estimated, with the mean soft strength over hidden endpoints at call 5 0.0113 (5,956 fields) against the head's 0.0058. A diagnostic counter defect, not a path defect; left as is."
+    },
+    {
+      "tier": 5,
+      "kind": "train_probe",
+      "cost_minutes": 1200,
+      "requires_survival": [
+        0,
+        1,
+        2
+      ],
+      "command": "Launch note experiments/launch-notes/H135-training.md, committed before the run with its sha256 pinned in the commit that precedes the launch",
+      "purpose": "Training with the form from run-1b 10458, paired against the head on the dense roster at matched updates; written in the launch note."
+    }
+  ],
+  "review": {
+    "status": "revise",
+    "notes": "Critic pass applied: .agents/H135-critic-pass.md in the main checkout, verdict REVISE on 33bdb73c, 13 edits by JSON path, all applied in this commit before any result, with Main's decisions: start and end are one pair in remask scores and the dependence check; sorted levels (start the larger, end the smaller), keeping S1 Eq. (2)'s level set and the 1/l weight; the tail beyond the band is one learned offset per role initialised at 0; end evidence applies only when the end's state was formed at the start now held; the D3 sentence needs the owner's yes before any build, not given (a precondition of the build, not of tests[0]); every missing cost item of section 5 added with the part count (13) and the second repair stated plainly; extraction seconds decide under the same rule, the spread from every fresh head run per batch."
+  },
+  "decision": {
+    "verdict": "Build precondition met (owner's yes to the D3 sentence, 2026-12-04); tests[0] measured a predicted worst update ratio of 1.034. Build as registered (c039a708 form).",
+    "date": "2026-12-04",
+    "decided_by": "tests[0] measured by the rule in decision_rule.note; no build verdict while the D3 yes is open (Main, 2026-12-04)",
+    "measured": "Worst update ratio 1.034 (batch 10459: head median 134.2 s, predicted 138.7 s; tokens batch 1.034, 144.8 -> 149.7 s; facts256 1.025, 269.6 -> 276.3 s), every batch within the head's fresh-run range. Peak memory: head 58.80 / 79.93 / 78.45 GB committed (10459 / tokens / facts256), added working set 0.05-0.07 GB by the tensors' sizes, predicted 58.85 / 79.99 / 78.51 GB against the 80 GB limit; the tokens batch's head already sits at the limit because the tiling fills its budget, so the memory margin there is 0.01 GB. Extraction: document 16 predicted 48.9 s against the head's 37.6-52.7 s, the 528-token document 45.7 s against 39.1-55.3 s; both within every fresh head run's range, but outside this test's own runs (38.8 and 39.5 s maxima): the two older runs in each range were the first item of their launch, about 13 s slower. The added seconds are dominated by one more condition pass per call for the pair delta and leave-one-out (3.4-5.2 s per update, 2.7-3.1 s per document); the soft law adds 0.4-1.0 s, the host end draws 0.07-0.66 s, keyed rows and program normalisers under 0.1 s each.",
+    "facts_batch": "The scan's facts batch (11 documents, 15,922 facts) fails the head itself: \"forward surviving slots overflow for 12465894: 763 > 256\" (every member holds 809-1,809 facts against max_slots 256). It is replaced by the hardest facts batch the head can train, facts256 (facts_batch_within_slots.mjs: 16 documents, 8,191 tokens, 3,749 facts), and recorded as a head failure, not a measurement.",
+    "long_mentions": "Tokenizer count (the loader's own mention token spans, prod_train --scan-mention-widths): training 11,915,447 documents, 55,136,926 labelled mentions, 8,010 wider than 28 tokens (0.0145%); all mentions 64,351 wider; widest 726 tokens. Roster: 331 labelled mentions, 0 wider, widest 18 tokens.",
+    "stand_ins": "Cells at each batch's largest formation (D, Q, V) and measured starts and draws; each soft-mask pass taken at that shape (an upper estimate); host draws at 64 byte classes; device peaks per cell read 0 once the pool held the memory, so the working set is taken from the tensors' sizes. Parts: 13 (cost_estimate).",
+    "tables": {
+      "updates": {
+        "10459": {
+          "head_runs_seconds": [
+            134.2,
+            165.4,
+            106.3
+          ],
+          "head_median_seconds": 134.2,
+          "added_seconds": {
+            "keyed_rows": 0.01,
+            "soft_law": 1.04,
+            "program_normalisers": 0.04,
+            "host_draws": 0.07,
+            "pair_pass": 3.42
+          },
+          "predicted_seconds": 138.7,
+          "ratio": 1.034,
+          "within_head_range": true,
+          "head_peak_committed_gb": 58.8,
+          "predicted_peak_gb": 58.85,
+          "peak_ratio": 1.0009
+        },
+        "tokens": {
+          "head_runs_seconds": [
+            158.6,
+            131.0
+          ],
+          "head_median_seconds": 144.8,
+          "added_seconds": {
+            "keyed_rows": 0.06,
+            "soft_law": 0.46,
+            "program_normalisers": 0.04,
+            "host_draws": 0.66,
+            "pair_pass": 3.64
+          },
+          "predicted_seconds": 149.7,
+          "ratio": 1.034,
+          "within_head_range": true,
+          "head_peak_committed_gb": 79.93,
+          "predicted_peak_gb": 79.99,
+          "peak_ratio": 1.0008
+        },
+        "facts256": {
+          "head_runs_seconds": [
+            277.4,
+            261.8
+          ],
+          "head_median_seconds": 269.6,
+          "added_seconds": {
+            "keyed_rows": 0.05,
+            "soft_law": 1.01,
+            "program_normalisers": 0.02,
+            "host_draws": 0.37,
+            "pair_pass": 5.22
+          },
+          "predicted_seconds": 276.3,
+          "ratio": 1.025,
+          "within_head_range": true,
+          "head_peak_committed_gb": 78.45,
+          "predicted_peak_gb": 78.51,
+          "peak_ratio": 1.0009
+        }
+      },
+      "extractions": {
+        "doc16": {
+          "head_runs_seconds": [
+            37.6,
+            38.8,
+            51.8,
+            52.7
+          ],
+          "head_median_seconds": 45.3,
+          "added_seconds": {
+            "keyed_rows": 0.04,
+            "soft_law": 0.36,
+            "program_normalisers": 0,
+            "host_draws": 0.13,
+            "pair_pass": 3.08
+          },
+          "predicted_seconds": 48.9,
+          "ratio": 1.08,
+          "within_head_range": true,
+          "within_this_test_runs_only": false,
+          "this_test_runs_max_seconds": 38.8
+        },
+        "doc528": {
+          "head_runs_seconds": [
+            39.5,
+            39.1,
+            55.3,
+            45.2
+          ],
+          "head_median_seconds": 42.4,
+          "added_seconds": {
+            "keyed_rows": 0.03,
+            "soft_law": 0.49,
+            "program_normalisers": 0,
+            "host_draws": 0.15,
+            "pair_pass": 2.67
+          },
+          "predicted_seconds": 45.7,
+          "ratio": 1.079,
+          "within_head_range": true,
+          "within_this_test_runs_only": false,
+          "this_test_runs_max_seconds": 39.5
+        }
+      }
+    },
+    "result": "experiments/results/H135/timing/summary.json (head-runs.jsonl, stand-in-cells.jsonl, mention-widths-*.json, batch-facts256.json beside it)",
+    "build": "start-first-soft-end 9b6e2cb7: the head (807d0e61) with the hardest-batch replay (67470529, from 18e4f773) and record-only count lines; no mechanism built."
+  },
+  "redesign_check": {
+    "date": "2026-12-04",
+    "trigger": "The one-keyed-start soft state needed a second repair (the two-draw content-change estimator and the start-keyed evidence rule), so the structure forcing both, a hidden end's soft state taken from one sampled start, was evaluated for removal (Main).",
+    "form": "A hidden end's soft state is its exact marginal under the law: P(j | C) = sum over starts i and end states z1 of P(i, z1 | C) l_e(j | i, z1), the banded end law with the learned tail offset.",
+    "exact": "Yes, it is the exact marginal under P(x | E').",
+    "cost": "Given w(i, z1) = P(i, z1 | C) / N^i(z1), the sum over ends costs a prefix sum over starts and the band, T S + T W S per slot and role. The term that sets the cost is w itself: P(i, z1 | C) is proportional to exp(psi_s(i)) times sum over z0 of exp(pi_s(i, z0)) M_q(z0, z1), M_q = diag(alpha / N_s) T_q diag(beta) per slot, a [V x S] by [S x S] product per slot and role (V = T + 1 starts, S = 1,024): the per-start transfer. The state dependence makes it larger because N^i(z1) depends on start and end state together (coherence and band), so the start sum cannot be taken before the z1 sum. The circuit's start-state posterior cannot be reused: it gives P(i) and P(z0), P(z1) separately, not the joint P(i, z1) that the end law needs. At the batches' largest formations, per soft-mask pass and role: 10459 0.36T, tokens 2.07T, facts256 1.91T log-space multiply-adds; per update (both roles, 33 / 16 / 30 passes) 23.6T, 66.1T, 114.5T. At the rate measured by tests[0]'s soft_law cell (0.51T per second), about 47 s, 130 s and 226 s per update: predicted 184.3 s (1.37x, head range max 165.4 s), 279.6 s (1.93x, max 158.6 s), 500.9 s (1.86x, max 277.4 s). Every pass is taken at the largest formation's shape; at a quarter of that the tokens batch still predicts about 181 s against its 158.6 s maximum, so arithmetic settles it and no stand-in was launched. Its working tensor is 8.1 GB per role on the tokens batch (D Q V S floats) against a 0.01 GB margin, so it would also have to be tiled.",
+    "parts": "It would delete 3 of the 13 parts: the second keyed draw for content changes (5), the start-keyed evidence rule (3, the support is then every end coherent with some start), and the estimate marking of the records (13); the keyed-start soft law (4) becomes the exact marginal. 10 parts.",
+    "evidence_in_circuit": "No. With soft evidence m on the end while its start is hidden, the slot's mass reads E(i, z1) = sum over j of m_j l_e(j | i, z1) for every start i, so the start segment's matrix becomes sum over i of l_s(i | z0) E(i, z1), a [S x T] by [T x S] product per slot inside the circuit's sweep (the per-start transfer again, forward and backward, at every pass), with E itself T W S per slot. The exact soft state does not change this. The D3 sentence stays.",
+    "decision": "Not exact at the head's cost: the worst-batch ratio (1.93x, tokens) lies outside the head's fresh-run range. H135 keeps its current form at 13 parts, with the owner's yes to the D3 sentence open. Mechanism unchanged; no second critic pass."
+  },
+  "open_risks": [
+    "Memory: on the tokens batch the head already commits 79.93 GB of the 80 GB limit (the tiling fills its budget); the predicted 79.99 GB leaves 0.01 GB of margin.",
+    "Extraction: the predictions (48.9 s for document 16, 45.7 s for the 528-token document) lie within every fresh head run's range only because of two older runs that were first in their launch; against this test's own head runs they exceed the maxima (38.8 s and 39.5 s)."
+  ]
+}

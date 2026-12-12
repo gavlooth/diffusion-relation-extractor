@@ -1,0 +1,37 @@
+{
+  "id": "H060-faithful-run-3",
+  "created": "2026-11-22T12:00:00Z",
+  "status": "started 2026-11-22T12:01:58Z (systemd dre-joint-run@faithful-run-3; pinned build db2be89; dry run 8064 -> 8065 -> 8066 passed: losses 2.274, 3.090, stop-gate mean -1.367, -1.273)",
+  "owner_request": {
+    "date": "2026-11-22",
+    "meaning": "Owner's direct instruction: training resumes from snapshot 8064 as one run with the labelling factors (H056 form A, approved 2026-11-22) and the one-call growing canvas (H054; \"have it on\", approved 2026-11-22), watched per update; \"take sensible decision\"; no more side experiments. Single arm, no comparison arm, no new measurement tools. Not a decide.mjs admission; under the owner's 2026-11-19 decision a flat or worse result is a pathology to diagnose, not a reason to revert. Results are reported in full."
+  },
+  "hypothesis": "With every unlabelled positive slot of a REDFM or SREDFM document carrying 1 - pi (the tail after the last label included), partial documents stop giving continuation evidence only: the stop-gate mean, which fell at every one of H053's 72 updates (0 to -1.38 log-odds), stops falling and rises, and the all-hidden list length shortens from the capacity.",
+  "mechanism": "H056 form A (pinned fit-half rates data/labelling/H056-fit-half-rates.json, sha256 6e33959c...) on REDFM and SREDFM documents; today's subsequence event on KLUE and WebRED; Re-DocRED exhaustive. H054's growing canvas for the first and attached passes, with REDFM and SREDFM documents (form A) and documents with checked negatives held at the cap (canvas_size in src/train/production_triplet.rs): their events constrain every slot, so a canvas would drop the tail factors. Growing canvases apply to Re-DocRED, KLUE and WebRED documents. Alignment and reach stay on the cap.",
+  "start": {
+    "bundle": "copy of /home/christos/dre-scratch/experiments/faithful-run-2/snapshots/8064 (faithful-run-2 untouched; it stays as the fallback)",
+    "next_step": 8064,
+    "code": "branch faithful-run-3: labelling-model 4776e42 merged with learned-canvas 3d16821 (commit c500612 and later); the commit is the source line of binaries.sha256"
+  },
+  "run": {
+    "directory": "/home/christos/dre-scratch/experiments/faithful-run-3",
+    "driver": "bun src/scripts/joint_run.ts run (pieces, validation between pieces, runner.lock shared with the encoder pretraining), settings as faithful-run-2's run.json and options.json with paths and first_step 8064",
+    "watch": "watch.jsonl: one line per update: step, stop-gate mean, loss, seconds, documents by source"
+  },
+  "history_control": "H053 (faithful-run-2, updates 7993-8064): the stop-gate mean fell at every one of its 72 updates, from 0 to -1.38 log-odds; every validation list at the 256-slot capacity at 8064 (.agents/CountDiagnosis.md in dre-run-hardening).",
+  "signature": [
+    {"metric": "stop-gate mean per update (metrics.jsonl denoising.denoising_pass.stop_gate.mean)", "direction": "stops falling, then rises", "read_at": "update 8076 (12 updates), against H053's last 12"},
+    {"metric": "all-hidden drawn list length at validation", "direction": "shorter than the capacity it sits at in H053"}
+  ],
+  "guardrails": [
+    {"metric": "gold likelihood at the first and the last call (validation table)", "direction": "not worse than H053's table at 8064"},
+    {"metric": "recall at the next validation table", "direction": "not worse than H053's at 8064"},
+    {"metric": "drawn list length against the labelled count", "direction": "lists do not collapse to about the labelled facts alone"}
+  ],
+  "stop_conditions": "Pause (STOP file) and report: a non-finite loss; the stop-gate mean still falling at 8076; validation lists collapsing to about the labelled facts.",
+  "superseded": [
+    "H059 (free-frame supplied-slot count test of form A at the frozen 8064 circuit): its first tier was stopped unfinished on the owner's instruction (2026-11-22) after 2 of 89 documents; no verdict.",
+    "H056 tests 1-6 (the trained comparison with count scores under supplied entities): superseded by this run; H056's test-0 KILLED verdict and its measurement check stand as recorded."
+  ],
+  "deviations": "docs/references/soft_diffusion.md Approved deviations: 2026-11-22 labelling chance (D4) and 2026-11-22 growing canvas (D7, \"have it on\")."
+}

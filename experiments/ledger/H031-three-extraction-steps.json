@@ -1,0 +1,87 @@
+{
+  "id": "H031-three-extraction-steps",
+  "created": "2026-11-15T00:00:00Z",
+  "status": "killed",
+  "claim": "Using three final extraction steps instead of four reduces judged wrong facts while keeping F1 within the measured noise of the existing validation series. A small loss of right facts/recall is an explicit trade for fewer wrong facts and less extraction work, not a forbidden outcome. Training is unchanged. This is a same-weight inference comparison, not evidence of a training improvement or a universal quality result.",
+  "mechanism": "Candidate A only: extraction, ordinary validation, scheduled evaluation and checkpoint selection stop at three shared circuit calls with two damped advances. Keep forty stochastic proposals per step and move the terminal legal modal proposal to step three. Training still samples input depths0..3, keeps denoiser.empty_depth_bias[4] and all Adam payloads/clocks. Model v9, objective v5 and RNG v3 are unchanged. The immutable-output conversion changes manifest/policy metadata and clears incomparable historical selection values once with a receipt; no weights change. No runtime choice retains four-step extraction.",
+  "signature": [
+    {"metric": "fp", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "f1", "direction": "not_down", "tolerance": 0.051752707850268816}
+  ],
+  "gate_basis": {
+    "source": "/home/christos/dre-scratch/triplet-runs/soft-diffusion-20261114-defect-fixes-e5afc725/run/metrics.jsonl",
+    "window": {"first_step": 6000, "last_step": 6480, "interval": 24, "checkpoints": 21, "documents_per_checkpoint": 54},
+    "measured_on": "2026-11-15; read-only low-priority Bun analysis of existing logged document counts; no inference",
+    "bootstrap": {"samples": 2000, "seed": 20261106, "unit": "paired canonical document; keep all repeated exposures together"},
+    "checkpoint_noise_p95_absolute_adjacent_final_f1": 0.051752707850268816,
+    "document_noise_median_step3_minus_step4_ci95_halfwidth": 0.019951792139694752,
+    "f1_tolerance_rule": "max(p95 absolute change in step4 F1 between the twenty adjacent checkpoint pairs, median half-width of the21 paired step3-minus-step4 document-bootstrap95% intervals). Freeze this rule and number before actual K3-final inference; do not recompute on treatment output.",
+    "step4_f1": [0.5136363636363637,0.48484848484848486,0.5356265356265356,0.49877750611246946,0.5130641330166271,0.4988009592326139,0.5165876777251185,0.5062034739454094,0.4611973392461197,0.5314685314685315,0.5270588235294118,0.513317191283293,0.5181598062953995,0.47880299251870323,0.5234567901234568,0.5520581113801453,0.5507246376811594,0.5145631067961165,0.5155131264916468,0.5129411764705882,0.5614849187935035],
+    "interpretation": "The F1 tolerance is a noise-scaled regression alarm, not proof of equivalence or a minimum useful effect. The decider still requires a paired95% interval strictly below zero for wrong-fact reduction; zero min_effect is retained. Its F1 guardrail fails when point loss exceeds5.175270785percentage points and the paired95% interval excludes zero, not only when the whole interval lies below negative tolerance. A smaller statistically significant F1 loss can survive and must be reported plainly. Adjacent checkpoints include real learning and are serially related: their descriptive swing is not same-weight measurement error or a noninferiority margin. No TP or recall guardrail is imposed."
+  },
+  "prior_evidence": {
+    "regular54": {
+      "checkpoints": "6000..6480 every24 updates;21 existing validations",
+      "mean_right_steps1_2_3_4": [95.7,101.2,106.5,108.0],
+      "mean_wrong_steps1_2_3_4": [11.7,18.9,21.6,24.0],
+      "mean_f1_steps1_2_3_4": [0.4850,0.4971,0.5132,0.5156],
+      "mean_fixed_target_gold_log_p_steps1_2_3_4": [-5.069,-5.010,-5.193,-5.450],
+      "step4_f1_higher_than_step3": "11/21"
+    },
+    "scheduled40": {
+      "root": "/home/christos/dre-scratch/refinement-training-exposure-20261112/scheduled40doc",
+      "saved_checkpoints": [6011,6244,6488],
+      "f1_step3_step4": [[0.356,0.347],[0.256,0.251],[0.367,0.370]],
+      "right_wrong_step3_step4": [[[395,429],[402,519]],[[241,246],[239,267]],[[403,396],[413,421]]]
+    },
+    "limit": "Logged step3 of a four-step run does not include the terminal modal candidate. It is prior evidence, not a true measured K3-final result and not a prospective verdict for this entry.",
+    "id_inventory": "H023-H029 live only on the unmerged self-evidence-test branch in the -loop-switch worktree; H030 is being used there by another worker. They are not absent experiments or available ids. H031 is separate and does not import, alter or revive their results."
+  },
+  "confounders": [
+    "Select the next regular validation boundary prospectively, without inspecting its quality. Gracefully stop during that boundary so the completed four-step row and final saved checkpoint have the same optimizer cursor and proven weight provenance. If a later update was saved, defer to another authorized boundary. Do not rerun K4.",
+    "Freeze the old model/optimizer/resume/tokenizer/configuration/manifest and exact logged validation row. Before K3 inference publish checksummed source, trainer/evaluator, configuration, worker/memory-setting and command receipts. The metadata-only new bundle must retain identical model.bpk and optimizer.bpk hashes. Preparation fails on changed weights/configuration outside the explicit extraction-budget/policy/reporting allowlist, missing documents or changed source/record-hash exposure multiset. Verify the actual control document worker count is one, not its code default of four.",
+    "Evaluate K3-final once on the identical54 native documents, proposed mode and seed20261015. Report first-step counts, target counts, gold logP sums/means and numeric deltas rather than hiding differences or imposing universal bitwise equality. The first two step semantics and matching arithmetic are preserved by implementation and tested separately. Archived ordinary control rows do not retain per-target identities or slot assignments: their absence is a limitation, not evidence of equality and not a new absolute admission gate. Do not synthesize those identities from treatment or rerun K4 to obtain them. Missing/nonfinite likelihood remains unavailable or a failed measurement, never zero.",
+    "The third-step terminal modal proposal is intentional and may change output relative to logged intermediate step3. Total stochastic proposals fall160to120; this is the complete chosen extraction-budget change, not an isolated circuit-only intervention. Retain gold-free pooling, exact normalized circuit scoring and legal supplied/source constraints.",
+    "F1/right/wrong/missed are deduplicated judged native triples. Emitted and unjudged slots are distinct. Unknown endpoints/pairs remain unjudged even on ReDocRED; report both emitted/unjudged and judged counts so moving outputs away from annotated pairs is visible. Do not describe fewer counted wrong facts as complete correctness.",
+    "Always show first and final step side by side: control1/4 and treatment1/3, fixed-target gold log probability and F1; also right/wrong/missed, emitted/distinct/unjudged slots, source/document contributions, wall seconds and peak-memory boundary. Reconcile final logged per-step counts with each arm's native final counts before preparing decision reports. First-step numeric deltas are observations for interpretation against measured variability and intended budget effects, not a zero-behavior-change verdict.",
+    "Existing control validation includes cached actual-step projections and gold diagnostics. Native eval_modes includes extra boundary/loss diagnostics and bootstrap. Record both complete process wall and comparable extraction-document/mode scopes; do not interpret unequal-scope or cold/JIT timing as causal speedup. Existing old validation did not log a resettable evaluator-only peak: retain unavailable explicitly, and collect a passive memory trace during the final old regular validation plus the new evaluation if the approved cutover can do so. A process-lifetime allocator peak from training is not an old validation peak.",
+    "One same-weight checkpoint can decide this registered inference check at that checkpoint but not a general trained-model trend. Report the measured21-checkpoint swing beside it. Neither a survival nor the owner's implementation approval merges, pushes or deploys anything automatically. No training probe or long comparison is registered."
+  ],
+  "source": {
+    "contract": "AGENTS.md and docs/references/soft_diffusion.md D1-D10; no property is removed",
+    "baseline_commit": "e5afc7259774b98fc3ed97a436cdef8b3bdb2d5d",
+    "owner_decision_date": "2026-11-15",
+    "owner_words": "ok 3 diffusion steps is fine",
+    "scope_decision": "The parent chose candidate A with training unchanged as an implementation choice under the user's three-step approval; this is not a separate user A quotation. B's approximately2.6% update saving does not justify a tensor migration or changed training distribution now.",
+    "implementation_admission": "The parent authorized source/CPU work and subsequently CPU-only remote CUDA release/test-build preparation while production continues training. Technical review points remain binding; the parent's directions do not create additional user quotes or consent. No model/GPU execution, production pause, deployment, merge or push is authorized during preparation.",
+    "cutover_preparation": "experiments/tools/three-step-evidence.mjs prepares paired standard reports from the exact saved regular validation row and one actual K3-final report, verifies frozen weights/configuration/document identities, reports first-step numeric deltas and the missing per-target assignment evidence, and retains side-by-side summaries. The existing runner/decide tools compute the checkpoint-local verdict; SURVIVES does not mean equivalence, annotation-complete correctness, checkpoint-selection improvement, speedup or deployment authorization.",
+    "artifact_binding": "Before inference, publish an immutable receipt binding the selected regular validation row hash, old/new checkpoint manifests, shared model and optimizer hashes, old/new evaluator hashes, native54 cohort hashes, configured worker/memory boundaries and exact commands. The receipt and report hashes accompany the computed decision; no unknown artifact hash is represented as a fake pin in this registration."
+  },
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 8,
+      "differs": ["evaluator", "settings"],
+      "control": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H031-three-extraction-steps/cutover/control/report.json"},
+      "treatment": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H031-three-extraction-steps/cutover/treatment/report.json"},
+      "purpose": "At the separately approved cutover, reuse the completed K4 regular validation at the prospectively chosen exact frozen checkpoint, then evaluate once with true K3-final on the same54 documents. These report actions do not rerun control inference; the prepared cutover helper performs the single treatment evaluation only after director approval. Model hashes must match. Policy metadata/evaluator/settings differences are allowed only for the registered extraction budget, terminal-modal placement and reporting; preparation checks the explicit allowlist and pinned receipt. Compare paired document outcomes, first/final likelihood and counts; preserve the critic finding that per-target assignment identity was never archived and cannot be asserted. Run runner.mjs on admitted frozen reports and accept only decide.mjs output. No actual K3-final inference occurs during phase2."
+    }
+  ],
+  "review": {"status": "approved", "notes": "Independent falsification critic initially requested revisions, then approved the revised observational scope before inference (2026-11-15). Technical findings preserved: checkpoint-local judged-FP gate only; permissive F1 alarm actual semantics; unjudged escape/source contributions; exact model/configuration/worker/receipt binding; unequal timing and missing old peak memory; absent archived per-target/slot identity. No model-hash exemption remains. The parent selected available-evidence checks: missing assignment data is disclosed rather than fabricated or made a new absolute gate, and first-step numeric deltas are reported without a universal output-bitwise-invariance gate. These are engineering decisions under the actual three-step approval, not additional user quotations. Critic approval is of this prospective test design, not execution, deployment or a SURVIVES verdict. Full review retained in ignored session report."},
+  "decision": {
+    "verdict": "KILLED",
+    "tier": 2,
+    "date": "2026-11-15",
+    "result": "experiments/results/H031-three-extraction-steps.json",
+    "summary": "Actual6768 same-weight native54: CUDA4/4 PASS; wrong40to37, delta-3 CI[-9,0] insufficient for registered significant-FP signature; F1+0.360pp CI[-1.886,+2.603], guardrail not failed. Not evidence K3 harms quality. Structural one fewer call; no demonstrated runtime gain under cold/unequal scopes. Original K4 production recovered from6768; no deployment/retry.",
+    "report": "experiments/results/H031-three-extraction-steps.md",
+    "within_arm_diagnostic": "experiments/results/H031-three-extraction-steps-refinement.json",
+    "registration_commit": "0038a34ba06eae55cba7f40defa487cead46041e",
+    "registration_sha256": "d54906ad19fb5bcb889969ac495b210a47e23a584df6e440c9cc2a324e571de9",
+    "computed_decision_sha256": "6e412ef19bbb4b7bb1e09889b5452dab7837bdf3f040704c62095f4e09281ed6",
+    "protocol": "Original signature, guardrails, thresholds, raw reports and computed decision unchanged. Closure metadata only; experiment branch and evidence retained."
+  }
+}

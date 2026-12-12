@@ -1,0 +1,11 @@
+{
+  "entries": [
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H032-reviewer-criteria-correction/source/experiments/ledger/H032-reviewer-criteria-correction.json",
+      "test": 0
+    }
+  ],
+  "budget": {
+    "daily_pause_minutes": 0
+  }
+}

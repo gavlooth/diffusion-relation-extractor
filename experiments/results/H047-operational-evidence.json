@@ -1,0 +1,462 @@
+{
+  "id": "H047-in-circuit-completion-prior",
+  "remote_root": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior",
+  "runtime": {
+    "build_source": "2cdef55bff1d047c5a09a82b020cc928844254f5",
+    "fit_executable": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/build/target/release/fit_completion_prior",
+    "fit_sha256": "7183ed92adc2ef00d9b69c5d65445a7efd0d7d6ff76e8da2e0406c9d7fa0d3f6",
+    "diagnostic_executable": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/build/target/release/deps/diffusion_relation_extractor-152f5b0d7cc55bac",
+    "diagnostic_sha256": "1c126b3e95922081addaa33ff4ce0680dbe71d3b6f0ee2448ea0d9e484944487",
+    "prod_train": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/build/target/release/prod_train",
+    "prod_train_sha256": "0eabc47670ff46063bece985a3bcd6c3df22e90f2623e8d062e732326a005730",
+    "prepared_root": "/home/christos/data/dre/relations/prepared",
+    "cohort": "/home/christos/dre-scratch/completion-loop-20261117/cohort-shaped.json",
+    "cohort_sha256": "297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947"
+  },
+  "tier2": [
+    {
+      "checkpoint_step": 7992,
+      "count_prior_sha256": "b2968256eabacbd75f19d992dde7ce48b69e47965bd246bc08109eec05517341",
+      "model_sha256": "dda688251158cd6bcd9e553d5cfc5891231bfb10c32f3f143fc054b45c2b8c48",
+      "documents": 573,
+      "clamped_documents": 0,
+      "braked_documents": 121,
+      "maximum_expected_cap_error": 5.943689984633238e-12,
+      "mean_untilted": 9.603476050950919,
+      "mean_tilted": 8.351588842834348,
+      "timing": {
+        "combined_diagnostic_seconds": 336.883939745,
+        "cuda_memory": {
+          "committed_bytes": 7746105856,
+          "peak_committed_bytes": 7746105856,
+          "peak_reserved_bytes": 7746105856,
+          "reserved_bytes": 7746105856
+        },
+        "microbatches": 26,
+        "tilt_seconds": 4.335549969000001,
+        "original_draw_seconds": 12.771587196,
+        "tilted_draw_seconds": 12.041066867000001
+      },
+      "by_source": [
+        {
+          "source": "klue",
+          "documents": 162,
+          "mean_untilted": 1.286615855461521,
+          "mean_tilted": 1.286615855461521,
+          "mean_cap": 11.109736942611498,
+          "clamped": 0
+        },
+        {
+          "source": "redfm",
+          "documents": 32,
+          "mean_untilted": 6.907805864886182,
+          "mean_tilted": 6.474417618774803,
+          "mean_cap": 11.66911856728053,
+          "clamped": 0
+        },
+        {
+          "source": "sredfm",
+          "documents": 189,
+          "mean_untilted": 22.284896050581786,
+          "mean_tilted": 18.761116835577276,
+          "mean_cap": 24.543927874241174,
+          "clamped": 0
+        },
+        {
+          "source": "webred",
+          "documents": 190,
+          "mean_untilted": 4.534025617756847,
+          "mean_tilted": 4.336822066496956,
+          "mean_cap": 9.92534199091508,
+          "clamped": 0
+        }
+      ]
+    },
+    {
+      "checkpoint_step": 8160,
+      "count_prior_sha256": "4a5b99e42bddaf0dda2a024e86f2e41280ee216c7b36f8995ae5d7f90fa769d5",
+      "model_sha256": "9d13864e0e5ebc368e6e02b9ebf2419f4d029dc26aecf66415a885b380ea5ce5",
+      "documents": 573,
+      "clamped_documents": 0,
+      "braked_documents": 573,
+      "maximum_expected_cap_error": 1.4978240869822912e-11,
+      "mean_untilted": 254.8148110702092,
+      "mean_tilted": 16.163728654016623,
+      "timing": {
+        "combined_diagnostic_seconds": 464.006489225,
+        "cuda_memory": {
+          "committed_bytes": 5962478080,
+          "peak_committed_bytes": 6096161280,
+          "peak_reserved_bytes": 6096161280,
+          "reserved_bytes": 5962478080
+        },
+        "microbatches": 26,
+        "tilt_seconds": 11.41911117,
+        "original_draw_seconds": 32.719526484999996,
+        "tilted_draw_seconds": 15.259064454999999
+      },
+      "by_source": [
+        {
+          "source": "klue",
+          "documents": 162,
+          "mean_untilted": 210.10208408757404,
+          "mean_tilted": 13.595683249938562,
+          "mean_cap": 13.595683249938542,
+          "clamped": 0
+        },
+        {
+          "source": "redfm",
+          "documents": 32,
+          "mean_untilted": 252.65561425469394,
+          "mean_tilted": 14.844723839709825,
+          "mean_cap": 14.84472383970892,
+          "clamped": 0
+        },
+        {
+          "source": "sredfm",
+          "documents": 189,
+          "mean_untilted": 293.82438349974194,
+          "mean_tilted": 24.11147990465541,
+          "mean_cap": 24.11147990465583,
+          "clamped": 0
+        },
+        {
+          "source": "webred",
+          "documents": 190,
+          "mean_untilted": 254.4976893865344,
+          "mean_tilted": 10.669552460057247,
+          "mean_cap": 10.669552460057416,
+          "clamped": 0
+        }
+      ]
+    }
+  ],
+  "controls": [
+    {
+      "probe": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/test-0/treatment/probe-LdvM6o",
+      "updates": 72,
+      "seconds_mean": 107.37902428897223,
+      "cuda_memory_peak": 79602603520,
+      "validation": [
+        {
+          "step": 8064,
+          "f1": 0.1875,
+          "first": [
+            {
+              "counts": {
+                "counts": [
+                  25,
+                  1,
+                  262
+                ],
+                "distinct_raw_facts": 12738,
+                "documents": 54,
+                "emitted_slots": 12738,
+                "fixed_target_gold_log_p_sum": -4001.816072417423,
+                "fixed_target_gold_targets": 287,
+                "gold_likelihood_unavailable_documents": 0,
+                "mixed_slots": 0,
+                "right_slots": 25,
+                "slots": 15616,
+                "step": 1,
+                "unjudged_slots": 12712,
+                "wrong_slots": 1
+              },
+              "distinct_raw_facts_per_document": 235.88888888888889,
+              "emitted_facts_per_document": 235.88888888888889,
+              "f1": 0.1597444089456869,
+              "fixed_target_gold_log_p": -13.943610008423077,
+              "judged_only_precision": 0.9615384615384616,
+              "recall": 0.08710801393728224,
+              "step": 1
+            }
+          ],
+          "last": [
+            {
+              "counts": {
+                "counts": [
+                  30,
+                  3,
+                  257
+                ],
+                "distinct_raw_facts": 13824,
+                "documents": 54,
+                "emitted_slots": 13824,
+                "fixed_target_gold_log_p_sum": -4545.180352168158,
+                "fixed_target_gold_targets": 287,
+                "gold_likelihood_unavailable_documents": 0,
+                "mixed_slots": 0,
+                "right_slots": 30,
+                "slots": 15616,
+                "step": 12,
+                "unjudged_slots": 13791,
+                "wrong_slots": 3
+              },
+              "distinct_raw_facts_per_document": 256,
+              "emitted_facts_per_document": 256,
+              "f1": 0.1875,
+              "fixed_target_gold_log_p": -15.83686533856501,
+              "judged_only_precision": 0.9090909090909091,
+              "recall": 0.10452961672473868,
+              "step": 12
+            }
+          ],
+          "paired": {
+            "canonical_document_clusters": 53,
+            "differences": {
+              "f1": {
+                "bootstrap_samples": 2000,
+                "ci95": [
+                  -0.023806225618979375,
+                  0.06918795736197025
+                ],
+                "last_minus_first": 0.027755591054313106
+              },
+              "fixed_target_gold_log_p": {
+                "bootstrap_samples": 2000,
+                "ci95": [
+                  -2.4710542159638322,
+                  -1.2753505577348527
+                ],
+                "last_minus_first": -1.8932553301419333
+              },
+              "judged_only_precision": {
+                "bootstrap_samples": 2000,
+                "ci95": [
+                  -0.1004273504273504,
+                  0
+                ],
+                "last_minus_first": -0.0524475524475525
+              },
+              "recall": {
+                "bootstrap_samples": 2000,
+                "ci95": [
+                  -0.014089537223340049,
+                  0.04335097101041369
+                ],
+                "last_minus_first": 0.01742160278745644
+              }
+            },
+            "first_step": 1,
+            "last_step": 12
+          }
+        }
+      ]
+    },
+    {
+      "probe": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/test-1/treatment/probe-VusA3c",
+      "updates": 72,
+      "seconds_mean": 126.14267467776386,
+      "cuda_memory_peak": 79782543360,
+      "validation": [
+        {
+          "step": 8064,
+          "f1": 0.2824858757062147,
+          "first": [
+            {
+              "counts": {
+                "counts": [
+                  28,
+                  2,
+                  259
+                ],
+                "distinct_raw_facts": 200,
+                "documents": 54,
+                "emitted_slots": 200,
+                "fixed_target_gold_log_p_sum": -2400.517186243087,
+                "fixed_target_gold_targets": 287,
+                "gold_likelihood_unavailable_documents": 0,
+                "mixed_slots": 0,
+                "right_slots": 28,
+                "slots": 15616,
+                "step": 1,
+                "unjudged_slots": 170,
+                "wrong_slots": 2
+              },
+              "distinct_raw_facts_per_document": 3.7037037037037037,
+              "emitted_facts_per_document": 3.7037037037037037,
+              "f1": 0.17665615141955837,
+              "fixed_target_gold_log_p": -8.364171380637934,
+              "judged_only_precision": 0.9333333333333333,
+              "recall": 0.0975609756097561,
+              "step": 1
+            }
+          ],
+          "last": [
+            {
+              "counts": {
+                "counts": [
+                  50,
+                  17,
+                  237
+                ],
+                "distinct_raw_facts": 705,
+                "documents": 54,
+                "emitted_slots": 705,
+                "fixed_target_gold_log_p_sum": -2636.132173010148,
+                "fixed_target_gold_targets": 287,
+                "gold_likelihood_unavailable_documents": 0,
+                "mixed_slots": 0,
+                "right_slots": 51,
+                "slots": 15616,
+                "step": 12,
+                "unjudged_slots": 634,
+                "wrong_slots": 20
+              },
+              "distinct_raw_facts_per_document": 13.055555555555555,
+              "emitted_facts_per_document": 13.055555555555555,
+              "f1": 0.2824858757062147,
+              "fixed_target_gold_log_p": -9.185129522683443,
+              "judged_only_precision": 0.746268656716418,
+              "recall": 0.17421602787456447,
+              "step": 12
+            }
+          ],
+          "paired": {
+            "canonical_document_clusters": 53,
+            "differences": {
+              "f1": {
+                "bootstrap_samples": 2000,
+                "ci95": [
+                  0.051862015527234316,
+                  0.1640797091306061
+                ],
+                "last_minus_first": 0.10582972428665632
+              },
+              "fixed_target_gold_log_p": {
+                "bootstrap_samples": 2000,
+                "ci95": [
+                  -1.1544997237433972,
+                  -0.3994466149299061
+                ],
+                "last_minus_first": -0.8209581420455088
+              },
+              "judged_only_precision": {
+                "bootstrap_samples": 2000,
+                "ci95": [
+                  -0.2850410284058487,
+                  0
+                ],
+                "last_minus_first": -0.1870646766169154
+              },
+              "recall": {
+                "bootstrap_samples": 2000,
+                "ci95": [
+                  0.03725791295180033,
+                  0.12030741747986987
+                ],
+                "last_minus_first": 0.07665505226480837
+              }
+            },
+            "first_step": 1,
+            "last_step": 12
+          }
+        }
+      ]
+    }
+  ],
+  "control_remeasurement": {
+    "evaluator_sha256": "a9ec27eadeb273e3c2bd5655aae1db92b43b2496f35963c2e77a64bd4f76d566",
+    "cohort_sha256": "297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947",
+    "documents": 573,
+    "unchanged_model_sha256": "faa24bf11fe160d686bd058b9bc1912d42f354a9f455f890ca8649a23e5deb0f",
+    "teacher_model_sha256": "cb4aa710fbb23c0f1a078ba529dd6bf9ff655def1145de5700bbdbb1258d5a93",
+    "unchanged_report": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/unchanged-window/report.json",
+    "teacher_report": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/teacher-window/report.json",
+    "unchanged_report_sha256": "14622bc867cdc65d8cba1acf8ba7e99e81a1a56ca7d85411fd0c31127ee3f133",
+    "teacher_report_sha256": "071e21013d995d947cbf4d5f2348cf62c6ca621ba032cea49cfa9b67a7beb941",
+    "treatment_report_sha256": "21f2a4445a759bf8d5b23f25c25aab4a9c15c3414cef9f2bc854cbf54d7e85b7"
+  },
+  "pause_b": {
+    "stopped": "2026-11-18T09:38:56Z, production saved next_step 8066",
+    "runner_exits": {"test_3": 0, "test_4": 0},
+    "service_started": "2026-11-18T14:27:32Z",
+    "pause_b_status_line": "done unchanged=0 teacher=0 probe=0/0; production trains again: step lines 73 -> 74",
+    "status_line_correction": "Line 74 is step 8066 (unix 1794994726, 09:38:46Z), written after pause-b.sh counted 73 lines but before the service stopped, so pause-b.sh's restart check was satisfied by a pre-pause line.",
+    "first_new_step": {"step": 8067, "optimizer_step": true, "seconds": 87.766065445, "unix_time": 1795012218.1897435, "utc": "2026-11-18T14:30:18Z"},
+    "after": "H049's chained CUDA check (baseline 74 step lines) stopped production at 2026-11-18T14:30:20Z under its own runner.lock, as scheduled; it restarts production itself."
+  },
+  "probe": {
+    "path": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/test-3/treatment/probe-UmPNs7",
+    "snapshot_8016": {
+      "next_step": 8016,
+      "consumed_tokens": 64708655
+    },
+    "snapshot_8040": {
+      "next_step": 8040,
+      "consumed_tokens": 64901691,
+      "manifest_sha256": "9486f09cc723402a303e69d50b6886dc0c15df2d71d7ed17d558abe82ebe2604",
+      "completion_prior_sha256": "36f16cc96bca7aa8b9d821f2882ba2f38ff5ed7f26e649d63e7c0bdc660c3b18"
+    },
+    "endpoint_8064": {
+      "next_step": 8064,
+      "consumed_tokens": 65095144,
+      "manifest_sha256": "5f97117d37b71b8cb09eabaf04f237a15679f8f0145c8ca5b1fce78f7930d39e",
+      "completion_prior_sha256": "571f16160b84162e9bddf1fe41656950dc859ca7a6ea40539e310f6ff472f261",
+      "model_sha256": "c9bbbea9c2936f9d91e8e0662202074bf1eeb4a13b181b27f3728a176fc398bf"
+    },
+    "segments": {
+      "reading": "train, train-resume-1 and train-resume-2 are the three planned segments of the registered action (snapshot_steps 8016, 8040; probe-resume.mjs trainProbeSegments names segment n>0 train-resume-n). Each exited with code 0 and no signal; no guard resume policy exists for this action, so any failed segment would have stopped the runner. H043 test-0 and test-1 (the controls) ran the same three segments, also all code 0.",
+      "stop_steps": [8016, 8040, 8064],
+      "seconds": [2981.942, 2567.504, 3357.517],
+      "exit_codes": [0, 0, 0],
+      "stderr": "empty for train and train-resume-1; train-resume-2 holds only the 54-document validation progress at 8064. No CUDA allocation storage_cap line (H043 controls each logged one such line, also with exit code 0)."
+    },
+    "training_cost": {
+      "updates": 72,
+      "first_step": 7993,
+      "last_step": 8064,
+      "seconds_per_update_mean": 104.83082142693056,
+      "seconds_per_update_min": 38.764215376,
+      "seconds_per_update_max": 238.586313738,
+      "cuda_memory_peak_committed_bytes": 79602597888,
+      "completion_prior_seconds_per_update_mean": 0.5233503515972223,
+      "compare": "H043 unchanged 107.379 s, 79602603520 bytes; frozen teacher 126.143 s, 79782543360 bytes (controls above). Step time follows the batch (38-239 s, same data order in all three arms), so seconds are paired by step.",
+      "paired_seconds_per_update": {
+        "method": "treatment minus control on the same 72 steps (7993-8064); percentile bootstrap over steps, 2000 resamples, seed 20261106. One run per arm: covers update-to-update variation, not run-to-run or host-load variation.",
+        "minus_unchanged": {"point_estimate": -2.548202862041666, "ci95": [-6.48925733436111, -0.05483564713888859], "ratio": 0.9762690816114691},
+        "minus_teacher": {"point_estimate": -21.311853250833327, "ci95": [-23.654973865875004, -18.77409593823611], "ratio": 0.8310496165926778}
+      }
+    },
+    "completion_prior_totals": {
+      "braked_documents": 509,
+      "untilted_positives": 37835.14214811548,
+      "tilted_positives": 35154.22815117538,
+      "clamped_documents": 0,
+      "online_updates": 25,
+      "online_nll_before_step_first": 3.5708885709423743,
+      "online_nll_before_step_last": 3.2834292710121886,
+      "calibration_8064": {
+        "documents": 497,
+        "feature_free_nll": 4.281369740106325,
+        "prior_nll": 4.128092603624354,
+        "observed_mean_facts": 34.6317907444668,
+        "predicted_mean_facts": 27.465563662387726
+      }
+    },
+    "validation_8064": {
+      "documents": 54,
+      "fixed_target_gold_targets": 287,
+      "canonical_document_clusters": 53,
+      "f1_step1": 0.22153846153846155,
+      "f1_step12": 0.30113636363636365,
+      "f1_last_minus_first": 0.0795979020979021,
+      "f1_ci95": [0.013401651640392274, 0.14543984264373114],
+      "fixed_target_gold_log_p_step1": -7.648464421582658,
+      "fixed_target_gold_log_p_step12": -9.027796579849378,
+      "fixed_target_gold_log_p_last_minus_first": -1.3793321582667195,
+      "fixed_target_gold_log_p_ci95": [-1.6443711867000612, -1.1458480360097183],
+      "judged_only_precision_last_minus_first": -0.13198380566801615,
+      "judged_only_precision_ci95": [-0.26009648069310237, 0.0],
+      "recall_last_minus_first": 0.05923344947735193,
+      "recall_ci95": [0.011346449369136221, 0.10915492957746478],
+      "bootstrap_samples": 2000
+    }
+  },
+  "limitations": [
+    "Count prior is trained only on English Re-DocRED; partial-source counts are extrapolations, not truth. Undercounting can remove real unlabeled positives without violating the gold CE guardrail.",
+    "Collapsed-checkpoint direct-bound change is +12748.395508 [11908.040262,13601.439786]; this diagnostic does not pass a gain claim despite EMPTY-share survival.",
+    "Document bootstrap covers documents and draws, not independent training-run variation.",
+    "Tier-three measurements and production resumption are not yet complete."
+  ]
+}

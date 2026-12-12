@@ -1,0 +1,256 @@
+{
+  "id": "H128-pair-term-keeps-the-end-transition",
+  "created": "2026-12-02T23:52:23Z",
+  "status": "killed",
+  "pipeline": "dedicated",
+  "summary": "Keep v18's five-step slot chain (R -> s0 -> s1 -> o0 -> o1) with its gated within-pair transitions, and give each role's end an exact pair leaf conditioned on the drawn start: P(s1 = j | s0 = i, z1) = exp(psi_end(j) + pi_end(j, z1) + phi_q(i, j)) / Z(q, i, z1) on legal pairs (i <= j < T, and (NONE, NONE)). phi_q is H127's interval term. R01 expected-start end conditioning and R03 token-marginalised priors are deleted. The end keeps its own chain state, reached from the start's state through the transition; H127's three-step merge lost exactly that.",
+  "requested_by": "Owner decision 2026-12-03 after H127 tests[2] (killed): find what the conversion loses and register a follow-up that keeps it; first test the same exact fixed-frame comparison.",
+  "decision_rule": {
+    "command": "bun experiments/tools/h128/read.mjs replay OUT",
+    "note": "Dedicated pipeline on dgx-christos. Every test is capped at 20 minutes wall time including build, conversion, run and scoring; incomplete measurement is NOT_MEASURED. GPU work runs only inside nonblocking runner.lock and /tmp/dre-gpu.lock acquisitions polled every 2 s; training is never stopped; every run's minutes are recorded against the rolling budget. Bootstrap everywhere is experiments/tools/decide.mjs (estimatePairedValues, judgeSignature, judgeGuardrail: 2,000 paired canonical-document draws, seed 20261106) on per-document arm values over the H119 roster [2,3,4,5,6,14,16,17,18,29]. Inputs are H127's frozen v18 frames (snapshot 9726; experiments/results/H127/fixed-checkpoint/frames on branch end-given-the-drawn-start, commit 07e550a8; per-file SHA256 in experiments/results/H127/fixed-checkpoint/attribution/removed-parts/frames.sha256, which hashes to 9b3ac11677382ebed758101073d13dd129bb838204dce3ab6131a14f529a4975), scored by the v18 frames build and the converted build with the same fixed_frame.rs scoring. estimatePairedValues, judgeSignature and judgeGuardrail are ported unchanged from end-given-the-drawn-start (experiments/tools/decide.mjs:231-294 at 3ff350a5) in commit 373032e7 of this branch, before any run; the branch's earlier decide.mjs lacked them. Per-document arm values are passed to estimatePairedValues in ascending canonical document key order (JSON of [source, language, id, record_sha256]), the order decide() uses (decide.mjs:290-291), so the interval depends on the data alone. A signature passes only when its paired 95% interval lies wholly above 0; a guardrail fails only when its paired 95% interval lies wholly on the adverse side (tolerance 0); there are no absolute targets. Order: (0) exact host replay on H127's frozen frames; (1) the same replay on fresh frozen frames; (2) unit admission of the per-start circuit, including parity with (0); (3) extraction guardrails, D9 and D10; (4) two-update training-health probe. The circuit build and the converter come only after (0) and (1) survive."
+  },
+  "claim": "At snapshot 9726, before training, converting v18 to the five-step chain with the exact start-conditioned end pair leaf (copied interval strength) raises the probability of the annotated raw end given its raw start on H127's frozen v18 frames above v18's.",
+  "mechanism": "H127 tests[2] (killed) and its attribution on the same frozen v18 frames (commit 3ff350a5 on end-given-the-drawn-start, experiments/results/H127/fixed-checkpoint/attribution/): (1) the interval term helps inside the converted chain (copied - term off +0.136 [0.076, 0.202]); (2) R01 and R03 carry little: R01 off - v18 +0.013 [-0.023, 0.046], R03 off - v18 -0.022 [-0.047, 0.003], both off - v18 -0.014 [-0.045, 0.016], document 16 both off 0.328 vs v18 0.277; (3) the converted law without the term sits below both off (-0.071 [-0.119, -0.015]); on document 16's 38 falling rows its largest competitor is a longer end in 38 of 38 rows, more than 100 bytes past the gold end in 34 (median 308 bytes; v18 18 rows, median 36); (4) the remaining structural change is the merge of the s0 -> s1 and o0 -> o1 transitions, which reads pi_end(j, z) at the start's chain state instead of the end's own state z1, for which pi_end was trained; (5) an approximate rebuild that keeps v18's end-state posterior with the same end scores, copied interval term and byte laws gives +0.196 [0.104, 0.297] over v18 on 8 documents (96 rows; document 16 0.546 vs 0.277), and +0.150 [0.082, 0.224] over the exact converted copied law. The rebuild is approximate: start aliases weighted equally, v18's posterior formed with R01 and R03 present, and v18's end soft-evidence message. The rebuild is the same construction as H127 prebuild-screen-2's observation_frozen_v18_mixture (+0.19 on 85 single-alias rows), which H127's exact reading did not reproduce (+0.05 on those rows). Keeping the transition removes the merge, one of two channels that moved H127's state posterior. The other remains: every slot whose end carries soft or hard evidence now contributes m_q(i, z1) through the start-conditioned leaf, and R03's removal changes every start normaliser. Its size is unmeasured.",
+  "change": {
+    "code": "Branch pair-term-keeps-the-end-transition off slots-born (43ae88e3). Keep ChainCall's five steps per slot and both gated within-pair transitions. Start leaf P(s0 = i | z0) proportional to exp(psi_start(i) + pi_start(i, z0)) without R03. End leaf P(s1 = j | s0 = i, z1) = exp(psi_end(j) + pi_end(j, z1) + phi_q(i, j)) / Z(q, i, z1) on legal pairs only (0 <= i <= j < T, and (NONE, NONE)); reversed-token and half-NONE pairs carry no mass. phi_q(i, j) = alpha_role * s_prior(i, j) + <W_q,role h_q, r(i, j)> / sqrt(h) on the band j - i < W and the learned beta_long,role from W on (W = SpanPriorConfig::max_width is only where interval features exist, never a width cap). Z(q, i, z1) is H127's banded fold plus running long-tail sum (chain_pair.rs), per start and end state. Exact inference: the end leaf normalises to one for every (i, z1), so the chain normaliser is v18's; evidence enters as u0(i) and the end message m(i, z1) = sum_j u1(j) P(s1 = j | s0 = i, z1); the block's message is sum_i sum_z0 alpha(z0) a(i, z0) u0(i) [T_q m(i, .)](z0), streamed over start tiles through chain_gated::gated_product (largest tensor [G, rows, S] within GATED_ELEMENTS). m is identically one when the end carries no evidence (v18's cost) and a fixed start needs one transfer per alias. FFBS draws z1, then i | z1, z0 | i, z1 and j | i, z1 from the same pass; backward is split into nonnegative log-space passes. Ported from end-given-the-drawn-start: SpanPairCache and span representations, pointer span queries, chain_pair.rs fold, fixed-frame tooling, converter skeleton. phi_q (band and beta_long) is divided by gamma with psi before any fold, and Z(q, i, z1) and N(q, i, z1) are folded from the tempered energies; untempered() restores both; the relation presence split is unchanged (as H127, chain_circuit.rs:453-458 there). The Eq. (9) flows of the intrinsic initial and transition weights are taken from the per-start pass (xi(z0, z1) proportional to alpha(z0) W_q(z0, z1) B_q(z0, z1) beta(z1), with B_q = sum_i a u0 m). A hard condition on a reversed or half-NONE pair is an impossible event: an error in every query (held rows, scores, dependence, likelihood), never a zero row.",
+    "deleted": [
+      "R01 expected-start end conditioning: products.expected(softmax(start)) added to the end queries (crates/dre-relations/src/pointer.rs:361-365); no parameters.",
+      "R03 unary token priors: SpanPriorOutput::token_priors, the four unary SpanPrior strength scalars, endpoint_prior_strengths, TripletSourceCache::token_priors and its additive injection, RelationExtractor::source_token_priors; the R01 and R03 rows of docs/simplifications.md."
+    ],
+    "kept": "Both endpoint tables (endpoint_projection[0..4]: pi_start and pi_end), the gated within-pair transitions s0 -> s1 and o0 -> o1, the five individually maskable fields and all chain steps.",
+    "migration": "Explicit immutable-source converter v18 -> v20 (TRIPLET_MODEL ..._s1024_v20, so no H127 v19 bundle can load). Copies all retained weights, Adam moments, local clocks, both endpoint tables and the chain transition byte for byte; completed circuit momentum kept, unfinished flows clear. Drops the four unary SpanPrior strength scalars and their Adam state. Copies the raw role-specific end strengths (mention_head.end_prior_strength, mention_head.object_end_prior_strength) into pointer_head.span_prior_strength, softplus applied once at use. New parameters start at exact zero under fresh seeded IDs: subject_span_query, object_span_query, long_span_bias. The term-off arm omits the interval term (exact zero additive term). load_bundle refuses v18 and names the converter.",
+    "baseline": "Pinned v18 at snapshot 9726 (slot-born-run-1, manifest 9303b4ec9c19d8677b350644d8eea4b0ada7db654704b9f665abe390ab259f8c, cohort cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f) on H127's frozen v18 frames of the H119 roster [2,3,4,5,6,14,16,17,18,29].",
+    "parameters": "+524,288 exactly: subject_span_query and object_span_query (2 x 512 x 512) plus span_prior_strength[2] and long_span_bias[2], minus the four unary strengths.",
+    "candidates_compared": [
+      {
+        "name": "(i) chosen: five-step chain kept plus the exact start-conditioned end pair leaf",
+        "expected_gain": "Approximate rebuild under v18's end-state posterior: +0.196 [0.104, 0.297] over v18 (8 documents, 96 rows). The same construction over-predicted H127's exact reading by about 0.14 (prebuild-screen-2 observation_frozen_v18_mixture +0.19 against exact +0.05). Dropping R01 and R03 costs -0.014 [-0.045, 0.016]. The exact reading is tests[0].",
+        "cost": "Per role per sweep at Q = 256, T = 512, W = 28, S = 1,024: per-start transfer Q(T+1)S^2 = 137.7G MAC, band fold QTWS = 3.76G, long tail QTS = 0.13G; both roles 283.2G (document 16, Q = 49, T = 240: 25.5G). That is 36.4 x H127's added circuit work and 263.8 x v18's four transfers (1.074G); document 16 123.9 x; backward about 3 x forward. Memory: tile within GATED_ELEMENTS = 2^26 floats (256 MiB, rows <= 2,048), accumulators [Q, S] per role, SpanPairCache 29.4 MB and banded phi_q 29.4 MB per call. Wall time unmeasured; CPU ratio of H127's circuit 1.75 x base. phi formation Q K h = 1.83G per role (K = 13,958); with end evidence a numerator fold N(i, z1) beside Z (+3.76G per role). A marginal call needs 2 per-start passes with a [Q, T+1, S] store (513 MiB per role) or 3 without: 570G or 845G at the ceiling, both roles; 51G or 76G for document 16; v18 forward plus backward 2.15G. Held-row and dependence replacements add one block per affected slot and variant. Exact batching option, same multiply-adds: B_q = P_start^T V_q for all slots in one GEMM off the sequential sweep, 4 MiB per slot if kept.",
+        "effort": "High: per-start transfer pass (forward, FFBS, split backward) in the five-step programs, enumeration tests, converter; H127's fold and caches ported.",
+        "rank_reason": "Only candidate with evidence of a gain at conversion; keeps D7 in full; its first test is cheap (one pass per frame, then k transfers per row)."
+      },
+      {
+        "name": "(ii) three-step pair leaf with a learned start-conditioned span-query input",
+        "expected_gain": "At conversion identical to H127's copied arm: +0.051 [-0.013, 0.123] (fails the signature), document 16 0.195. After training unmeasured. Targets a start-conditioned input, which step 2 finds carries nothing (R01 off - v18 +0.013 [-0.023, 0.046]); a network input cannot depend on the chain's end-state posterior.",
+        "cost": "H127's circuit plus U [2h, h] per role (1,048,576 parameters) and about Q K h = 1.83G MAC per role per call (K = 13,958 band pairs).",
+        "effort": "Low to medium (H127 circuit exists, fcb7649c).",
+        "rank_reason": "No gain at conversion; restores a part the attribution clears; keeps H127's D7 loss."
+      },
+      {
+        "name": "(iii) H127 circuit unchanged, judged after training",
+        "expected_gain": "Unmeasured. For: copied - term off +0.136 [0.076, 0.202]. Against: the converted start is below v18 on document 16 (0.195 vs 0.277) with mass on far ends; training must re-learn pi_start and pi_end for the merged state.",
+        "cost": "A GPU training run from 9726 (GPU per-update seconds unmeasured; CPU 1.75 x base), taking the GPU from slot-born-run-1, which needs the owner's go.",
+        "effort": "No code; training time.",
+        "rank_reason": "Highest cost for an unmeasured gain; keeps H127's D7 loss."
+      }
+    ]
+  },
+  "readings": {
+    "fixed_frame_gold_raw_end_given_raw_start_probability": "As registered in H127 and measured in its tests[2]: on H127's frozen v18 frames (snapshot 9726, roster [2,3,4,5,6,14,16,17,18,29]), every frozen target row after the first call with more than one slot, eligibility applied on v18 only. Keep the end hidden; add the raw-start alias union to query evidence, not to the network input or the frame's soft-evidence condition. Sum the posterior over all aliases of the gold raw end under the exact joint, start aliases weighted by their posterior. Average rows within canonical document; documents without rows are reported, not scored. Also reported, not criteria: copied minus exact term-off with its decide.mjs interval, leave-one-document-out intervals, end mass beyond W per arm, and the gold raw start's marginal with both endpoints hidden per arm.",
+    "fixed_frame_unassisted_gold_role_span_probability": "On the same frames and rows with start and end hidden in query evidence: posterior of the gold raw role span summed over legal raw start and end alias pairs, averaged per document.",
+    "fixed_frame_placed_complete_gold_event_log_probability": "On the same frames: placed complete gold-fact event log-probability under the untempered circuit, averaged per document.",
+    "terminal_distinct_judged_right_facts": "Distinct judged-right labelled triples at the terminal call on the roster in tests[2], beside judged wrong, missed, distinct returns, emitted slots, unjudged share, exact endpoints, and cross-mention mismatch counts and shares per document (numerator and denominator).",
+    "D9": "First-call, settled (growth-free) and terminal fixed-target, rematched and cost-matched gold log-P and judged F1 side by side in tests[2].",
+    "D10": "Exact parameter delta; fixed-frame seconds (tests[0]); per-sweep GPU seconds and peak memory of the per-start transfer pass against v18, end-to-end extraction seconds and peak memory (tests[2]); per-update seconds and peak reserved GPU memory (tests[3]). Per-call count of per-start passes (forward, backward, marginal, replacements) by code path, beside per-sweep seconds; host replay seconds in tests[0] and tests[1]."
+  },
+  "signature": [
+    {
+      "metric": "fixed_frame_gold_raw_end_given_raw_start_probability",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "fixed_frame_unassisted_gold_role_span_probability",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "fixed_frame_placed_complete_gold_event_log_probability",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "contract": {
+    "D1": "Unchanged: source bytes and token IDs are immutable; every emitted span is a legal source span.",
+    "D2": "Preserved: R, s0, s1, o0, o1 stay individually maskable and revisable to the last step; supplied fields stay exact and fixed; a held start replaces its own start potential and byte row, a held end its end potential, byte row and end span query, with the affected folds recomputed. Hard conditions on reversed-token or half-NONE pairs become impossible events. They cannot arise from supplied pairs or from H128's draws (a held end is drawn given its held start and vice versa); they are errors, not posteriors.",
+    "D3": "Preserved: the soft state stays the denoiser input; soft and byte evidence on either endpoint enters the start-conditioned end leaf before folding, so end evidence reaches the start, the chain states, the relation and other slots.",
+    "D4": "Unchanged: corruption, lifetimes, reveal levels and the clean-target conditional likelihood.",
+    "D5": "Preserved: reverse process, opening, due, dependence and stopping rules unchanged; FFBS draws from the exact joint.",
+    "D6": "Preserved: training exposure, the attached pass and extraction call the same TripletDenoiser::step and ChainCircuit::call with the same SpanPairCache and leaves.",
+    "D7": "Preserved in full: GraphMixer and the shared chain stay, and the end keeps its own state z1 reached through the transition, so changing what the circuit knows about the relation or another slot can still change the end at a fixed start on the same call.",
+    "D8": "Preserved: facts, EMPTY and their scores come only from the exactly normalised circuit, checked against finite enumeration in tests[1]; no external scorer, no output width cap.",
+    "D9": "Preserved: first-call, growth-free and terminal readings side by side in tests[2].",
+    "D10": "Preserved: parameter count, per-sweep and end-to-end seconds and memory, and per-update seconds measured and reported.",
+    "weakened": "None."
+  },
+  "confounders": [
+    "Immediate transfer, not trained capacity: tests[0] scores the conversion at 9726 with W_q = 0, beta_long = 0 and SpanPrior logits trained only through R03's token priors. A failure falsifies immediate transfer only.",
+    "The expected gain comes from an approximate rebuild with four differences from the exact law: start aliases weighted equally (13 of 98 rows have two start aliases); v18's posterior formed with R01 and R03 present; v18's end soft-evidence message at the target; and v18's leaves at every other slot's revealed or soft-evidenced endpoints (document 16 call 13, trajectory zero: 41 of 68 ends revealed). H127's +0.53 was the max-over-states bound (prebuild-screen-2 decision.json), not this rebuild. The rebuild itself (observation_frozen_v18_mixture, +0.19) over-predicted H127's exact reading by about 0.14.",
+    "Eligibility selection: rows are frozen on v18 frames, so trajectory selection is shared by all arms; document 5 has no rows and document 16 holds 60 of 98, so per-document averaging decides how much one document weighs.",
+    "Roster scope: the H119 roster excludes documents 26 and 34, which held 278 of the 498 cross-mention mismatches at 9726.",
+    "Same-token byte order (R18) stays unchanged: within one token, start and end bytes remain independent given the token.",
+    "Two different annotated mentions in source order remain a legal pair; missing annotation is not a negative label, so counts, shares, volume and unjudged share are all reported.",
+    "The per-start transfer cost (283.2G MAC per sweep at the ceiling, 36 x H127's addition) is arithmetic; its wall time is measured first in tests[2], and a gain that does not pay for it is not deployment approval.",
+    "Looked-at frames: H128 was designed from the same 98 rows and a rebuild computed on them; a pass on these frames confirms exact-equals-rebuild, not generality. tests[1] repeats the comparison on fresh frames frozen before any H128 reading.",
+    "Few clusters: on H127's published per-document means, dropping document 16 alone turns copied - v18 from [-0.0133, 0.1234] into [0.0022, 0.1384]; dropping document 4 or 17 gives about [-0.031, 0.10]. Leave-one-document-out intervals are reported as readings; the rule is unchanged.",
+    "The start receives no span-prior information: R03 is removed, and the per-(i, z1) normalised end leaf makes phi invisible to the start when the end carries no evidence. The unassisted span guardrail and the gold-start marginal reading cover this.",
+    "beta_long = 0 at conversion is not neutral against the band (in-band ends carry alpha * s on the span prior's logit scale, ends beyond W carry 0); each arm's end mass beyond W is reported."
+  ],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 20,
+      "cost_basis": "H127 attribution: 514 s for six arms on the same frames with the v18-frames build. Here: one both-off dump run plus a host f64 replay of about 308G multiply-adds by arithmetic (2 per-start passes over every frame's trajectory-zero slots, both roles, plus each row's per-start span-guardrail pass) on CPU cores 0-4,10-14. Launch to result within 20 min; incomplete is NOT_MEASURED.",
+      "command": "bash experiments/tools/h128/fixed_frame_replay.sh",
+      "comparisons": [
+        {
+          "control": "v18_9726",
+          "treatment": "v20_9726_copied_strength",
+          "criteria": "entry signature and guardrails (a guardrail fails only when its paired 95% interval lies wholly below 0)"
+        }
+      ],
+      "purpose": "Exact fixed-frame comparison on H127's frozen v18 frames (frames.sha256 9b3ac116...), with no new circuit code. In one run of the v18-frames build (branch h127-v18-frames) with R01 and R03 removed (read-only switches in the diagnostic path), dump each frame's trajectory-zero untempered call under the frame's supplied condition: per-document tables, transition W, gates and initial gates, initial law, relation and EMPTY leaves, endpoint potentials, token and byte virtual evidence, byte laws, raw boundaries, the span prior's interval logits and the raw role end strengths, with the build's own both-off readings. In host f64 on CPU, independent of device code, compute the five-step chain with the start-conditioned end leaf (copied: phi = softplus(raw) * s in band, W_q = 0, beta_long = 0; term-off: phi = 0) at gamma = 1, the registered reading and both guardrails. Precondition, else NOT_MEASURED: with phi = 0 and the legal-pair restriction off (the v18 both-off law) the replay reproduces every captured both-off reading of the same run within 1e-4 absolute (end given start and unassisted span probability per row, placed event log-probability per fact); the replay itself agrees with the chain oracle's enumeration on a tiny fixture in a CPU unit test of the same build. The control is the frozen v18 value; the treatment is the copied arm. Readings: term-off arm and copied minus term-off interval, per-document and per-role values, rows per document, leave-one-document-out, gold rank, largest competing end, end mass beyond W, gold-start marginal, dump and replay seconds.",
+      "signature": [
+        {
+          "metric": "fixed_frame_gold_raw_end_given_raw_start_probability",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "fixed_frame_unassisted_gold_role_span_probability",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "fixed_frame_placed_complete_gold_event_log_probability",
+          "direction": "not_down",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0
+      ],
+      "cost_minutes": 20,
+      "cost_basis": "v18 frame capture at H127 tests[2]'s measured rate (8 min 23 s for the ten roster documents) plus a dump and replay at tests[0]'s measured rate; capture, dump, replay and reading within 20 min wall time in total; incomplete is NOT_MEASURED.",
+      "command": "bash experiments/tools/h128/fresh_frames.sh",
+      "purpose": "The same comparison, criteria and precondition as tests[0] on frames no agent has scored. Document rule, fixed now: cohort cfebfaef (native54, validation split) indices after 29 in ascending order, skipping the twelve validation documents [2,3,4,5,6,14,16,17,18,26,29,34], at most ten: [30,31,32,33,35,36,37,38,39,40]. No selection on outcome. Freeze v18 frames with the same build, call selection (settled and terminal frames after the first call, more than one slot) and eligibility (H127 tests[2]), one document per process in that order, while time lasts: the next document starts only while the time left under the 20-minute cap exceeds tests[0]'s measured dump-and-replay seconds; a document whose capture does not finish before that margin is reached is dropped and reported, not scored, and no later document starts. The roster actually captured and its frames.sha256 are committed before any dump or replay reads them. Documents without rows are reported, not scored; fewer than two documents with rows is NOT_MEASURED.",
+      "signature": [
+        {
+          "metric": "fixed_frame_gold_raw_end_given_raw_start_probability",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "fixed_frame_unassisted_gold_role_span_probability",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "fixed_frame_placed_complete_gold_event_log_probability",
+          "direction": "not_down",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "offline",
+      "requires_survival": [
+        0,
+        1
+      ],
+      "cost_minutes": 20,
+      "cost_basis": "Incremental release build and CPU finite-enumeration tests on dgx-christos within 20 min wall time; incomplete = NOT_MEASURED.",
+      "command": "bash experiments/tools/h128/unit_admission.sh",
+      "purpose": "Correctness precondition only (0 failures is an invariant, not a signature): the streamed per-start transfer circuit against independent f64 finite enumeration for both roles, positive and EMPTY branches, every field hidden or revealed (end-only evidence reaching start, chain states, relation and other slots; end dependence on the relation at a fixed start), token and byte soft evidence, several raw aliases, union-of-pairs supply, start-specific exclusions in band and long tail, held rows, FFBS draws, split nonnegative backward against finite differences, tempering, and converter byte identity of kept tensors. Also: Eq. (9) intrinsic initial and transition flows against enumerated expected counts; phi tempered with psi (gamma = 1 and gamma = 0.1); impossible reversed or half-NONE hard conditions raise an error in held rows, scores, dependence and likelihood; the built circuit's fixed-frame readings equal tests[0]'s host replay within 1e-4 on the same frames.",
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "unit_test_failures",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0,
+        1,
+        2
+      ],
+      "cost_minutes": 20,
+      "cost_basis": "Reuse the saved v18 extraction on the roster (373.71 s baseline) and run one converted extraction; within 20 min wall time; incomplete = NOT_MEASURED.",
+      "command": "bash experiments/tools/h128/extraction_guardrails.sh",
+      "purpose": "End-to-end extraction guardrails and the D9 and D10 report at 9726 on the roster, same settings, no mechanism signature on arm-specific trajectories. Kills if terminal_distinct_judged_right_facts has a paired 95% interval wholly below 0, or if any treatment draw has a reversed token pair or half-NONE span. Report per-sweep GPU seconds and peak memory of the per-start transfer pass against v18, end-to-end seconds and peak memory, and every reading named in readings.D9 and readings.terminal_distinct_judged_right_facts. Report the per-call count of per-start passes by code path.",
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "terminal_distinct_judged_right_facts",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "reversed_or_half_none_spans_treatment",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "requires_survival": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "cost_minutes": 20,
+      "cost_basis": "Two paired updates per arm from immutable snapshot 9726, total within 20 min wall time including scoring; incomplete = NOT_MEASURED. Runs only inside the nonblocking locks and never stops training.",
+      "command": "bash experiments/tools/h128/train_probe.sh",
+      "purpose": "Training-health check only: identical batches, data order and seed, no linker-input change, no capability or F1 verdict. Guardrail: finite loss, gradients and count NLL, no new skipped batches, peak reserved GPU memory below the trainer limit. Report update seconds, peak reserved GPU memory, training and linker loss per arm. Survival is not deployment approval; gain is decided against measured cost.",
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "failed_or_missing_updates_or_skips_or_memory_limit",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "One independent falsification-critic pass on the registration (2026-12-03, .agents/H128-critic-pass.md in the main checkout): verdict REVISE. The owner accepted every required edit as written, with one change to the gates: guardrails fail only when the paired interval lies wholly on the adverse side, with no absolute targets. Applied in place before any result: the decision note (ported decide.mjs functions in commit 373032e7, sorted document keys, new order), mechanism (5), confounders[1] and four appended confounders, change.code (tempering of phi, Eq. (9) flows, impossible hard conditions), contract.D2, candidate (i)'s expected gain and cost, readings, and tests (new tests[0] exact host replay on H127's frozen frames and tests[1] on fresh frames with the document rule fixed in the entry; the former tests[1-3] become tests[2-4]). Review recorded as approved after the edits."
+  },
+  "decision": {
+    "verdict": "DROPPED_ON_COST",
+    "date": "2026-12-03",
+    "tier": 3,
+    "failure": "cost: not deployable at the measured cost after two repairs of the same structure (owner decision 2026-12-03). The quality signal did not fail.",
+    "summary": "Mechanism confirmed, form dropped. The exact start-conditioned end leaf raised the reading it targets on both replays and moved document 16's endpoints the predicted way, but one training update on a normal batch does not finish within 20 minutes against about 113 s on v18, after the second repair of the same structure. The structure that forces the cost: the end law is normalised per (start token, end state), so every slot and role needs a states x states transfer once per start token (T + 1 transfers per slot and role per pass, as per-start programs), on every swept slot and every posterior query.",
+    "measured": {
+      "tests[0]": "SURVIVES (experiments/results/H128/replay-h127-frames/decision.json): host f64 replay on H127's frozen v18 frames at 9726, 98 rows over 9 scored documents. Gold raw end given raw start: v18 0.2765, copied strength 0.5049, +0.228 [0.135, 0.319]. Guardrails: unassisted span +0.0088 [0.0025, 0.0153]; placed complete-event log p -12.004 -> -10.924, +1.080 [0.257, 2.084]. Precondition gaps at most 6.8e-6 against 1e-4.",
+      "tests[1]": "SURVIVES (experiments/results/H128/fresh-frames/replay/decision.json) on fresh frames, 2 documents (30, 31) only: 0.3969 -> 0.7385, +0.342 [0.327, 0.356]; span +0.0154 [0.0125, 0.0184]; log p +1.665 [1.617, 1.713]. Two clusters: thin evidence for generality.",
+      "build": "GPU head against the host replay on the same frames (experiments/results/H128/build-fixed-frames/check.json): REPRODUCED, largest gaps 6.7e-7 (end given start), 6.6e-7 (span), 3.2e-5 (event log p) against 1e-4.",
+      "document_16": "Extraction on the v20 conversion against the saved v18 validation (tests[3] NOT_MEASURED: its rule admitted document 16 only; observation): exact endpoints 157/208 vs 79/222, both-exact slots 53/104 vs 16/111, cross-mention 25/208 vs 142/222, reversed or half-NONE 0 vs 35; last call right/wrong/missed 4/2/42 vs 3/0/43, judged F1 0.154 vs 0.122; first call 0/1/46 vs 1/0/45.",
+      "cost": "As built (experiments/results/H128/build-cost): update 9727 652 s and 61.4 GB peak reserved vs v18 340 s and 51.9 GB; update 9728 unfinished at 1136 s; document 16 extraction 558-659 s vs 29.5 s (2157 per-start program columns and 4188 query program columns vs 0 on v18). After the first repair (chunked end masses, df45e058): slot-born-run-2 from start-10287 never completed an update (out of device memory; splitting dropped a document). After the second repair (tiles from the memory limit, leaves per run of slots, streamed sweep rows, exact log-product pair ends; cbe36e94, 5bad7cc5, ee682878): document 16 extraction 313 s; one update on batch 408c88... from 10287 ran out of device memory at 16 documents after about 290 s, split to 8, and its gradient pass was still running at the 20-minute limit (rollout alone 260 s); v18 averaged 113 s per update over 3,209 updates (361,824 s)."
+    },
+    "runs": "Both stopped and kept: slot-born-run-1 at stopped-10287 (resume: rm ~/dre-scratch/experiments/slot-born-run-1/STOP && systemctl --user start dre-joint-run@slot-born-run-1); slot-born-run-2 at 10287 (start-10287, v20). No document marked dropped in run-1's journal.",
+    "artifacts": ["experiments/results/H128/replay-h127-frames/decision.json", "experiments/results/H128/fresh-frames/replay/decision.json", "experiments/results/H128/build-fixed-frames/check.json", "experiments/results/H128/build-cost/merged-cost.json", "experiments/results/H128/build-guardrails/decision.json", "dgx-christos:~/dre-scratch/experiments/work/h128-speed-20261203T171218Z", "dgx-christos:~/dre-scratch/experiments/work/h128-speed-20261203T172552Z"],
+    "next": "H129 keeps the measured mechanism (an exact pair term between a role's start and end) in a form whose cost does not grow with start tokens per pass."
+  }
+}

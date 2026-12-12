@@ -1,0 +1,358 @@
+{
+ "step": 8076,
+ "piece": 1,
+ "complete": true,
+ "requested": [
+  16,
+  4,
+  17,
+  18
+ ],
+ "measured": [
+  4,
+  16,
+  17,
+  18
+ ],
+ "timed_out": [],
+ "failed": [],
+ "not_tried": [],
+ "seconds": 2198.670241531,
+ "calls": 427,
+ "first": {
+  "tp": 2,
+  "fp": 6,
+  "missed": 64,
+  "precision_exhaustive": 0.14285714285714285,
+  "recall": 0.030303030303030304,
+  "f1": 0.05
+ },
+ "last": {
+  "tp": 3,
+  "fp": 15,
+  "missed": 63,
+  "precision_exhaustive": 0.0625,
+  "recall": 0.045454545454545456,
+  "f1": 0.052631578947368425
+ },
+ "last_minus_first": {
+  "nll_per_fact": {
+   "estimate": 1.3441660347158892,
+   "interval": {
+    "low": 0.050902157808639825,
+    "high": 3.0244007444009227,
+    "samples": 2000
+   }
+  },
+  "own_slot_per_fact": {
+   "estimate": 5.704819170991176,
+   "interval": {
+    "low": 2.151293429272566,
+    "high": 10.642058346739404,
+    "samples": 2000
+   }
+  },
+  "f1": {
+   "estimate": 0.0026315789473684223,
+   "interval": {
+    "low": -0.017743702081051478,
+    "high": 0.04288499025341133,
+    "samples": 1852
+   }
+  },
+  "recall": {
+   "estimate": 0.015151515151515152,
+   "interval": {
+    "low": 0,
+    "high": 0.15000000000000002,
+    "samples": 2000
+   }
+  },
+  "precision_exhaustive": {
+   "estimate": -0.08035714285714285,
+   "interval": {
+    "low": -0.08499999999999999,
+    "high": 0,
+    "samples": 1852
+   }
+  },
+  "tp": {
+   "estimate": 1,
+   "interval": {
+    "low": 0,
+    "high": 3,
+    "samples": 2000
+   }
+  },
+  "drawn_minus_labelled_absolute_exhaustive": {
+   "estimate": -8.5,
+   "interval": {
+    "low": -9,
+    "high": -8,
+    "samples": 1852
+   }
+  }
+ },
+ "documents": [
+  {
+   "index": 4,
+   "id": "689985-0",
+   "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+   "exhaustive": false,
+   "labelled_facts": 2,
+   "calls": 52,
+   "seconds": 276.901136505,
+   "first": {
+    "call": 1,
+    "nll": 4.825289191588777,
+    "nll_per_fact": 2.4126445957943883,
+    "fields": null,
+    "own_slot_per_fact": 12.42981601624734,
+    "best_slot_per_fact": 5.802103206720409,
+    "counts": [
+     1,
+     0,
+     1
+    ],
+    "exhaustive_counts": [
+     0,
+     0,
+     0
+    ],
+    "drawn": 63
+   },
+   "last": {
+    "call": 52,
+    "nll": 4.262231743448061,
+    "nll_per_fact": 2.1311158717240306,
+    "fields": null,
+    "own_slot_per_fact": 25.087711533207344,
+    "best_slot_per_fact": 2.5053622634178687,
+    "counts": [
+     1,
+     0,
+     1
+    ],
+    "exhaustive_counts": [
+     0,
+     0,
+     0
+    ],
+    "drawn": 41
+   }
+  },
+  {
+   "index": 16,
+   "id": "Nicky Ladanowski",
+   "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+   "exhaustive": true,
+   "labelled_facts": 46,
+   "calls": 84,
+   "seconds": 456.925196582,
+   "first": {
+    "call": 1,
+    "nll": 856.6561653214303,
+    "nll_per_fact": 18.622960115683266,
+    "fields": {
+     "count": [
+      5.182106971740723,
+      5.54907608489522
+     ],
+     "relation": [
+      177.5728063583374,
+      297.0114041563195
+     ],
+     "subject": [
+      289.4513854980469,
+      504.2187809474632
+     ],
+     "object": [
+      374.8140869140625,
+      504.2187809474632
+     ],
+     "pair_coupling": 9.635779579242808
+    },
+    "own_slot_per_fact": 25.727274012444976,
+    "best_slot_per_fact": 14.460777865915764,
+    "counts": [
+     0,
+     1,
+     46
+    ],
+    "exhaustive_counts": [
+     0,
+     1,
+     46
+    ],
+    "drawn": 17
+   },
+   "last": {
+    "call": 84,
+    "nll": 1028.8710784380846,
+    "nll_per_fact": 22.36676257474097,
+    "fields": {
+     "count": [
+      5.25978946685791,
+      5.54907608489522
+     ],
+     "relation": [
+      205.45804500579834,
+      297.0114041563195
+     ],
+     "subject": [
+      320.73211669921875,
+      504.2187809474632
+     ],
+     "object": [
+      490.15423583984375,
+      504.2187809474632
+     ],
+     "pair_coupling": 7.2668914263658735
+    },
+    "own_slot_per_fact": 29.95723271636785,
+    "best_slot_per_fact": 14.862840480535123,
+    "counts": [
+     0,
+     9,
+     46
+    ],
+    "exhaustive_counts": [
+     0,
+     9,
+     46
+    ],
+    "drawn": 67
+   }
+  },
+  {
+   "index": 17,
+   "id": "Association of Australian Artistes",
+   "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+   "exhaustive": true,
+   "labelled_facts": 12,
+   "calls": 34,
+   "seconds": 206.149092771,
+   "first": {
+    "call": 1,
+    "nll": 127.27575013664416,
+    "nll_per_fact": 10.606312511387014,
+    "fields": {
+     "count": [
+      3.6897590160369873,
+      5.54907608489522
+     ],
+     "relation": [
+      41.150214433670044,
+      77.48123586686596
+     ],
+     "subject": [
+      48.47294616699219,
+      129.22788150693813
+     ],
+     "object": [
+      30.364585876464844,
+      129.22788150693813
+     ],
+     "pair_coupling": 3.5982446434801005
+    },
+    "own_slot_per_fact": 13.3632604062943,
+    "best_slot_per_fact": 10.549255469035067,
+    "counts": [
+     1,
+     5,
+     11
+    ],
+    "exhaustive_counts": [
+     1,
+     5,
+     11
+    ],
+    "drawn": 36
+   },
+   "last": {
+    "call": 34,
+    "nll": 137.6700973418111,
+    "nll_per_fact": 11.472508111817591,
+    "fields": {
+     "count": [
+      3.7027909755706787,
+      5.54907608489522
+     ],
+     "relation": [
+      41.423704385757446,
+      77.48123586686596
+     ],
+     "subject": [
+      59.480628967285156,
+      129.22788150693813
+     ],
+     "object": [
+      29.869407653808594,
+      129.22788150693813
+     ],
+     "pair_coupling": 3.1935653593892255
+    },
+    "own_slot_per_fact": 14.700136033298518,
+    "best_slot_per_fact": 9.109009944634499,
+    "counts": [
+     1,
+     6,
+     11
+    ],
+    "exhaustive_counts": [
+     1,
+     6,
+     11
+    ],
+    "drawn": 27
+   }
+  },
+  {
+   "index": 18,
+   "id": "987366",
+   "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+   "exhaustive": false,
+   "labelled_facts": 6,
+   "calls": 257,
+   "seconds": 1258.694815673,
+   "first": {
+    "call": 1,
+    "nll": 54.0275164150494,
+    "nll_per_fact": 9.0045860691749,
+    "fields": null,
+    "own_slot_per_fact": 19.44248299467918,
+    "best_slot_per_fact": 13.72167679874246,
+    "counts": [
+     0,
+     0,
+     6
+    ],
+    "exhaustive_counts": [
+     0,
+     0,
+     0
+    ],
+    "drawn": 3
+   },
+   "last": {
+    "call": 257,
+    "nll": 60.3166852357232,
+    "nll_per_fact": 10.052780872620533,
+    "fields": null,
+    "own_slot_per_fact": 24.03702983075679,
+    "best_slot_per_fact": 15.03328834887597,
+    "counts": [
+     1,
+     0,
+     5
+    ],
+    "exhaustive_counts": [
+     0,
+     0,
+     0
+    ],
+    "drawn": 205
+   }
+  }
+ ]
+}

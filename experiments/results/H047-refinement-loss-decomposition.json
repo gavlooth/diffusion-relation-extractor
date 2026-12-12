@@ -1,0 +1,5733 @@
+{
+  "analysis": "step-1 to step-12 decomposition of fixed-target gold log-probability (D9) from saved native54 validation records",
+  "update": 8064,
+  "first_step": 1,
+  "last_step": 12,
+  "inputs": {
+    "unchanged": {
+      "metrics_jsonl": "dgx-christos:/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/test-0/treatment/probe-LdvM6o/metrics.jsonl",
+      "sha256": "72a7ebc71b500576ae67de2d5319d01b49db3fd2e099cb0bdb1fddd914fbd9ad",
+      "validation_step": 8064
+    },
+    "teacher": {
+      "metrics_jsonl": "dgx-christos:/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/test-1/treatment/probe-VusA3c/metrics.jsonl",
+      "sha256": "2cfab6a93feee0d952ba85e8122a60ce9fee504ca8938a0cf1b066ca5d20fffc",
+      "validation_step": 8064
+    },
+    "count_prior": {
+      "metrics_jsonl": "dgx-christos:/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/test-3/treatment/probe-UmPNs7/metrics.jsonl",
+      "sha256": "bb88cc72f9fc3c2e0746c83cf9f9d369285fd459ae14f0ec59ee5452576cb99b",
+      "validation_step": 8064
+    }
+  },
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 20261106,
+    "unit": "canonical document (record_sha256)",
+    "interval": "percentile, paired first/last"
+  },
+  "definitions": {
+    "fixed_slot": "training_joint_log_p at the slot fixed by step-one matching; mean over targets equals the reported fixed_target_gold_log_p",
+    "best_slot_per_target": "joint_log_p at the slot where the target is most probable at that step; per-target maximum, not a one-to-one assignment, so it is an upper value",
+    "one_to_one_rematched_greedy": "each step gets its own one-to-one assignment: start at the fixed slots, move a target to its best slot (largest gain first) when no other gold target holds it; a lower value for the best one-to-one assignment, so best_one_to_one_change_lies_between gives [greedy last - best first, best last - greedy first]",
+    "contribution_to_mean_change": "class sum of last-minus-first divided by all targets; classes of one partition add up to the headline change",
+    "emission": "target triple among the judged-right triples of facts emitted at that step (agrees with projection.selected for every target)",
+    "entity_resolution": "emitted spans mapped to gold entity indices only through rows judged against gold entities in any of the three arms; unresolved rows are counted, never guessed",
+    "relation_factor": "first chain-rule part: log P(gold relation) at the slot, EMPTY included as one relation value"
+  },
+  "entity_resolution": {
+    "mapped_spans": 138,
+    "labels_named": 36
+  },
+  "arms": {
+    "unchanged": {
+      "documents": 54,
+      "canonical_document_clusters": 53,
+      "targets": 287,
+      "headline": {
+        "reported_first": -13.943610008423077,
+        "reported_last": -15.83686533856501,
+        "reported_f1_first": 0.1597444089456869,
+        "reported_f1_last": 0.1875,
+        "reported_change_ci95_evaluator": [
+          -2.4710542159638322,
+          -1.2753505577348527
+        ],
+        "fixed_slot": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -13.943610008423077,
+          "last": -15.83686533856501,
+          "change": -1.8932553301419324,
+          "change_ci95": [
+            -2.4110821174283714,
+            -1.2763220785442315
+          ],
+          "contribution_to_mean_change": -1.8932553301419324,
+          "contribution_ci95": [
+            -2.4110821174283714,
+            -1.2763220785442315
+          ]
+        },
+        "best_slot_per_target": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -12.696586054006676,
+          "last": -13.069174255961585,
+          "change": -0.3725882019549089,
+          "change_ci95": [
+            -0.8777930820458729,
+            0.21932686206248844
+          ],
+          "contribution_to_mean_change": -0.3725882019549089,
+          "contribution_ci95": [
+            -0.8777930820458729,
+            0.21932686206248844
+          ]
+        },
+        "fixed_minus_best_gap": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -1.2470239544164012,
+          "last": -2.7676910826034247,
+          "change": -1.5206671281870234,
+          "change_ci95": [
+            -1.9516018173549952,
+            -1.1337039541819476
+          ],
+          "contribution_to_mean_change": -1.5206671281870234,
+          "contribution_ci95": [
+            -1.9516018173549952,
+            -1.1337039541819476
+          ]
+        },
+        "one_to_one_rematched_greedy": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -13.943610008423077,
+          "last": -15.344396447321524,
+          "change": -1.4007864388984463,
+          "change_ci95": [
+            -1.9726487948773517,
+            -0.7423129962440769
+          ],
+          "contribution_to_mean_change": -1.4007864388984463,
+          "contribution_ci95": [
+            -1.9726487948773517,
+            -0.7423129962440769
+          ]
+        },
+        "targets_rematched_first": 0,
+        "targets_rematched_last": 41,
+        "best_one_to_one_change_lies_between": [
+          -2.6478103933148476,
+          0.8744357524614924
+        ]
+      },
+      "per_target_spread": {
+        "targets": 287,
+        "net_change_sum": -543.3642797507346,
+        "targets_gaining": 116,
+        "gain_sum": 179.6294083558023,
+        "targets_losing": 171,
+        "loss_sum": -722.9936881065369,
+        "targets_unchanged": 0,
+        "quantiles": {
+          "p0": -23.56248664855957,
+          "p5": -9.99499225616455,
+          "p25": -3.7750579118728638,
+          "p50": -0.6425800323486328,
+          "p75": 0.8121183216571808,
+          "p95": 2.79819345474243,
+          "p100": 10.783583641052246
+        },
+        "worst_tenth_of_targets": {
+          "targets": 29,
+          "change_sum": -322.70765686035156,
+          "share_of_net_change": 0.5939066458479604
+        },
+        "documents_with_targets": 51,
+        "documents_net_losing": 36,
+        "worst_documents": [
+          {
+            "document": "redocred/Nicky Ladanowski",
+            "targets": 46,
+            "change_sum": -114.25460577011108,
+            "share_of_net_change": 0.21027257408699146
+          },
+          {
+            "document": "sredfm/4570897",
+            "targets": 11,
+            "change_sum": -67.49460649490356,
+            "share_of_net_change": 0.12421612721002999
+          },
+          {
+            "document": "sredfm/987366",
+            "targets": 6,
+            "change_sum": -38.58522820472717,
+            "share_of_net_change": 0.0710117128465418
+          },
+          {
+            "document": "sredfm/7503",
+            "targets": 14,
+            "change_sum": -34.50498652458191,
+            "share_of_net_change": 0.0635024932820591
+          },
+          {
+            "document": "sredfm/58016323",
+            "targets": 14,
+            "change_sum": -33.381333351135254,
+            "share_of_net_change": 0.06143453774040642
+          }
+        ]
+      },
+      "by_first_step_level": {
+        "a_first_logp_at_least_-2": {
+          "targets": 21,
+          "canonical_documents": 14,
+          "first": -1.0761451471951746,
+          "last": -0.8846935368187371,
+          "change": 0.19145161037643751,
+          "change_ci95": [
+            -0.14209024465997658,
+            0.4634830466344611
+          ],
+          "contribution_to_mean_change": 0.01400865441778811,
+          "contribution_ci95": [
+            -0.007969378793686324,
+            0.03910236312836201
+          ]
+        },
+        "b_first_logp_-8_to_-2": {
+          "targets": 84,
+          "canonical_documents": 37,
+          "first": -4.964608436539059,
+          "last": -5.526480647424857,
+          "change": -0.5618722108857972,
+          "change_ci95": [
+            -1.2086132839130965,
+            0.383114989087365
+          ],
+          "contribution_to_mean_change": -0.164450403186087,
+          "contribution_ci95": [
+            -0.41169364445816203,
+            0.09624782809223584
+          ]
+        },
+        "c_first_logp_below_-8": {
+          "targets": 182,
+          "canonical_documents": 45,
+          "first": -19.572472064049688,
+          "last": -22.320755019292726,
+          "change": -2.7482829552430372,
+          "change_ci95": [
+            -3.539596191168921,
+            -1.9211669759978633
+          ],
+          "contribution_to_mean_change": -1.7428135813736334,
+          "contribution_ci95": [
+            -2.3468989835770953,
+            -1.2074739699771904
+          ]
+        }
+      },
+      "by_factor_at_fixed_slot": {
+        "relation": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -6.645131624319958,
+          "last": -7.710634809802286,
+          "change": -1.0655031854823285,
+          "change_ci95": [
+            -1.7170073405278286,
+            -0.2917057422305078
+          ],
+          "contribution_to_mean_change": -1.0655031854823285,
+          "contribution_ci95": [
+            -1.7170073405278286,
+            -0.2917057422305078
+          ]
+        },
+        "subject_start": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -2.1584018510036196,
+          "last": -2.350848952053157,
+          "change": -0.1924471010495373,
+          "change_ci95": [
+            -0.3118356779580793,
+            -0.07808848467190886
+          ],
+          "contribution_to_mean_change": -0.1924471010495373,
+          "contribution_ci95": [
+            -0.3118356779580793,
+            -0.07808848467190886
+          ]
+        },
+        "subject_end": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -1.2212000222234152,
+          "last": -1.4210075573218526,
+          "change": -0.1998075350984373,
+          "change_ci95": [
+            -0.3455233280237233,
+            -0.08946672155823497
+          ],
+          "contribution_to_mean_change": -0.1998075350984373,
+          "contribution_ci95": [
+            -0.3455233280237233,
+            -0.08946672155823497
+          ]
+        },
+        "object_start": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -2.2857289441637305,
+          "last": -2.598978342329402,
+          "change": -0.31324939816567127,
+          "change_ci95": [
+            -0.49002212958223895,
+            -0.18717182425783185
+          ],
+          "contribution_to_mean_change": -0.31324939816567127,
+          "contribution_ci95": [
+            -0.49002212958223895,
+            -0.18717182425783185
+          ]
+        },
+        "object_end": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -1.6331475754674096,
+          "last": -1.755395681658948,
+          "change": -0.12224810619153835,
+          "change_ci95": [
+            -0.19953483170272832,
+            -0.05802382980533727
+          ],
+          "contribution_to_mean_change": -0.12224810619153835,
+          "contribution_ci95": [
+            -0.19953483170272832,
+            -0.05802382980533727
+          ]
+        },
+        "subject_entity": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -3.3796018732270348,
+          "last": -3.7718565093750094,
+          "change": -0.3922546361479746,
+          "change_ci95": [
+            -0.6336995565342578,
+            -0.18073984028979082
+          ],
+          "contribution_to_mean_change": -0.3922546361479746,
+          "contribution_ci95": [
+            -0.6336995565342578,
+            -0.18073984028979082
+          ]
+        },
+        "object_entity": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -3.91887651963114,
+          "last": -4.35437402398835,
+          "change": -0.43549750435720963,
+          "change_ci95": [
+            -0.6664845416751719,
+            -0.26657661160092144
+          ],
+          "contribution_to_mean_change": -0.43549750435720963,
+          "contribution_ci95": [
+            -0.6664845416751719,
+            -0.26657661160092144
+          ]
+        },
+        "all_endpoints": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -7.298478392858175,
+          "last": -8.126230533363358,
+          "change": -0.8277521405051842,
+          "change_ci95": [
+            -1.1893399844747192,
+            -0.5447397053567001
+          ],
+          "contribution_to_mean_change": -0.8277521405051842,
+          "contribution_ci95": [
+            -1.1893399844747192,
+            -0.5447397053567001
+          ]
+        }
+      },
+      "by_factor_at_best_slot": {
+        "relation": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -5.2972729993036305,
+          "last": -4.7520663532536345,
+          "change": 0.5452066460499961,
+          "change_ci95": [
+            0.022553195666136783,
+            1.1695293327580796
+          ],
+          "contribution_to_mean_change": 0.5452066460499961,
+          "contribution_ci95": [
+            0.022553195666136783,
+            1.1695293327580796
+          ]
+        },
+        "all_endpoints": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -7.399313054985337,
+          "last": -8.317107887927667,
+          "change": -0.9177948329423291,
+          "change_ci95": [
+            -1.4748071935431153,
+            -0.4526182423830774
+          ],
+          "contribution_to_mean_change": -0.9177948329423291,
+          "contribution_ci95": [
+            -1.4748071935431153,
+            -0.4526182423830774
+          ]
+        }
+      },
+      "slot_assignment": {
+        "targets_best_slot_is_fixed_slot_first": 204,
+        "targets_best_slot_is_fixed_slot_last": 154,
+        "targets_sharing_best_slot_with_another_target_first": 113,
+        "targets_sharing_best_slot_with_another_target_last": 136,
+        "by_best_slot_at_last_step": {
+          "best_slot_moved_away": {
+            "targets": 133,
+            "canonical_documents": 44,
+            "first": -17.26703265107664,
+            "last": -21.31071172083231,
+            "change": -4.043679069755669,
+            "change_ci95": [
+              -5.062022590753984,
+              -3.2051805010424084
+            ],
+            "contribution_to_mean_change": -1.8739000567160418,
+            "contribution_ci95": [
+              -2.3294417474032323,
+              -1.4208765611218757
+            ]
+          },
+          "best_slot_still_fixed_slot": {
+            "targets": 154,
+            "canonical_documents": 49,
+            "first": -11.073381362495,
+            "last": -11.109452553879615,
+            "change": -0.03607119138461429,
+            "change_ci95": [
+              -0.5431974991603226,
+              0.4957157979047325
+            ],
+            "contribution_to_mean_change": -0.019355273425890593,
+            "contribution_ci95": [
+              -0.28155215306806725,
+              0.2844652784578587
+            ]
+          }
+        },
+        "best_slot_logp_by_best_slot_at_last_step": {
+          "best_slot_moved_away": {
+            "targets": 133,
+            "canonical_documents": 44,
+            "first": -14.693806798386394,
+            "last": -15.338325700477549,
+            "change": -0.6445189020911554,
+            "change_ci95": [
+              -1.3355211641903468,
+              0.16859356124421807
+            ],
+            "contribution_to_mean_change": -0.29867949121297444,
+            "contribution_ci95": [
+              -0.6182335166520555,
+              0.07458940608810066
+            ]
+          },
+          "best_slot_still_fixed_slot": {
+            "targets": 154,
+            "canonical_documents": 49,
+            "first": -10.971713592951463,
+            "last": -11.109452553879615,
+            "change": -0.13773896092815058,
+            "change_ci95": [
+              -0.6386078455139331,
+              0.4100726146835803
+            ],
+            "contribution_to_mean_change": -0.07390871074193446,
+            "contribution_ci95": [
+              -0.3391744260370671,
+              0.23874184626762762
+            ]
+          }
+        },
+        "relation_factor_by_best_slot_at_last_step": {
+          "best_slot_moved_away": {
+            "targets": 133,
+            "canonical_documents": 44,
+            "first": -8.752629640533176,
+            "last": -11.131351788808361,
+            "change": -2.378722148275185,
+            "change_ci95": [
+              -3.4416382909516288,
+              -1.2884895413208428
+            ],
+            "contribution_to_mean_change": -1.1023346540787442,
+            "contribution_ci95": [
+              -1.6138347844053904,
+              -0.5583915873851016
+            ]
+          },
+          "best_slot_still_fixed_slot": {
+            "targets": 154,
+            "canonical_documents": 49,
+            "first": -4.825019701226724,
+            "last": -4.756379237024313,
+            "change": 0.0686404642024113,
+            "change_ci95": [
+              -0.40421490878899546,
+              0.5638226568120764
+            ],
+            "contribution_to_mean_change": 0.03683146859641582,
+            "contribution_ci95": [
+              -0.20062727786707174,
+              0.3270520644211182
+            ]
+          }
+        },
+        "endpoints_by_best_slot_at_last_step": {
+          "best_slot_moved_away": {
+            "targets": 133,
+            "canonical_documents": 44,
+            "first": -8.51440301694368,
+            "last": -10.179359952870168,
+            "change": -1.6649569359264875,
+            "change_ci95": [
+              -2.5952698497715816,
+              -1.0343135695967811
+            ],
+            "contribution_to_mean_change": -0.771565409331787,
+            "contribution_ci95": [
+              -1.1126709601239422,
+              -0.4812077412135476
+            ]
+          },
+          "best_slot_still_fixed_slot": {
+            "targets": 154,
+            "canonical_documents": 49,
+            "first": -6.248361672057056,
+            "last": -6.35307330742566,
+            "change": -0.10471163536860402,
+            "change_ci95": [
+              -0.37323055254064424,
+              0.13225782435866837
+            ],
+            "contribution_to_mean_change": -0.05618673117339728,
+            "contribution_ci95": [
+              -0.21487536042327046,
+              0.0689102263654737
+            ]
+          }
+        },
+        "by_destination_of_best_slot": {
+          "not_moved": {
+            "targets": 154,
+            "canonical_documents": 49,
+            "first": -11.073381362495,
+            "last": -11.109452553879615,
+            "change": -0.03607119138461429,
+            "change_ci95": [
+              -0.5431974991603226,
+              0.4957157979047325
+            ],
+            "contribution_to_mean_change": -0.019355273425890593,
+            "contribution_ci95": [
+              -0.28155215306806725,
+              0.2844652784578587
+            ]
+          },
+          "to_other_targets_slot_it_left": {
+            "targets": 15,
+            "canonical_documents": 8,
+            "first": -13.48390523592631,
+            "last": -14.994543027877807,
+            "change": -1.5106377919514975,
+            "change_ci95": [
+              -2.6600333758827412,
+              0.09314273542828018
+            ],
+            "contribution_to_mean_change": -0.07895319470129777,
+            "contribution_ci95": [
+              -0.15788736420288263,
+              0.002273387362399559
+            ]
+          },
+          "to_other_targets_slot_still_its_best": {
+            "targets": 74,
+            "canonical_documents": 27,
+            "first": -19.377626723534352,
+            "last": -23.7558990620278,
+            "change": -4.37827233849345,
+            "change_ci95": [
+              -5.579607408910869,
+              -3.258973074912587
+            ],
+            "contribution_to_mean_change": -1.128892519332806,
+            "contribution_ci95": [
+              -1.5465054689432902,
+              -0.7348328104358605
+            ]
+          },
+          "to_slot_without_gold_target": {
+            "targets": 44,
+            "canonical_documents": 29,
+            "first": -15.007099693471735,
+            "last": -19.351590519601647,
+            "change": -4.344490826129913,
+            "change_ci95": [
+              -5.8889154460372,
+              -3.0118603831625252
+            ],
+            "contribution_to_mean_change": -0.666054342681938,
+            "contribution_ci95": [
+              -0.9761452872592534,
+              -0.4040569080840789
+            ]
+          }
+        }
+      },
+      "by_emission": {
+        "fixed_slot": {
+          "emitted_first_and_last": {
+            "targets": 20,
+            "canonical_documents": 15,
+            "first": -1.7729137307964264,
+            "last": -1.7909307145513593,
+            "change": -0.01801698375493288,
+            "change_ci95": [
+              -1.1572807928780093,
+              0.6672380475205894
+            ],
+            "contribution_to_mean_change": -0.0012555389376259847,
+            "contribution_ci95": [
+              -0.07300706111198438,
+              0.05218863656672832
+            ]
+          },
+          "emitted_first_dropped_last": {
+            "targets": 5,
+            "canonical_documents": 4,
+            "first": -2.21400990486145,
+            "last": -2.2898667573928835,
+            "change": -0.07585685253143311,
+            "change_ci95": [
+              -1.268444538116455,
+              0.47151730457941693
+            ],
+            "contribution_to_mean_change": -0.0013215479535092875,
+            "contribution_ci95": [
+              -0.013261918724882416,
+              0.007954851165237925
+            ]
+          },
+          "never_emitted": {
+            "targets": 252,
+            "canonical_documents": 48,
+            "first": -15.575115328270291,
+            "last": -17.734110038431865,
+            "change": -2.1589947101615725,
+            "change_ci95": [
+              -2.754850201575486,
+              -1.5008402974061463
+            ],
+            "contribution_to_mean_change": -1.8957026723369903,
+            "contribution_ci95": [
+              -2.4232400816725543,
+              -1.2914992940832226
+            ]
+          },
+          "newly_emitted_last": {
+            "targets": 10,
+            "canonical_documents": 8,
+            "first": -3.0358685553073883,
+            "last": -2.891667440533638,
+            "change": 0.1442011147737503,
+            "change_ci95": [
+              -1.044333071106827,
+              1.0887748301029205
+            ],
+            "contribution_to_mean_change": 0.0050244290861933905,
+            "contribution_ci95": [
+              -0.030338663267465298,
+              0.04616098515879468
+            ]
+          }
+        },
+        "fixed_slot_by_emission_and_best_slot": {
+          "emitted_first_and_last|best_slot_moved_away": {
+            "targets": 6,
+            "canonical_documents": 5,
+            "first": -3.3348920941352844,
+            "last": -4.504016478856404,
+            "change": -1.1691243847211201,
+            "change_ci95": [
+              -4.919934260845184,
+              0.8920035260064265
+            ],
+            "contribution_to_mean_change": -0.024441624767688925,
+            "contribution_ci95": [
+              -0.09633444789572959,
+              0.015588072250197899
+            ]
+          },
+          "emitted_first_and_last|best_slot_still_fixed_slot": {
+            "targets": 14,
+            "canonical_documents": 11,
+            "first": -1.1034944322226303,
+            "last": -0.62817967270634,
+            "change": 0.47531475951629026,
+            "change_ci95": [
+              0.1549995385762304,
+              0.8532550243445884
+            ],
+            "contribution_to_mean_change": 0.02318608583006294,
+            "contribution_ci95": [
+              0.004724155426600341,
+              0.05502279221631559
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_moved_away": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -2.605813980102539,
+            "last": -3.3512258529663086,
+            "change": -0.7454118728637695,
+            "change_ci95": [
+              -0.7454118728637695,
+              -0.7454118728637695
+            ],
+            "contribution_to_mean_change": -0.0025972539124173156,
+            "contribution_ci95": [
+              -0.00935761722715791,
+              0
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_still_fixed_slot": {
+            "targets": 4,
+            "canonical_documents": 4,
+            "first": -2.116058886051178,
+            "last": -2.024526983499527,
+            "change": 0.091531902551651,
+            "change_ci95": [
+              -1.268444538116455,
+              1.183477759361267
+            ],
+            "contribution_to_mean_change": 0.0012757059589080279,
+            "contribution_ci95": [
+              -0.012417979996026809,
+              0.015186219508879635
+            ]
+          },
+          "never_emitted|best_slot_moved_away": {
+            "targets": 122,
+            "canonical_documents": 42,
+            "first": -18.49113787783951,
+            "last": -22.79592580873458,
+            "change": -4.3047879308950705,
+            "change_ci95": [
+              -5.468946537062269,
+              -3.361208143100448
+            ],
+            "contribution_to_mean_change": -1.8299098521574864,
+            "contribution_ci95": [
+              -2.2795929414539695,
+              -1.3761789104714195
+            ]
+          },
+          "never_emitted|best_slot_still_fixed_slot": {
+            "targets": 130,
+            "canonical_documents": 45,
+            "first": -12.838540320213024,
+            "last": -12.9837906232247,
+            "change": -0.14525030301167416,
+            "change_ci95": [
+              -0.725438293516293,
+              0.482334902127082
+            ],
+            "contribution_to_mean_change": -0.06579282017950397,
+            "contribution_ci95": [
+              -0.32054142242595807,
+              0.22680112708244304
+            ]
+          },
+          "newly_emitted_last|best_slot_moved_away": {
+            "targets": 4,
+            "canonical_documents": 3,
+            "first": -4.49533873796463,
+            "last": -5.711596369743347,
+            "change": -1.216257631778717,
+            "change_ci95": [
+              -2.4508358240127563,
+              0.6132233142852783
+            ],
+            "contribution_to_mean_change": -0.016951325878449018,
+            "contribution_ci95": [
+              -0.043228434178743426,
+              0.005444507001688653
+            ]
+          },
+          "newly_emitted_last|best_slot_still_fixed_slot": {
+            "targets": 6,
+            "canonical_documents": 5,
+            "first": -2.062888433535894,
+            "last": -1.0117148210604985,
+            "change": 1.0511736124753952,
+            "change_ci95": [
+              0.8805329104264578,
+              1.3608805735905964
+            ],
+            "contribution_to_mean_change": 0.021975754964642408,
+            "contribution_ci95": [
+              0.004858140564616512,
+              0.04594279696937242
+            ]
+          }
+        },
+        "relation_factor_by_emission_and_best_slot": {
+          "emitted_first_and_last|best_slot_moved_away": {
+            "targets": 6,
+            "canonical_documents": 5,
+            "first": -0.8105462584644556,
+            "last": -0.6815153285861015,
+            "change": 0.12903092987835407,
+            "change_ci95": [
+              -0.020864024758338928,
+              0.4496409340037242
+            ],
+            "contribution_to_mean_change": 0.0026975107291641967,
+            "contribution_ci95": [
+              -0.0002790940800767439,
+              0.008760482950954536
+            ]
+          },
+          "emitted_first_and_last|best_slot_still_fixed_slot": {
+            "targets": 14,
+            "canonical_documents": 11,
+            "first": -0.545420960390142,
+            "last": -0.1869561216278401,
+            "change": 0.35846483876230195,
+            "change_ci95": [
+              0.07597409097319802,
+              0.7559150552844152
+            ],
+            "contribution_to_mean_change": 0.017486089695722046,
+            "contribution_ci95": [
+              0.002557108761812487,
+              0.047420698703461536
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_moved_away": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -2.265407085418701,
+            "last": -3.247079849243164,
+            "change": -0.9816727638244629,
+            "change_ci95": [
+              -0.9816727638244629,
+              -0.9816727638244629
+            ],
+            "contribution_to_mean_change": -0.0034204625917228673,
+            "contribution_ci95": [
+              -0.012323546619808608,
+              0
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_still_fixed_slot": {
+            "targets": 4,
+            "canonical_documents": 4,
+            "first": -1.0693713352065952,
+            "last": -1.0291632115840912,
+            "change": 0.04020812362250403,
+            "change_ci95": [
+              -0.183586984872818,
+              0.2233774383862808
+            ],
+            "contribution_to_mean_change": 0.0005603919668641678,
+            "contribution_ci95": [
+              -0.0015175648958745459,
+              0.0032601050329370265
+            ]
+          },
+          "never_emitted|best_slot_moved_away": {
+            "targets": 122,
+            "canonical_documents": 42,
+            "first": -9.412591852293518,
+            "last": -11.960439107953341,
+            "change": -2.547847255659824,
+            "change_ci95": [
+              -3.661630707101623,
+              -1.4001073237512152
+            ],
+            "contribution_to_mean_change": -1.0830570215696813,
+            "contribution_ci95": [
+              -1.5919351902281837,
+              -0.5528903708161245
+            ]
+          },
+          "never_emitted|best_slot_still_fixed_slot": {
+            "targets": 130,
+            "canonical_documents": 45,
+            "first": -5.5858534972255045,
+            "last": -5.571727787212541,
+            "change": 0.01412571001296433,
+            "change_ci95": [
+              -0.5166856404916853,
+              0.5988162326683828
+            ],
+            "contribution_to_mean_change": 0.006398405232353181,
+            "contribution_ci95": [
+              -0.22241218254328832,
+              0.2876007294349478
+            ]
+          },
+          "newly_emitted_last|best_slot_moved_away": {
+            "targets": 4,
+            "canonical_documents": 3,
+            "first": -2.1587128937244415,
+            "last": -3.490011230111122,
+            "change": -1.3312983363866806,
+            "change_ci95": [
+              -2.5922590494155884,
+              0.1481584906578064
+            ],
+            "contribution_to_mean_change": -0.01855468064650426,
+            "contribution_ci95": [
+              -0.04566693710752226,
+              0.0011485154314558636
+            ]
+          },
+          "newly_emitted_last|best_slot_still_fixed_slot": {
+            "targets": 6,
+            "canonical_documents": 5,
+            "first": -0.8297834272185961,
+            "last": -0.23729193583130836,
+            "change": 0.5924914913872877,
+            "change_ci95": [
+              0.17873114719986916,
+              1.0104346232045267
+            ],
+            "contribution_to_mean_change": 0.0123865817014764,
+            "contribution_ci95": [
+              0.0011609527190803955,
+              0.029417496595150507
+            ]
+          }
+        },
+        "best_slot_logp_by_emission_and_best_slot": {
+          "emitted_first_and_last|best_slot_moved_away": {
+            "targets": 6,
+            "canonical_documents": 5,
+            "first": -0.9280441105365753,
+            "last": -0.786461296180884,
+            "change": 0.14158281435569128,
+            "change_ci95": [
+              -0.12205203870932262,
+              0.29151425063610076
+            ],
+            "contribution_to_mean_change": 0.0029599194638820474,
+            "contribution_ci95": [
+              -0.0014122329000744594,
+              0.008815791176022152
+            ]
+          },
+          "emitted_first_and_last|best_slot_still_fixed_slot": {
+            "targets": 14,
+            "canonical_documents": 11,
+            "first": -1.1034944322226303,
+            "last": -0.62817967270634,
+            "change": 0.47531475951629026,
+            "change_ci95": [
+              0.1549995385762304,
+              0.8532550243445884
+            ],
+            "contribution_to_mean_change": 0.02318608583006294,
+            "contribution_ci95": [
+              0.004724155426600341,
+              0.05502279221631559
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_moved_away": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -2.605813980102539,
+            "last": -2.2641360759735107,
+            "change": 0.3416779041290283,
+            "change_ci95": [
+              0.3416779041290283,
+              0.3416779041290283
+            ],
+            "contribution_to_mean_change": 0.0011905153453973113,
+            "contribution_ci95": [
+              0,
+              0.00428929449370514
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_still_fixed_slot": {
+            "targets": 4,
+            "canonical_documents": 4,
+            "first": -2.116058886051178,
+            "last": -2.024526983499527,
+            "change": 0.091531902551651,
+            "change_ci95": [
+              -1.268444538116455,
+              1.183477759361267
+            ],
+            "contribution_to_mean_change": 0.0012757059589080279,
+            "contribution_ci95": [
+              -0.012417979996026809,
+              0.015186219508879635
+            ]
+          },
+          "never_emitted|best_slot_moved_away": {
+            "targets": 122,
+            "canonical_documents": 42,
+            "first": -15.855860032019068,
+            "last": -16.61703678330437,
+            "change": -0.7611767512853028,
+            "change_ci95": [
+              -1.5129356574811483,
+              0.11510364890751594
+            ],
+            "contribution_to_mean_change": -0.3235664238913134,
+            "contribution_ci95": [
+              -0.6448197737304848,
+              0.04553864041809767
+            ]
+          },
+          "never_emitted|best_slot_still_fixed_slot": {
+            "targets": 130,
+            "canonical_documents": 45,
+            "first": -12.71810311629222,
+            "last": -12.9837906232247,
+            "change": -0.26568750693247867,
+            "change_ci95": [
+              -0.8470436670369916,
+              0.3702217246830459
+            ],
+            "contribution_to_mean_change": -0.12034625749554784,
+            "contribution_ci95": [
+              -0.3760943947621921,
+              0.17572959660577162
+            ]
+          },
+          "newly_emitted_last|best_slot_moved_away": {
+            "targets": 4,
+            "canonical_documents": 3,
+            "first": -2.921825408935547,
+            "last": -1.4339816868305206,
+            "change": 1.4878437221050262,
+            "change_ci95": [
+              0.9287413358688354,
+              1.6956263780593872
+            ],
+            "contribution_to_mean_change": 0.020736497869059598,
+            "contribution_ci95": [
+              0,
+              0.03999419852367567
+            ]
+          },
+          "newly_emitted_last|best_slot_still_fixed_slot": {
+            "targets": 6,
+            "canonical_documents": 5,
+            "first": -2.062888433535894,
+            "last": -1.0117148210604985,
+            "change": 1.0511736124753952,
+            "change_ci95": [
+              0.8805329104264578,
+              1.3608805735905964
+            ],
+            "contribution_to_mean_change": 0.021975754964642408,
+            "contribution_ci95": [
+              0.004858140564616512,
+              0.04594279696937242
+            ]
+          }
+        },
+        "projection_loss_reasons": {
+          "step_1": {
+            "proposal_missing": 221,
+            "selected": 25,
+            "does_not_beat_empty": 32,
+            "another_positive_tuple_ranks_higher": 8,
+            "duplicate_or_ontology_selection": 1
+          },
+          "step_12": {
+            "does_not_beat_empty": 40,
+            "selected": 30,
+            "proposal_missing": 180,
+            "duplicate_or_ontology_selection": 5,
+            "another_positive_tuple_ranks_higher": 32
+          }
+        }
+      },
+      "by_document_size": {
+        "gold_targets_per_document": {
+          "a_1_to_3": {
+            "targets": 44,
+            "canonical_documents": 20,
+            "first": -12.00210788846016,
+            "last": -13.531775391914628,
+            "change": -1.5296675034544684,
+            "change_ci95": [
+              -2.6621855518442112,
+              -0.24102458747342126
+            ],
+            "contribution_to_mean_change": -0.2345134848501624,
+            "contribution_ci95": [
+              -0.5247766798506751,
+              -0.03355670527844082
+            ]
+          },
+          "b_4_to_6": {
+            "targets": 94,
+            "canonical_documents": 20,
+            "first": -16.38074558148993,
+            "last": -18.24656908253723,
+            "change": -1.8658235010473019,
+            "change_ci95": [
+              -2.9096199689810467,
+              -0.8237492048394007
+            ],
+            "contribution_to_mean_change": -0.6111059550468515,
+            "contribution_ci95": [
+              -1.1341142328054248,
+              -0.23396271637424995
+            ]
+          },
+          "c_7_to_11": {
+            "targets": 77,
+            "canonical_documents": 8,
+            "first": -16.068888085398388,
+            "last": -17.780119285688965,
+            "change": -1.7112312002905778,
+            "change_ci95": [
+              -3.3595359838890877,
+              -0.3063198326497662
+            ],
+            "contribution_to_mean_change": -0.45911080983405744,
+            "contribution_ci95": [
+              -1.042289695436306,
+              -0.04757392125963461
+            ]
+          },
+          "d_more_than_11": {
+            "targets": 72,
+            "canonical_documents": 3,
+            "first": -9.675400806797875,
+            "last": -12.021327168991169,
+            "change": -2.345926362193293,
+            "change_ci95": [
+              -2.4837957776111104,
+              -1.678925481935342
+            ],
+            "contribution_to_mean_change": -0.5885250804108609,
+            "contribution_ci95": [
+              -1.1714630615392352,
+              0
+            ]
+          }
+        },
+        "distinct_gold_entities_per_document": {
+          "a_1_to_3": {
+            "targets": 29,
+            "canonical_documents": 15,
+            "first": -9.576960703422284,
+            "last": -11.11608388506133,
+            "change": -1.5391231816390465,
+            "change_ci95": [
+              -2.675473045737579,
+              -0.2343831131820177
+            ],
+            "contribution_to_mean_change": -0.15552115772659356,
+            "contribution_ci95": [
+              -0.3781315649573964,
+              -0.016966642293231495
+            ]
+          },
+          "b_4_to_6": {
+            "targets": 94,
+            "canonical_documents": 22,
+            "first": -16.060350270347392,
+            "last": -18.08897476381761,
+            "change": -2.0286244934702173,
+            "change_ci95": [
+              -3.150162336859174,
+              -0.9723127759505021
+            ],
+            "contribution_to_mean_change": -0.6644275344466913,
+            "contribution_ci95": [
+              -1.2301950019079986,
+              -0.27310425449645587
+            ]
+          },
+          "c_7_to_10": {
+            "targets": 96,
+            "canonical_documents": 11,
+            "first": -17.143450532244362,
+            "last": -19.016476928974345,
+            "change": -1.8730263967299834,
+            "change_ci95": [
+              -3.0757387349861007,
+              -0.7488861711328695
+            ],
+            "contribution_to_mean_change": -0.6265175403696112,
+            "contribution_ci95": [
+              -1.2235945551632699,
+              -0.16507027069209296
+            ]
+          },
+          "d_more_than_10": {
+            "targets": 68,
+            "canonical_documents": 3,
+            "first": -8.362353463383283,
+            "last": -10.24806627236745,
+            "change": -1.8857128089841675,
+            "change_ci95": [
+              -2.4837957776111104,
+              0.6173240542411804
+            ],
+            "contribution_to_mean_change": -0.4467890975990362,
+            "contribution_ci95": [
+              -1.039205263569262,
+              0.048993972558823845
+            ]
+          }
+        },
+        "by_source": {
+          "redfm": {
+            "targets": 32,
+            "canonical_documents": 14,
+            "first": -5.364820588787552,
+            "last": -5.564376189664472,
+            "change": -0.19955560087691993,
+            "change_ci95": [
+              -1.267850610089826,
+              0.5512139456719874
+            ],
+            "contribution_to_mean_change": -0.022250101839935324,
+            "contribution_ci95": [
+              -0.13157474948758668,
+              0.06231779069342245
+            ]
+          },
+          "redocred": {
+            "targets": 58,
+            "canonical_documents": 2,
+            "first": -8.581195596990915,
+            "last": -10.89846648584152,
+            "change": -2.3172708888506066,
+            "change_ci95": [
+              -2.4837957776111104,
+              -1.678925481935342
+            ],
+            "contribution_to_mean_change": -0.4682986465273003,
+            "contribution_ci95": [
+              -1.0438661607084647,
+              0
+            ]
+          },
+          "sredfm": {
+            "targets": 197,
+            "canonical_documents": 35,
+            "first": -16.915900857618013,
+            "last": -18.95943785746237,
+            "change": -2.043536999844355,
+            "change_ci95": [
+              -2.7900843260706094,
+              -1.3106232907262985
+            ],
+            "contribution_to_mean_change": -1.4027065817746966,
+            "contribution_ci95": [
+              -2.1719157683823176,
+              -0.7725150541469571
+            ]
+          }
+        }
+      },
+      "competition": {
+        "row_entity_coverage": {
+          "step_1": {
+            "rows": 12738,
+            "judged": 26,
+            "resolved_by_spans": 184,
+            "unresolved": 12528
+          },
+          "step_12": {
+            "rows": 13824,
+            "judged": 33,
+            "resolved_by_spans": 125,
+            "unresolved": 13666
+          }
+        },
+        "targets_with_competitor": {
+          "step_1": {
+            "targets_with_any": 69,
+            "same_pair_other_relation": 45,
+            "swapped_pair": 27,
+            "one_shared_entity_same_relation": 20,
+            "max_competitor_probability_mean": 0.24560730498645345
+          },
+          "step_12": {
+            "targets_with_any": 92,
+            "same_pair_other_relation": 40,
+            "swapped_pair": 27,
+            "one_shared_entity_same_relation": 45,
+            "max_competitor_probability_mean": 0.28656765241446297
+          }
+        },
+        "by_competitor_presence": {
+          "absent_first_absent_last": {
+            "targets": 184,
+            "canonical_documents": 47,
+            "first": -16.659853891672,
+            "last": -18.94538532614546,
+            "change": -2.28553143447346,
+            "change_ci95": [
+              -2.9723802979122342,
+              -1.500776890222082
+            ],
+            "contribution_to_mean_change": -1.4652884457948316,
+            "contribution_ci95": [
+              -1.9491973759346097,
+              -0.9499519329461568
+            ]
+          },
+          "absent_first_present_last": {
+            "targets": 34,
+            "canonical_documents": 11,
+            "first": -9.74225979517488,
+            "last": -10.937422835651565,
+            "change": -1.1951630404766869,
+            "change_ci95": [
+              -1.9120660883245975,
+              0.9494407700239735
+            ],
+            "contribution_to_mean_change": -0.14158725915054826,
+            "contribution_ci95": [
+              -0.33113480128408834,
+              0.05347879188556452
+            ]
+          },
+          "present_first_absent_last": {
+            "targets": 11,
+            "canonical_documents": 9,
+            "first": -12.23513913154602,
+            "last": -16.379933191971347,
+            "change": -4.144794060425325,
+            "change_ci95": [
+              -7.2490327343344685,
+              -0.41763598242436073
+            ],
+            "contribution_to_mean_change": -0.15885970266438526,
+            "contribution_ci95": [
+              -0.34843858757830914,
+              -0.013280785209789694
+            ]
+          },
+          "present_first_present_last": {
+            "targets": 58,
+            "canonical_documents": 30,
+            "first": -8.113441256324537,
+            "last": -8.744445010923362,
+            "change": -0.6310037545988272,
+            "change_ci95": [
+              -1.4628232332653013,
+              0.17773404266971804
+            ],
+            "contribution_to_mean_change": -0.12751992253216718,
+            "contribution_ci95": [
+              -0.3156321624027594,
+              0.0306871404660271
+            ]
+          }
+        },
+        "fixed_slot_content_first_to_last": {
+          "another_gold_fact->another_gold_fact": {
+            "targets": 3,
+            "canonical_documents": 3,
+            "first": -3.022353410720825,
+            "last": -3.8197690645853677,
+            "change": -0.7974156538645426,
+            "change_ci95": [
+              -1.4529385566711426,
+              0.339216947555542
+            ],
+            "contribution_to_mean_change": -0.008335355266876752,
+            "contribution_ci95": [
+              -0.025671175059023093,
+              0.001978231405894471
+            ]
+          },
+          "fact_with_unresolved_entities->another_gold_fact": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -8.644864082336426,
+            "last": -13.858769416809082,
+            "change": -5.213905334472656,
+            "change_ci95": [
+              -5.213905334472656,
+              -5.213905334472656
+            ],
+            "contribution_to_mean_change": -0.018166917541716572,
+            "contribution_ci95": [
+              -0.05837007680435859,
+              0
+            ]
+          },
+          "fact_with_unresolved_entities->fact_with_unresolved_entities": {
+            "targets": 104,
+            "canonical_documents": 35,
+            "first": -19.79907572040191,
+            "last": -22.59681445016311,
+            "change": -2.797738729761197,
+            "change_ci95": [
+              -3.947975596736617,
+              -1.699222128029788
+            ],
+            "contribution_to_mean_change": -1.0138147313420365,
+            "contribution_ci95": [
+              -1.6020949809100544,
+              -0.53805587835286
+            ]
+          },
+          "fact_with_unresolved_entities->not_emitted": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -28.767929077148438,
+            "last": -30.05345344543457,
+            "change": -1.2855243682861328,
+            "change_ci95": [
+              -1.2855243682861328,
+              -1.2855243682861328
+            ],
+            "contribution_to_mean_change": -0.004479178983575376,
+            "contribution_ci95": [
+              -0.01582305919976882,
+              0
+            ]
+          },
+          "fact_with_unresolved_entities->other_resolved_fact": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -17.996320724487305,
+            "last": -29.020727157592773,
+            "change": -11.024406433105469,
+            "change_ci95": [
+              -11.024406433105469,
+              -11.024406433105469
+            ],
+            "contribution_to_mean_change": -0.038412565969008605,
+            "contribution_ci95": [
+              -0.13499963330285217,
+              0
+            ]
+          },
+          "fact_with_unresolved_entities->same_pair_other_relation": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -10.276206016540527,
+            "last": -2.4823763370513916,
+            "change": 7.793829679489136,
+            "change_ci95": [
+              7.793829679489136,
+              7.793829679489136
+            ],
+            "contribution_to_mean_change": 0.02715620097382974,
+            "contribution_ci95": [
+              0,
+              0.09783562545349607
+            ]
+          },
+          "fact_with_unresolved_entities->this_gold_fact": {
+            "targets": 3,
+            "canonical_documents": 3,
+            "first": -1.8242702583471935,
+            "last": -1.1469717174768448,
+            "change": 0.6772985408703486,
+            "change_ci95": [
+              0.15150628983974457,
+              1.0172218084335327
+            ],
+            "contribution_to_mean_change": 0.007079775688540229,
+            "contribution_ci95": [
+              0,
+              0.0189779388037943
+            ]
+          },
+          "not_emitted->another_gold_fact": {
+            "targets": 4,
+            "canonical_documents": 3,
+            "first": -3.9588471055030823,
+            "last": -4.703740239143372,
+            "change": -0.7448931336402893,
+            "change_ci95": [
+              -2.514995574951172,
+              1.0981576442718506
+            ],
+            "contribution_to_mean_change": -0.010381785834707865,
+            "contribution_ci95": [
+              -0.040563599163037686,
+              0.01708694994391634
+            ]
+          },
+          "not_emitted->fact_with_unresolved_entities": {
+            "targets": 57,
+            "canonical_documents": 33,
+            "first": -14.609529827770434,
+            "last": -16.467700610035344,
+            "change": -1.8581707822649103,
+            "change_ci95": [
+              -3.0313972637728677,
+              -0.8054416860367434
+            ],
+            "contribution_to_mean_change": -0.36904437139059193,
+            "contribution_ci95": [
+              -0.6491310242668423,
+              -0.14492314543721188
+            ]
+          },
+          "not_emitted->not_emitted": {
+            "targets": 79,
+            "canonical_documents": 21,
+            "first": -10.890913048876993,
+            "last": -12.5962044740025,
+            "change": -1.7052914251255085,
+            "change_ci95": [
+              -2.268410026178102,
+              0.23134344665816503
+            ],
+            "contribution_to_mean_change": -0.46940077555719567,
+            "contribution_ci95": [
+              -1.0398084980848707,
+              0.02749517014370868
+            ]
+          },
+          "not_emitted->one_shared_entity": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -5.177614212036133,
+            "last": -4.242794513702393,
+            "change": 0.9348196983337402,
+            "change_ci95": [
+              0.9348196983337402,
+              0.9348196983337402
+            ],
+            "contribution_to_mean_change": 0.0032572114924520564,
+            "contribution_ci95": [
+              0,
+              0.008105960452817255
+            ]
+          },
+          "not_emitted->same_pair_other_relation": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -1.952431082725525,
+            "last": -2.189391851425171,
+            "change": -0.236960768699646,
+            "change_ci95": [
+              -0.236960768699646,
+              -0.236960768699646
+            ],
+            "contribution_to_mean_change": -0.000825647277699115,
+            "contribution_ci95": [
+              -0.0028212425044028,
+              0
+            ]
+          },
+          "not_emitted->this_gold_fact": {
+            "targets": 3,
+            "canonical_documents": 2,
+            "first": -1.8542630076408386,
+            "last": -0.7505492866039276,
+            "change": 1.103713721036911,
+            "change_ci95": [
+              0.8892156034708023,
+              1.5327099561691284
+            ],
+            "contribution_to_mean_change": 0.011537077223382345,
+            "contribution_ci95": [
+              0,
+              0.030886082778782447
+            ]
+          },
+          "one_shared_entity->fact_with_unresolved_entities": {
+            "targets": 4,
+            "canonical_documents": 3,
+            "first": -18.189737796783447,
+            "last": -22.927831172943115,
+            "change": -4.738093376159668,
+            "change_ci95": [
+              -12.888790130615234,
+              2.1932449340820312
+            ],
+            "contribution_to_mean_change": -0.06603614461546575,
+            "contribution_ci95": [
+              -0.21097182904777798,
+              0.028766233437631114
+            ]
+          },
+          "one_shared_entity->one_shared_entity": {
+            "targets": 3,
+            "canonical_documents": 3,
+            "first": -8.692169348398844,
+            "last": -6.7971107959747314,
+            "change": 1.895058552424113,
+            "change_ci95": [
+              1.469639778137207,
+              2.1635656356811523
+            ],
+            "contribution_to_mean_change": 0.01980897441558306,
+            "contribution_ci95": [
+              0,
+              0.04371293837343702
+            ]
+          },
+          "same_pair_other_relation->fact_with_unresolved_entities": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -4.53781270980835,
+            "last": -2.408172130584717,
+            "change": 2.129640579223633,
+            "change_ci95": [
+              2.129640579223633,
+              2.129640579223633
+            ],
+            "contribution_to_mean_change": 0.00742035045025656,
+            "contribution_ci95": [
+              0,
+              0.025153235187680704
+            ]
+          },
+          "same_pair_other_relation->same_pair_other_relation": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -10.516901016235352,
+            "last": -7.36129093170166,
+            "change": 3.1556100845336914,
+            "change_ci95": [
+              3.1556100845336914,
+              3.1556100845336914
+            ],
+            "contribution_to_mean_change": 0.010995157088967566,
+            "contribution_ci95": [
+              0,
+              0.04045979167870768
+            ]
+          },
+          "same_pair_other_relation->this_gold_fact": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -1.5819523334503174,
+            "last": -0.46644115447998047,
+            "change": 1.115511178970337,
+            "change_ci95": [
+              1.115511178970337,
+              1.115511178970337
+            ],
+            "contribution_to_mean_change": 0.0038867985329976897,
+            "contribution_ci95": [
+              0,
+              0.013730427721400313
+            ]
+          },
+          "this_gold_fact->fact_with_unresolved_entities": {
+            "targets": 2,
+            "canonical_documents": 2,
+            "first": -2.8112749457359314,
+            "last": -4.453020334243774,
+            "change": -1.641745388507843,
+            "change_ci95": [
+              -2.015046238899231,
+              -1.268444538116455
+            ],
+            "contribution_to_mean_change": -0.011440734414688802,
+            "contribution_ci95": [
+              -0.03098485613906333,
+              0
+            ]
+          },
+          "this_gold_fact->not_emitted": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -0.9263787269592285,
+            "last": -1.0730438232421875,
+            "change": -0.14666509628295898,
+            "change_ci95": [
+              -0.14666509628295898,
+              -0.14666509628295898
+            ],
+            "contribution_to_mean_change": -0.0005110282100451532,
+            "contribution_ci95": [
+              -0.0017599811553955077,
+              0
+            ]
+          },
+          "this_gold_fact->same_pair_other_relation": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -2.298447370529175,
+            "last": -1.7006878852844238,
+            "change": 0.597759485244751,
+            "change_ci95": [
+              0.597759485244751,
+              0.597759485244751
+            ],
+            "contribution_to_mean_change": 0.0020827856628736967,
+            "contribution_ci95": [
+              0,
+              0.007598637524297682
+            ]
+          },
+          "this_gold_fact->this_gold_fact": {
+            "targets": 14,
+            "canonical_documents": 10,
+            "first": -1.179567965944963,
+            "last": -0.679991683922708,
+            "change": 0.4995762820222548,
+            "change_ci95": [
+              0.17946551723617027,
+              0.9050251461809412
+            ],
+            "contribution_to_mean_change": 0.024369574732792918,
+            "contribution_ci95": [
+              0.00544500747267373,
+              0.05627404782968231
+            ]
+          }
+        }
+      },
+      "empty": {
+        "positive_mass_sum_all_slots": {
+          "slots": 15616,
+          "first": 14396.711330087463,
+          "last": 14408.867100752983
+        },
+        "exhaustive_conditional_empty_nll": {
+          "exhaustive_documents": 2,
+          "conditional_empty_nll_first": 19.991771697998047,
+          "conditional_empty_nll_last": 11.26959228515625
+        },
+        "fixed_slot_emitted_both_steps": {
+          "relation_factor": {
+            "targets": 140,
+            "canonical_documents": 43,
+            "first": -8.30499988729129,
+            "last": -9.509538603674654,
+            "change": -1.2045387163833636,
+            "change_ci95": [
+              -2.3396373705032043,
+              -0.16881228512923013
+            ],
+            "contribution_to_mean_change": -0.5875798616504213,
+            "contribution_ci95": [
+              -1.2050186988286895,
+              -0.08616584948530923
+            ]
+          },
+          "log_not_empty": {
+            "targets": 140,
+            "canonical_documents": 43,
+            "first": -0.013320907838772114,
+            "last": -0.002147693312226981,
+            "change": 0.011173214526545131,
+            "change_ci95": [
+              0.00716871356634876,
+              0.01669954415053395
+            ],
+            "contribution_to_mean_change": 0.0054503485495342105,
+            "contribution_ci95": [
+              0.0031314462903543248,
+              0.008662242300211734
+            ]
+          },
+          "log_relation_given_fact": {
+            "targets": 140,
+            "canonical_documents": 43,
+            "first": -8.29167897945252,
+            "last": -9.507390910362426,
+            "change": -1.215711930909908,
+            "change_ci95": [
+              -2.351586574900295,
+              -0.1804756777765264
+            ],
+            "contribution_to_mean_change": -0.5930302101999552,
+            "contribution_ci95": [
+              -1.2099781737852022,
+              -0.09184822179345326
+            ]
+          },
+          "empty_probability": {
+            "targets": 140,
+            "canonical_documents": 43,
+            "first": 0.012853731664746511,
+            "last": 0.0021308923712080445,
+            "change": -0.01072283929353847,
+            "change_ci95": [
+              -0.01595279724845437,
+              -0.006969983477663592
+            ],
+            "contribution_to_mean_change": -0.005230653313921205,
+            "contribution_ci95": [
+              -0.008231862519539522,
+              -0.003033904012291164
+            ]
+          }
+        },
+        "best_gold_candidate_slot_empty_probability": {
+          "targets": 66,
+          "canonical_documents": 26,
+          "first": 0.3235503615285412,
+          "last": 0.20658953525999477,
+          "change": -0.11696082626854648,
+          "change_ci95": [
+            -0.16327937382901303,
+            -0.04036579376950126
+          ],
+          "contribution_to_mean_change": -0.026896914751651804,
+          "contribution_ci95": [
+            -0.04682003187528236,
+            -0.006368506897026587
+          ]
+        },
+        "best_gold_candidate_tuple_probability": {
+          "targets": 66,
+          "canonical_documents": 26,
+          "first": 0.16395095559247155,
+          "last": 0.24038899419914136,
+          "change": 0.0764380386066698,
+          "change_ci95": [
+            0.03668771596355337,
+            0.14056556646866206
+          ],
+          "contribution_to_mean_change": 0.01757808553324114,
+          "contribution_ci95": [
+            0.007498233175631701,
+            0.030788140505603606
+          ]
+        },
+        "relation_rank_where_best_slot_is_fixed_slot": {
+          "best_slot_not_fixed_slot_at_both_steps": {
+            "targets": 145,
+            "canonical_documents": 44,
+            "first": -8.457560424211211,
+            "last": -10.559769689330253,
+            "change": -2.102209265119043,
+            "change_ci95": [
+              -3.1114111649745766,
+              -1.0855393214267663
+            ],
+            "contribution_to_mean_change": -1.062091788997426,
+            "contribution_ci95": [
+              -1.5657205568377215,
+              -0.5011794564952933
+            ]
+          },
+          "relation_rank_1_to_1": {
+            "targets": 31,
+            "canonical_documents": 22,
+            "first": -0.37122335128703005,
+            "last": -0.1923991807383455,
+            "change": 0.17882417054868452,
+            "change_ci95": [
+              0.11159966841430471,
+              0.24800095204087644
+            ],
+            "contribution_to_mean_change": 0.019315502742192407,
+            "contribution_ci95": [
+              0.009272531156385986,
+              0.03313357473344898
+            ]
+          },
+          "relation_rank_1_to_2": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -0.8473819494247437,
+            "last": -1.0830141305923462,
+            "change": -0.23563218116760254,
+            "change_ci95": [
+              -0.23563218116760254,
+              -0.23563218116760254
+            ],
+            "contribution_to_mean_change": -0.0008210180528487893,
+            "contribution_ci95": [
+              -0.00204320164130063,
+              0
+            ]
+          },
+          "relation_rank_>1_to_1": {
+            "targets": 7,
+            "canonical_documents": 6,
+            "first": -1.6288305691310339,
+            "last": -0.646495869649308,
+            "change": 0.9823346994817257,
+            "change_ci95": [
+              0.4763326048851013,
+              1.7787656374275684
+            ],
+            "contribution_to_mean_change": 0.02395938291418843,
+            "contribution_ci95": [
+              0.004273066656464378,
+              0.054225284823843686
+            ]
+          },
+          "relation_rank_>1_to_2": {
+            "targets": 32,
+            "canonical_documents": 22,
+            "first": -3.6999363154172897,
+            "last": -3.636991124600172,
+            "change": 0.06294519081711769,
+            "change_ci95": [
+              -0.6873996580133633,
+              0.832378951205867
+            ],
+            "contribution_to_mean_change": 0.007018279115497443,
+            "contribution_ci95": [
+              -0.06917427772249028,
+              0.0984970352050451
+            ]
+          },
+          "relation_rank_>1_to_>2": {
+            "targets": 71,
+            "canonical_documents": 32,
+            "first": -7.586639897924074,
+            "last": -7.800408586649827,
+            "change": -0.21376868872575358,
+            "change_ci95": [
+              -1.0461560930168792,
+              0.6373057649679043
+            ],
+            "contribution_to_mean_change": -0.05288354320393207,
+            "contribution_ci95": [
+              -0.24263829511009444,
+              0.1669454122638524
+            ]
+          }
+        }
+      },
+      "calibration": {
+        "right": {
+          "rows_first": 25,
+          "rows_last": 30,
+          "mean_fact_probability_first": 0.3559887325841639,
+          "mean_fact_probability_last": 0.5054116409736186,
+          "mean_fact_probability_change_ci95": [
+            0.043508953831693904,
+            0.26630267344483044
+          ],
+          "fact_probability_sum_first": 8.899718314604097,
+          "fact_probability_sum_last": 15.162349229208557,
+          "fact_probability_sum_change_ci95": [
+            2.702609613969525,
+            10.183811320501542
+          ],
+          "mean_empty_probability_first": 0.02666038661132498,
+          "mean_empty_probability_last": 0.011609085350072094
+        },
+        "wrong": {
+          "rows_first": 1,
+          "rows_last": 3,
+          "mean_fact_probability_first": 0.2408204148867549,
+          "mean_fact_probability_last": 0.1512155484057981,
+          "mean_fact_probability_change_ci95": [
+            -0.10321312468887997,
+            -0.07871825991461828
+          ],
+          "fact_probability_sum_first": 0.2408204148867549,
+          "fact_probability_sum_last": 0.4536466452173943,
+          "fact_probability_sum_change_ci95": [
+            0,
+            0.6040845254829232
+          ],
+          "mean_empty_probability_first": 0.1851135135036405,
+          "mean_empty_probability_last": 0.10435840042339257
+        },
+        "mixed": {
+          "rows_first": 0,
+          "rows_last": 0,
+          "mean_fact_probability_first": null,
+          "mean_fact_probability_last": null,
+          "mean_fact_probability_change_ci95": null,
+          "fact_probability_sum_first": 0,
+          "fact_probability_sum_last": 0,
+          "fact_probability_sum_change_ci95": [
+            0,
+            0
+          ],
+          "mean_empty_probability_first": null,
+          "mean_empty_probability_last": null
+        },
+        "unjudged": {
+          "rows_first": 12712,
+          "rows_last": 13791,
+          "mean_fact_probability_first": 0.035862457241839084,
+          "mean_fact_probability_last": 0.030618784523571405,
+          "mean_fact_probability_change_ci95": [
+            -0.007535540568036385,
+            -0.0030096112217903813
+          ],
+          "fact_probability_sum_first": 455.8835564582584,
+          "fact_probability_sum_last": 422.26365736457325,
+          "fact_probability_sum_change_ci95": [
+            -75.41526076507338,
+            5.936667454088646
+          ],
+          "mean_empty_probability_first": 0.0013052772462093707,
+          "mean_empty_probability_last": 0.0003818199984295
+        }
+      }
+    },
+    "teacher": {
+      "documents": 54,
+      "canonical_document_clusters": 53,
+      "targets": 287,
+      "headline": {
+        "reported_first": -8.364171380637934,
+        "reported_last": -9.185129522683443,
+        "reported_f1_first": 0.17665615141955837,
+        "reported_f1_last": 0.2824858757062147,
+        "reported_change_ci95_evaluator": [
+          -1.1544997237433972,
+          -0.3994466149299061
+        ],
+        "fixed_slot": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -8.364171380637934,
+          "last": -9.185129522683443,
+          "change": -0.8209581420455089,
+          "change_ci95": [
+            -1.1609107399671146,
+            -0.4218179705799666
+          ],
+          "contribution_to_mean_change": -0.8209581420455089,
+          "contribution_ci95": [
+            -1.1609107399671146,
+            -0.4218179705799666
+          ]
+        },
+        "best_slot_per_target": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -7.5903851712440575,
+          "last": -7.7872839574101755,
+          "change": -0.1968987861661182,
+          "change_ci95": [
+            -0.4504098146063178,
+            0.060196738408641454
+          ],
+          "contribution_to_mean_change": -0.1968987861661182,
+          "contribution_ci95": [
+            -0.4504098146063178,
+            0.060196738408641454
+          ]
+        },
+        "fixed_minus_best_gap": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -0.7737862093938768,
+          "last": -1.3978455652732675,
+          "change": -0.6240593558793907,
+          "change_ci95": [
+            -0.8970061928790516,
+            -0.32221366054066014
+          ],
+          "contribution_to_mean_change": -0.6240593558793907,
+          "contribution_ci95": [
+            -0.8970061928790516,
+            -0.32221366054066014
+          ]
+        },
+        "one_to_one_rematched_greedy": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -8.364171380637934,
+          "last": -8.837810682493037,
+          "change": -0.4736393018551041,
+          "change_ci95": [
+            -0.8310047452539767,
+            -0.07665505280154884
+          ],
+          "contribution_to_mean_change": -0.4736393018551041,
+          "contribution_ci95": [
+            -0.8310047452539767,
+            -0.07665505280154884
+          ]
+        },
+        "targets_rematched_first": 0,
+        "targets_rematched_last": 49,
+        "best_one_to_one_change_lies_between": [
+          -1.247425511248981,
+          0.5768874232277585
+        ]
+      },
+      "per_target_spread": {
+        "targets": 287,
+        "net_change_sum": -235.61498676706105,
+        "targets_gaining": 128,
+        "gain_sum": 142.73289857339114,
+        "targets_losing": 159,
+        "loss_sum": -378.3478853404522,
+        "targets_unchanged": 0,
+        "quantiles": {
+          "p0": -11.556378364562988,
+          "p5": -4.6928177833557125,
+          "p25": -2.391415596008301,
+          "p50": -0.23510050773620605,
+          "p75": 0.7425942420959473,
+          "p95": 2.1483808517456056,
+          "p100": 6.467362403869629
+        },
+        "worst_tenth_of_targets": {
+          "targets": 29,
+          "change_sum": -161.2975287437439,
+          "share_of_net_change": 0.6845809384069845
+        },
+        "documents_with_targets": 51,
+        "documents_net_losing": 38,
+        "worst_documents": [
+          {
+            "document": "redocred/Nicky Ladanowski",
+            "targets": 46,
+            "change_sum": -64.85981631278992,
+            "share_of_net_change": 0.2752788233157387
+          },
+          {
+            "document": "sredfm/58016323",
+            "targets": 14,
+            "change_sum": -21.834000825881958,
+            "share_of_net_change": 0.09266813255588013
+          },
+          {
+            "document": "sredfm/8345689",
+            "targets": 5,
+            "change_sum": -21.078401267528534,
+            "share_of_net_change": 0.08946120769629791
+          },
+          {
+            "document": "sredfm/273072",
+            "targets": 5,
+            "change_sum": -14.153556823730469,
+            "share_of_net_change": 0.060070698464199455
+          },
+          {
+            "document": "sredfm/6391274",
+            "targets": 6,
+            "change_sum": -12.71986174583435,
+            "share_of_net_change": 0.05398579233166413
+          }
+        ]
+      },
+      "by_first_step_level": {
+        "a_first_logp_at_least_-2": {
+          "targets": 48,
+          "canonical_documents": 27,
+          "first": -1.0753419365889083,
+          "last": -1.1578108294440124,
+          "change": -0.08246889285510406,
+          "change_ci95": [
+            -0.42703009516850426,
+            0.19816353260476252
+          ],
+          "contribution_to_mean_change": -0.013792706818972107,
+          "contribution_ci95": [
+            -0.07271981313965477,
+            0.032161801918746936
+          ]
+        },
+        "b_first_logp_-8_to_-2": {
+          "targets": 115,
+          "canonical_documents": 44,
+          "first": -4.448328940764718,
+          "last": -5.533158806743829,
+          "change": -1.0848298659791118,
+          "change_ci95": [
+            -1.7119836391605945,
+            -0.5979913370793536
+          ],
+          "contribution_to_mean_change": -0.434687925392327,
+          "contribution_ci95": [
+            -0.6758199803709817,
+            -0.23300827369539154
+          ]
+        },
+        "c_first_logp_below_-8": {
+          "targets": 124,
+          "canonical_documents": 39,
+          "first": -14.817281815313525,
+          "last": -15.679387019526574,
+          "change": -0.8621052042130501,
+          "change_ci95": [
+            -1.5360201783535465,
+            -0.09221816041317556
+          ],
+          "contribution_to_mean_change": -0.3724775098342098,
+          "contribution_ci95": [
+            -0.7072040484430754,
+            -0.035939271913285296
+          ]
+        }
+      },
+      "by_factor_at_fixed_slot": {
+        "relation": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -3.254465224114263,
+          "last": -3.853225853098621,
+          "change": -0.5987606289843584,
+          "change_ci95": [
+            -0.9155507016214602,
+            -0.28146969003112166
+          ],
+          "contribution_to_mean_change": -0.5987606289843584,
+          "contribution_ci95": [
+            -0.9155507016214602,
+            -0.28146969003112166
+          ]
+        },
+        "subject_start": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -1.4700567377374252,
+          "last": -1.4785518056594602,
+          "change": -0.008495067922035006,
+          "change_ci95": [
+            -0.09478516067670086,
+            0.053006208842311775
+          ],
+          "contribution_to_mean_change": -0.008495067922035006,
+          "contribution_ci95": [
+            -0.09478516067670086,
+            0.053006208842311775
+          ]
+        },
+        "subject_end": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -0.8617953504808896,
+          "last": -0.8536033030041211,
+          "change": 0.008192047476768494,
+          "change_ci95": [
+            -0.09854944217171076,
+            0.07535763217995989
+          ],
+          "contribution_to_mean_change": 0.008192047476768494,
+          "contribution_ci95": [
+            -0.09854944217171076,
+            0.07535763217995989
+          ]
+        },
+        "object_start": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -1.6690087991828286,
+          "last": -1.7929369388975671,
+          "change": -0.12392813971473832,
+          "change_ci95": [
+            -0.23470699735773567,
+            -0.020811867816590113
+          ],
+          "contribution_to_mean_change": -0.12392813971473832,
+          "contribution_ci95": [
+            -0.23470699735773567,
+            -0.020811867816590113
+          ]
+        },
+        "object_end": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -1.1088452729094735,
+          "last": -1.2068116241799933,
+          "change": -0.09796635127051989,
+          "change_ci95": [
+            -0.19496723111854358,
+            -0.014310754952169146
+          ],
+          "contribution_to_mean_change": -0.09796635127051989,
+          "contribution_ci95": [
+            -0.19496723111854358,
+            -0.014310754952169146
+          ]
+        },
+        "subject_entity": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -2.331852088218315,
+          "last": -2.3321551086635814,
+          "change": -0.00030302044526651136,
+          "change_ci95": [
+            -0.18001085358969451,
+            0.11320803712626724
+          ],
+          "contribution_to_mean_change": -0.00030302044526651136,
+          "contribution_ci95": [
+            -0.18001085358969451,
+            0.11320803712626724
+          ]
+        },
+        "object_entity": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -2.777854072092302,
+          "last": -2.9997485630775604,
+          "change": -0.2218944909852582,
+          "change_ci95": [
+            -0.42396671122218016,
+            -0.04591557742559599
+          ],
+          "contribution_to_mean_change": -0.2218944909852582,
+          "contribution_ci95": [
+            -0.42396671122218016,
+            -0.04591557742559599
+          ]
+        },
+        "all_endpoints": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -5.109706160310617,
+          "last": -5.331903671741141,
+          "change": -0.22219751143052474,
+          "change_ci95": [
+            -0.5071226609639444,
+            0.0051832295661804455
+          ],
+          "contribution_to_mean_change": -0.22219751143052474,
+          "contribution_ci95": [
+            -0.5071226609639444,
+            0.0051832295661804455
+          ]
+        }
+      },
+      "by_factor_at_best_slot": {
+        "relation": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -3.0085899682572754,
+          "last": -3.113228518643598,
+          "change": -0.10463855038632279,
+          "change_ci95": [
+            -0.3066557833280367,
+            0.07656249623907643
+          ],
+          "contribution_to_mean_change": -0.10463855038632279,
+          "contribution_ci95": [
+            -0.3066557833280367,
+            0.07656249623907643
+          ]
+        },
+        "all_endpoints": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -4.58179520949955,
+          "last": -4.6740554417621425,
+          "change": -0.09226023226259243,
+          "change_ci95": [
+            -0.26400947264887975,
+            0.09948090479461744
+          ],
+          "contribution_to_mean_change": -0.09226023226259243,
+          "contribution_ci95": [
+            -0.26400947264887975,
+            0.09948090479461744
+          ]
+        }
+      },
+      "slot_assignment": {
+        "targets_best_slot_is_fixed_slot_first": 233,
+        "targets_best_slot_is_fixed_slot_last": 183,
+        "targets_sharing_best_slot_with_another_target_first": 81,
+        "targets_sharing_best_slot_with_another_target_last": 91,
+        "by_best_slot_at_last_step": {
+          "best_slot_moved_away": {
+            "targets": 104,
+            "canonical_documents": 36,
+            "first": -11.126610101988682,
+            "last": -13.26462033075782,
+            "change": -2.1380102287691374,
+            "change_ci95": [
+              -2.7323534610300295,
+              -1.341497064740808
+            ],
+            "contribution_to_mean_change": -0.7747493511916038,
+            "contribution_ci95": [
+              -1.0792115840930239,
+              -0.40280019264001915
+            ]
+          },
+          "best_slot_still_fixed_slot": {
+            "targets": 183,
+            "canonical_documents": 50,
+            "first": -6.794260850471389,
+            "last": -6.866730374925327,
+            "change": -0.07246952445393866,
+            "change_ci95": [
+              -0.42011497420615973,
+              0.21796745704436143
+            ],
+            "contribution_to_mean_change": -0.04620879085390514,
+            "contribution_ci95": [
+              -0.27631595854532975,
+              0.1430313057768951
+            ]
+          }
+        },
+        "best_slot_logp_by_best_slot_at_last_step": {
+          "best_slot_moved_away": {
+            "targets": 104,
+            "canonical_documents": 36,
+            "first": -9.136179895928272,
+            "last": -9.407104203513322,
+            "change": -0.27092430758504915,
+            "change_ci95": [
+              -0.5755982717443506,
+              0.1628780269822688
+            ],
+            "contribution_to_mean_change": -0.09817466198203871,
+            "contribution_ci95": [
+              -0.22504383387357044,
+              0.05465387007161759
+            ]
+          },
+          "best_slot_still_fixed_slot": {
+            "targets": 183,
+            "canonical_documents": 50,
+            "first": -6.711900737543738,
+            "last": -6.866730374925327,
+            "change": -0.15482963738158914,
+            "change_ci95": [
+              -0.4898772909512946,
+              0.1629959382721801
+            ],
+            "contribution_to_mean_change": -0.0987241241840795,
+            "contribution_ci95": [
+              -0.314961844217045,
+              0.10758054973544381
+            ]
+          }
+        },
+        "relation_factor_by_best_slot_at_last_step": {
+          "best_slot_moved_away": {
+            "targets": 104,
+            "canonical_documents": 36,
+            "first": -4.263439842857993,
+            "last": -5.523362298986355,
+            "change": -1.2599224561283615,
+            "change_ci95": [
+              -1.7724854371141858,
+              -0.5754048224346854
+            ],
+            "contribution_to_mean_change": -0.4565572663322286,
+            "contribution_ci95": [
+              -0.7427392363015582,
+              -0.178476890819919
+            ]
+          },
+          "best_slot_still_fixed_slot": {
+            "targets": 183,
+            "canonical_documents": 50,
+            "first": -2.6810588834074434,
+            "last": -2.9040772718290895,
+            "change": -0.22301838842164623,
+            "change_ci95": [
+              -0.4701376908166447,
+              -0.014569231213630213
+            ],
+            "contribution_to_mean_change": -0.14220336265212982,
+            "contribution_ci95": [
+              -0.31407515365211414,
+              -0.009397599497617842
+            ]
+          }
+        },
+        "endpoints_by_best_slot_at_last_step": {
+          "best_slot_moved_away": {
+            "targets": 104,
+            "canonical_documents": 36,
+            "first": -6.863170247811538,
+            "last": -7.7412580285543715,
+            "change": -0.8780877807428344,
+            "change_ci95": [
+              -1.7233950333962864,
+              -0.27707903878158785
+            ],
+            "contribution_to_mean_change": -0.31819208779531283,
+            "contribution_ci95": [
+              -0.6113318524040878,
+              -0.09832797306655854
+            ]
+          },
+          "best_slot_still_fixed_slot": {
+            "targets": 183,
+            "canonical_documents": 50,
+            "first": -4.113201979435777,
+            "last": -3.9626531083063004,
+            "change": 0.1505488711294764,
+            "change_ci95": [
+              -0.06553615452235974,
+              0.36734229094557425
+            ],
+            "contribution_to_mean_change": 0.09599457636478809,
+            "contribution_ci95": [
+              -0.04341159891133399,
+              0.2390728881584658
+            ]
+          }
+        },
+        "by_destination_of_best_slot": {
+          "not_moved": {
+            "targets": 183,
+            "canonical_documents": 50,
+            "first": -6.794260850471389,
+            "last": -6.866730374925327,
+            "change": -0.07246952445393866,
+            "change_ci95": [
+              -0.42011497420615973,
+              0.21796745704436143
+            ],
+            "contribution_to_mean_change": -0.04620879085390514,
+            "contribution_ci95": [
+              -0.27631595854532975,
+              0.1430313057768951
+            ]
+          },
+          "to_other_targets_slot_it_left": {
+            "targets": 3,
+            "canonical_documents": 3,
+            "first": -14.661712010701498,
+            "last": -13.030765533447266,
+            "change": 1.6309464772542317,
+            "change_ci95": [
+              -2.525223731994629,
+              6.467362403869629
+            ],
+            "contribution_to_mean_change": 0.017048221016594756,
+            "contribution_ci95": [
+              -0.017477891801637155,
+              0.07680770937965883
+            ]
+          },
+          "to_other_targets_slot_still_its_best": {
+            "targets": 49,
+            "canonical_documents": 18,
+            "first": -13.566915524249174,
+            "last": -15.751935688816772,
+            "change": -2.185020164567597,
+            "change_ci95": [
+              -3.4549254562642133,
+              -0.8049807584438585
+            ],
+            "contribution_to_mean_change": -0.37305222321885806,
+            "contribution_ci95": [
+              -0.6405771593667384,
+              -0.07974801209874041
+            ]
+          },
+          "to_slot_without_gold_target": {
+            "targets": 52,
+            "canonical_documents": 30,
+            "first": -8.623143343971325,
+            "last": -10.934295558585571,
+            "change": -2.3111522146142445,
+            "change_ci95": [
+              -3.043287854865162,
+              -1.6481081924979628
+            ],
+            "contribution_to_mean_change": -0.41874534898934046,
+            "contribution_ci95": [
+              -0.677090227058729,
+              -0.24563956672153966
+            ]
+          }
+        }
+      },
+      "by_emission": {
+        "fixed_slot": {
+          "emitted_first_and_last": {
+            "targets": 25,
+            "canonical_documents": 23,
+            "first": -0.8591986556351184,
+            "last": -0.7390273711457849,
+            "change": 0.12017128448933363,
+            "change_ci95": [
+              -0.5503564679542401,
+              0.5148918513694279
+            ],
+            "contribution_to_mean_change": 0.010467881924157981,
+            "contribution_ci95": [
+              -0.048563309775277765,
+              0.046659079012039056
+            ]
+          },
+          "emitted_first_dropped_last": {
+            "targets": 3,
+            "canonical_documents": 3,
+            "first": -0.9365264475345612,
+            "last": -1.4345182031393051,
+            "change": -0.49799175560474396,
+            "change_ci95": [
+              -1.5505088567733765,
+              0.10028411448001862
+            ],
+            "contribution_to_mean_change": -0.005205488734544362,
+            "contribution_ci95": [
+              -0.018124460461906945,
+              0.0008428125459924973
+            ]
+          },
+          "never_emitted": {
+            "targets": 234,
+            "canonical_documents": 50,
+            "first": -9.899963012617878,
+            "last": -11.01018830598929,
+            "change": -1.1102252933714125,
+            "change_ci95": [
+              -1.481720900071907,
+              -0.6696412384576569
+            ],
+            "contribution_to_mean_change": -0.9052011102749495,
+            "contribution_ci95": [
+              -1.2187273845316615,
+              -0.5336142058095146
+            ]
+          },
+          "newly_emitted_last": {
+            "targets": 25,
+            "canonical_documents": 14,
+            "first": -2.3854518222808836,
+            "last": -1.4787548208236694,
+            "change": 0.9066970014572143,
+            "change_ci95": [
+              0.5196017446094437,
+              1.4252269367884678
+            ],
+            "contribution_to_mean_change": 0.07898057503982703,
+            "contribution_ci95": [
+              0.033548330435382925,
+              0.1387446192308076
+            ]
+          }
+        },
+        "fixed_slot_by_emission_and_best_slot": {
+          "emitted_first_and_last|best_slot_moved_away": {
+            "targets": 7,
+            "canonical_documents": 7,
+            "first": -0.7152199149131775,
+            "last": -1.4294494433062417,
+            "change": -0.7142295283930642,
+            "change_ci95": [
+              -2.873771573323756,
+              0.30656367875635615
+            ],
+            "contribution_to_mean_change": -0.017420232399830836,
+            "contribution_ci95": [
+              -0.07408562902607138,
+              0.007398003981672557
+            ]
+          },
+          "emitted_first_and_last|best_slot_still_fixed_slot": {
+            "targets": 18,
+            "canonical_documents": 17,
+            "first": -0.9151903881380955,
+            "last": -0.4705298986389405,
+            "change": 0.44466048949915504,
+            "change_ci95": [
+              0.26813884873242516,
+              0.6757316927029751
+            ],
+            "contribution_to_mean_change": 0.027888114323988817,
+            "contribution_ci95": [
+              0.012995781641524541,
+              0.04764816286043503
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_still_fixed_slot": {
+            "targets": 3,
+            "canonical_documents": 3,
+            "first": -0.9365264475345612,
+            "last": -1.4345182031393051,
+            "change": -0.49799175560474396,
+            "change_ci95": [
+              -1.5505088567733765,
+              0.10028411448001862
+            ],
+            "contribution_to_mean_change": -0.005205488734544362,
+            "contribution_ci95": [
+              -0.018124460461906945,
+              0.0008428125459924973
+            ]
+          },
+          "never_emitted|best_slot_moved_away": {
+            "targets": 94,
+            "canonical_documents": 33,
+            "first": -12.087586610875231,
+            "last": -14.46499232028393,
+            "change": -2.3774057094086993,
+            "change_ci95": [
+              -2.932322457870011,
+              -1.7469589060144217
+            ],
+            "contribution_to_mean_change": -0.7786624971582499,
+            "contribution_ci95": [
+              -1.054257927691908,
+              -0.4404896892134159
+            ]
+          },
+          "never_emitted|best_slot_still_fixed_slot": {
+            "targets": 140,
+            "canonical_documents": 46,
+            "first": -8.431130025216511,
+            "last": -8.690534182105745,
+            "change": -0.2594041568892343,
+            "change_ci95": [
+              -0.7034007145817801,
+              0.1324487295557733
+            ],
+            "contribution_to_mean_change": -0.12653861311669964,
+            "contribution_ci95": [
+              -0.36409169183007095,
+              0.068425752307254
+            ]
+          },
+          "newly_emitted_last|best_slot_moved_away": {
+            "targets": 3,
+            "canonical_documents": 3,
+            "first": -5.3092565933863325,
+            "last": -3.2683633963267007,
+            "change": 2.0408931970596313,
+            "change_ci95": [
+              -0.4788496494293213,
+              6.467362403869629
+            ],
+            "contribution_to_mean_change": 0.021333378366476984,
+            "contribution_ci95": [
+              -0.004399939566045194,
+              0.07539721560789743
+            ]
+          },
+          "newly_emitted_last|best_slot_still_fixed_slot": {
+            "targets": 22,
+            "canonical_documents": 13,
+            "first": -1.9867511716755955,
+            "last": -1.2347172878005288,
+            "change": 0.7520338838750665,
+            "change_ci95": [
+              0.5132974410758299,
+              1.00415635322747
+            ],
+            "contribution_to_mean_change": 0.057647196673350054,
+            "contribution_ci95": [
+              0.028391665131141136,
+              0.08675823468592056
+            ]
+          }
+        },
+        "relation_factor_by_emission_and_best_slot": {
+          "emitted_first_and_last|best_slot_moved_away": {
+            "targets": 7,
+            "canonical_documents": 7,
+            "first": -0.326409538941724,
+            "last": -0.18567931449173816,
+            "change": 0.14073022444998579,
+            "change_ci95": [
+              0.009209364769048989,
+              0.3038180193293373
+            ],
+            "contribution_to_mean_change": 0.003432444498780141,
+            "contribution_ci95": [
+              0.000123731284477881,
+              0.008806400100984926
+            ]
+          },
+          "emitted_first_and_last|best_slot_still_fixed_slot": {
+            "targets": 18,
+            "canonical_documents": 17,
+            "first": -0.2739285104908049,
+            "last": -0.14004541711053914,
+            "change": 0.13388309338026577,
+            "change_ci95": [
+              0.0754814731082898,
+              0.19814658461006662
+            ],
+            "contribution_to_mean_change": 0.008396849062176947,
+            "contribution_ci95": [
+              0.0038595623729506144,
+              0.014402614563101672
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_still_fixed_slot": {
+            "targets": 3,
+            "canonical_documents": 3,
+            "first": -0.3275081266959508,
+            "last": -0.2240336388349533,
+            "change": 0.10347448786099751,
+            "change_ci95": [
+              -0.017410725355148315,
+              0.29188860952854156
+            ],
+            "contribution_to_mean_change": 0.0010816148556898695,
+            "contribution_ci95": [
+              -0.00013341551996282235,
+              0.0035254084558373608
+            ]
+          },
+          "never_emitted|best_slot_moved_away": {
+            "targets": 94,
+            "canonical_documents": 33,
+            "first": -4.648287459811631,
+            "last": -6.0609300588158534,
+            "change": -1.4126425990042217,
+            "change_ci95": [
+              -1.9102217820788618,
+              -0.7095558526247899
+            ],
+            "contribution_to_mean_change": -0.46267736692124334,
+            "contribution_ci95": [
+              -0.7462640392995538,
+              -0.18687045544589312
+            ]
+          },
+          "never_emitted|best_slot_still_fixed_slot": {
+            "targets": 140,
+            "canonical_documents": 46,
+            "first": -3.31252994622503,
+            "last": -3.7103059364615807,
+            "change": -0.3977759902365506,
+            "change_ci95": [
+              -0.7286920845856971,
+              -0.12349550051451168
+            ],
+            "contribution_to_mean_change": -0.19403706840807344,
+            "contribution_ci95": [
+              -0.36354005575318604,
+              -0.06187375720083177
+            ]
+          },
+          "newly_emitted_last|best_slot_moved_away": {
+            "targets": 3,
+            "canonical_documents": 3,
+            "first": -1.3912852207819622,
+            "last": -1.1341661214828491,
+            "change": 0.257119099299113,
+            "change_ci95": [
+              -0.48125946521759033,
+              1.1368143558502197
+            ],
+            "contribution_to_mean_change": 0.00268765609023463,
+            "contribution_ci95": [
+              -0.004456106159422133,
+              0.012629476479871315
+            ]
+          },
+          "newly_emitted_last|best_slot_still_fixed_slot": {
+            "targets": 22,
+            "canonical_documents": 13,
+            "first": -0.9530157101425257,
+            "last": -0.4004723279821602,
+            "change": 0.5525433821603656,
+            "change_ci95": [
+              0.3722865832124003,
+              0.7932466475894518
+            ],
+            "contribution_to_mean_change": 0.042355241838076804,
+            "contribution_ci95": [
+              0.022170816890292957,
+              0.06661738694489151
+            ]
+          }
+        },
+        "best_slot_logp_by_emission_and_best_slot": {
+          "emitted_first_and_last|best_slot_moved_away": {
+            "targets": 7,
+            "canonical_documents": 7,
+            "first": -0.7152199149131775,
+            "last": -0.5846839403467519,
+            "change": 0.1305359745664256,
+            "change_ci95": [
+              -0.20885419776896014,
+              0.3983106551071008
+            ],
+            "contribution_to_mean_change": 0.0031838042577176976,
+            "contribution_ci95": [
+              -0.004763686785707424,
+              0.01117412582722494
+            ]
+          },
+          "emitted_first_and_last|best_slot_still_fixed_slot": {
+            "targets": 18,
+            "canonical_documents": 17,
+            "first": -0.855787362696396,
+            "last": -0.4705298986389405,
+            "change": 0.3852574640574555,
+            "change_ci95": [
+              0.26078337165079296,
+              0.5261085719987749
+            ],
+            "contribution_to_mean_change": 0.02416248903496236,
+            "contribution_ci95": [
+              0.012464463353802583,
+              0.03916471953299187
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_still_fixed_slot": {
+            "targets": 3,
+            "canonical_documents": 3,
+            "first": -0.9365264475345612,
+            "last": -1.4345182031393051,
+            "change": -0.49799175560474396,
+            "change_ci95": [
+              -1.5505088567733765,
+              0.10028411448001862
+            ],
+            "contribution_to_mean_change": -0.005205488734544362,
+            "contribution_ci95": [
+              -0.018124460461906945,
+              0.0008428125459924973
+            ]
+          },
+          "never_emitted|best_slot_moved_away": {
+            "targets": 94,
+            "canonical_documents": 33,
+            "first": -9.987758375228719,
+            "last": -10.313812977456031,
+            "change": -0.3260546022273125,
+            "change_ci95": [
+              -0.6535921722333482,
+              0.14310737300860227
+            ],
+            "contribution_to_mean_change": -0.10679140282009537,
+            "contribution_ci95": [
+              -0.22838362965019698,
+              0.04052528041623521
+            ]
+          },
+          "never_emitted|best_slot_still_fixed_slot": {
+            "targets": 140,
+            "canonical_documents": 46,
+            "first": -8.331282412154334,
+            "last": -8.690534182105745,
+            "change": -0.35925176995141167,
+            "change_ci95": [
+              -0.7849271239900993,
+              0.06349382033355365
+            ],
+            "contribution_to_mean_change": -0.1752447658299569,
+            "contribution_ci95": [
+              -0.39122097517667154,
+              0.03272369775139528
+            ]
+          },
+          "newly_emitted_last|best_slot_moved_away": {
+            "targets": 3,
+            "canonical_documents": 3,
+            "first": -2.102294166882833,
+            "last": -1.5825432340304058,
+            "change": 0.5197509328524271,
+            "change_ci95": [
+              0.237388014793396,
+              0.7253052592277527
+            ],
+            "contribution_to_mean_change": 0.00543293658033896,
+            "contribution_ci95": [
+              0,
+              0.01234150742617567
+            ]
+          },
+          "newly_emitted_last|best_slot_still_fixed_slot": {
+            "targets": 22,
+            "canonical_documents": 13,
+            "first": -1.9856611544435674,
+            "last": -1.2347172878005288,
+            "change": 0.7509438666430387,
+            "change_ci95": [
+              0.5132974410758299,
+              1.0041302875980085
+            ],
+            "contribution_to_mean_change": 0.05756364134545941,
+            "contribution_ci95": [
+              0.028316485486038243,
+              0.08667544670340858
+            ]
+          }
+        },
+        "projection_loss_reasons": {
+          "step_1": {
+            "proposal_missing": 168,
+            "does_not_beat_empty": 83,
+            "selected": 28,
+            "another_positive_tuple_ranks_higher": 5,
+            "duplicate_or_ontology_selection": 3
+          },
+          "step_12": {
+            "proposal_missing": 119,
+            "does_not_beat_empty": 69,
+            "selected": 50,
+            "another_positive_tuple_ranks_higher": 43,
+            "duplicate_or_ontology_selection": 6
+          }
+        }
+      },
+      "by_document_size": {
+        "gold_targets_per_document": {
+          "a_1_to_3": {
+            "targets": 44,
+            "canonical_documents": 20,
+            "first": -7.363627288829196,
+            "last": -8.348835456354374,
+            "change": -0.9852081675251777,
+            "change_ci95": [
+              -1.7631155270925338,
+              -0.33674107870004016
+            ],
+            "contribution_to_mean_change": -0.15104236714671712,
+            "contribution_ci95": [
+              -0.3166376676827955,
+              -0.04208792662654581
+            ]
+          },
+          "b_4_to_6": {
+            "targets": 94,
+            "canonical_documents": 20,
+            "first": -8.30157409814444,
+            "last": -9.457168960745664,
+            "change": -1.1555948626012245,
+            "change_ci95": [
+              -1.707486053144596,
+              -0.6864628460304378
+            ],
+            "contribution_to_mean_change": -0.37848751597392016,
+            "contribution_ci95": [
+              -0.6839343519498382,
+              -0.17428734760842196
+            ]
+          },
+          "c_7_to_11": {
+            "targets": 77,
+            "canonical_documents": 8,
+            "first": -8.872988609185853,
+            "last": -9.040831389812777,
+            "change": -0.16784278062692323,
+            "change_ci95": [
+              -0.9624151162319708,
+              0.7353024840546918
+            ],
+            "contribution_to_mean_change": -0.04503098992429648,
+            "contribution_ci95": [
+              -0.2827735376407276,
+              0.17081037718622155
+            ]
+          },
+          "d_more_than_11": {
+            "targets": 72,
+            "canonical_documents": 3,
+            "first": -8.513187463912699,
+            "last": -9.495354355623325,
+            "change": -0.9821668917106258,
+            "change_ci95": [
+              -1.4099960067997808,
+              0.316461202998956
+            ],
+            "contribution_to_mean_change": -0.2463972690005751,
+            "contribution_ci95": [
+              -0.5883042429261673,
+              0.03125542745668702
+            ]
+          }
+        },
+        "distinct_gold_entities_per_document": {
+          "a_1_to_3": {
+            "targets": 29,
+            "canonical_documents": 15,
+            "first": -6.6314163290221115,
+            "last": -8.265162609132199,
+            "change": -1.633746280110088,
+            "change_ci95": [
+              -2.4192892060615123,
+              -0.9637521974292824
+            ],
+            "contribution_to_mean_change": -0.16508237673586254,
+            "contribution_ci95": [
+              -0.3271988443390555,
+              -0.06486912363299846
+            ]
+          },
+          "b_4_to_6": {
+            "targets": 94,
+            "canonical_documents": 22,
+            "first": -7.33771049770269,
+            "last": -8.156405444078622,
+            "change": -0.8186949463759331,
+            "change_ci95": [
+              -1.382988001474395,
+              -0.33018151212707275
+            ],
+            "contribution_to_mean_change": -0.2681439894053579,
+            "contribution_ci95": [
+              -0.5421800302108314,
+              -0.08652573680570858
+            ]
+          },
+          "c_7_to_10": {
+            "targets": 96,
+            "canonical_documents": 11,
+            "first": -9.953825365480347,
+            "last": -10.617179167505432,
+            "change": -0.6633538020250853,
+            "change_ci95": [
+              -1.2968878385177214,
+              0.002946038317790487
+            ],
+            "contribution_to_mean_change": -0.22188837977145712,
+            "contribution_ci95": [
+              -0.4737528873536478,
+              0.0008589353885480999
+            ]
+          },
+          "d_more_than_10": {
+            "targets": 68,
+            "canonical_documents": 3,
+            "first": -8.277854276930585,
+            "last": -8.977810963550034,
+            "change": -0.6999566866194501,
+            "change_ci95": [
+              -1.4099960067997808,
+              1.346522718667984
+            ],
+            "contribution_to_mean_change": -0.16584339613283136,
+            "contribution_ci95": [
+              -0.5356449433120227,
+              0.1533076215115057
+            ]
+          }
+        },
+        "by_source": {
+          "redfm": {
+            "targets": 32,
+            "canonical_documents": 14,
+            "first": -4.76131877314765,
+            "last": -5.808848171524005,
+            "change": -1.047529398376355,
+            "change_ci95": [
+              -1.8412040201954238,
+              -0.4236914744416077
+            ],
+            "contribution_to_mean_change": -0.1167977029548549,
+            "contribution_ci95": [
+              -0.23267099403242794,
+              -0.03351451820531341
+            ]
+          },
+          "redocred": {
+            "targets": 58,
+            "canonical_documents": 2,
+            "first": -8.783158410212089,
+            "last": -9.835956373605235,
+            "change": -1.0527979633931457,
+            "change_ci95": [
+              -1.4099960067997808,
+              0.316461202998956
+            ],
+            "contribution_to_mean_change": -0.21276056403067053,
+            "contribution_ci95": [
+              -0.5530648121824546,
+              0.040114800380149356
+            ]
+          },
+          "sredfm": {
+            "targets": 197,
+            "canonical_documents": 35,
+            "first": -8.826049734568837,
+            "last": -9.54194701447856,
+            "change": -0.7158972799097221,
+            "change_ci95": [
+              -1.1691959871370632,
+              -0.27185868175234656
+            ],
+            "contribution_to_mean_change": -0.49139987505998345,
+            "contribution_ci95": [
+              -0.8984084908637573,
+              -0.18399546711009412
+            ]
+          }
+        }
+      },
+      "competition": {
+        "row_entity_coverage": {
+          "step_1": {
+            "rows": 200,
+            "judged": 30,
+            "resolved_by_spans": 38,
+            "unresolved": 132
+          },
+          "step_12": {
+            "rows": 705,
+            "judged": 71,
+            "resolved_by_spans": 69,
+            "unresolved": 565
+          }
+        },
+        "targets_with_competitor": {
+          "step_1": {
+            "targets_with_any": 62,
+            "same_pair_other_relation": 17,
+            "swapped_pair": 2,
+            "one_shared_entity_same_relation": 49,
+            "max_competitor_probability_mean": 0.34165757923108375
+          },
+          "step_12": {
+            "targets_with_any": 104,
+            "same_pair_other_relation": 24,
+            "swapped_pair": 9,
+            "one_shared_entity_same_relation": 86,
+            "max_competitor_probability_mean": 0.36222250875873657
+          }
+        },
+        "by_competitor_presence": {
+          "absent_first_absent_last": {
+            "targets": 176,
+            "canonical_documents": 49,
+            "first": -10.70766305153004,
+            "last": -11.612502167784525,
+            "change": -0.9048391162544828,
+            "change_ci95": [
+              -1.2698299609917683,
+              -0.5242107100078509
+            ],
+            "contribution_to_mean_change": -0.5548839179818431,
+            "contribution_ci95": [
+              -0.8135578263233284,
+              -0.3109426033855981
+            ]
+          },
+          "absent_first_present_last": {
+            "targets": 49,
+            "canonical_documents": 15,
+            "first": -5.416387028307939,
+            "last": -7.049676573341142,
+            "change": -1.633289545033203,
+            "change_ci95": [
+              -3.1739014000161356,
+              -0.4805634287921418
+            ],
+            "contribution_to_mean_change": -0.27885431256664445,
+            "contribution_ci95": [
+              -0.48852779930982027,
+              -0.04194785392630209
+            ]
+          },
+          "present_first_absent_last": {
+            "targets": 7,
+            "canonical_documents": 5,
+            "first": -2.6661653774125234,
+            "last": -1.73466179307018,
+            "change": 0.9315035843423435,
+            "change_ci95": [
+              -0.7603047609329223,
+              2.861166145120348
+            ],
+            "contribution_to_mean_change": 0.022719599618105938,
+            "contribution_ci95": [
+              -0.011337333007757746,
+              0.08346889006196842
+            ]
+          },
+          "present_first_present_last": {
+            "targets": 55,
+            "canonical_documents": 21,
+            "first": -4.216406675360419,
+            "last": -4.268272851542993,
+            "change": -0.05186617618257349,
+            "change_ci95": [
+              -0.8210134385363694,
+              0.5076505170902784
+            ],
+            "contribution_to_mean_change": -0.009939511115127324,
+            "contribution_ci95": [
+              -0.14442452711881823,
+              0.10098004248565774
+            ]
+          }
+        },
+        "fixed_slot_content_first_to_last": {
+          "another_gold_fact->fact_with_unresolved_entities": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -4.252194404602051,
+            "last": -4.504182815551758,
+            "change": -0.25198841094970703,
+            "change_ci95": [
+              -0.25198841094970703,
+              -0.25198841094970703
+            ],
+            "contribution_to_mean_change": -0.0008780084005216273,
+            "contribution_ci95": [
+              -0.002976241074209138,
+              0
+            ]
+          },
+          "another_gold_fact->not_emitted": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -17.15584373474121,
+            "last": -18.464202880859375,
+            "change": -1.308359146118164,
+            "change_ci95": [
+              -1.308359146118164,
+              -1.308359146118164
+            ],
+            "contribution_to_mean_change": -0.004558742669401268,
+            "contribution_ci95": [
+              -0.01570030975341797,
+              0
+            ]
+          },
+          "fact_with_unresolved_entities->fact_with_unresolved_entities": {
+            "targets": 14,
+            "canonical_documents": 9,
+            "first": -6.831664110933032,
+            "last": -6.639940934521811,
+            "change": 0.19172317641122,
+            "change_ci95": [
+              -0.3900814372481722,
+              0.7623325733627592
+            ],
+            "contribution_to_mean_change": 0.00935235006884,
+            "contribution_ci95": [
+              -0.016842793426107852,
+              0.038702605846886416
+            ]
+          },
+          "fact_with_unresolved_entities->not_emitted": {
+            "targets": 2,
+            "canonical_documents": 1,
+            "first": -9.911691665649414,
+            "last": -9.10777759552002,
+            "change": 0.8039140701293945,
+            "change_ci95": [
+              0.8039140701293945,
+              0.8039140701293945
+            ],
+            "contribution_to_mean_change": 0.0056021886420166865,
+            "contribution_ci95": [
+              0,
+              0.0186252965740448
+            ]
+          },
+          "fact_with_unresolved_entities->this_gold_fact": {
+            "targets": 3,
+            "canonical_documents": 2,
+            "first": -2.350641389687856,
+            "last": -1.6427575647830963,
+            "change": 0.7078838249047598,
+            "change_ci95": [
+              0.37726590037345886,
+              0.8731927871704102
+            ],
+            "contribution_to_mean_change": 0.007399482490293655,
+            "contribution_ci95": [
+              0,
+              0.021939657035572623
+            ]
+          },
+          "not_emitted->another_gold_fact": {
+            "targets": 2,
+            "canonical_documents": 2,
+            "first": -4.140991687774658,
+            "last": -4.732831954956055,
+            "change": -0.5918402671813965,
+            "change_ci95": [
+              -1.7095270156860352,
+              0.5258464813232422
+            ],
+            "contribution_to_mean_change": -0.004124322419382554,
+            "contribution_ci95": [
+              -0.020351512091500417,
+              0.004207053051912847
+            ]
+          },
+          "not_emitted->fact_with_unresolved_entities": {
+            "targets": 46,
+            "canonical_documents": 28,
+            "first": -8.988150584956873,
+            "last": -9.795303823993258,
+            "change": -0.8071532390363838,
+            "change_ci95": [
+              -1.8172392107635644,
+              0.23731683617058286
+            ],
+            "contribution_to_mean_change": -0.12936950869572703,
+            "contribution_ci95": [
+              -0.34241174801942564,
+              0.036006344741368004
+            ]
+          },
+          "not_emitted->not_emitted": {
+            "targets": 162,
+            "canonical_documents": 46,
+            "first": -10.468732320232156,
+            "last": -11.883133504861666,
+            "change": -1.414401184629511,
+            "change_ci95": [
+              -1.8005887192028418,
+              -0.9134161675929787
+            ],
+            "contribution_to_mean_change": -0.7983727941114312,
+            "contribution_ci95": [
+              -1.1003020108794948,
+              -0.47350694884623123
+            ]
+          },
+          "not_emitted->one_shared_entity": {
+            "targets": 6,
+            "canonical_documents": 3,
+            "first": -8.413324673970541,
+            "last": -8.32618796825409,
+            "change": 0.087136705716451,
+            "change_ci95": [
+              -0.5974102020263672,
+              0.31602180004119873
+            ],
+            "contribution_to_mean_change": 0.001821673290239394,
+            "contribution_ci95": [
+              -0.007308417410984085,
+              0.009914143577865932
+            ]
+          },
+          "not_emitted->same_pair_other_relation": {
+            "targets": 5,
+            "canonical_documents": 4,
+            "first": -3.185018038749695,
+            "last": -2.106342816352844,
+            "change": 1.0786752223968505,
+            "change_ci95": [
+              0.3687034845352173,
+              1.369337260723114
+            ],
+            "contribution_to_mean_change": 0.018792251261269172,
+            "contribution_ci95": [
+              0.001595776465869217,
+              0.034282890775115885
+            ]
+          },
+          "not_emitted->this_gold_fact": {
+            "targets": 15,
+            "canonical_documents": 10,
+            "first": -2.1037424604098,
+            "last": -1.3346155822277068,
+            "change": 0.7691268781820934,
+            "change_ci95": [
+              0.46228971208298675,
+              1.0958197694685725
+            ],
+            "contribution_to_mean_change": 0.04019826889453449,
+            "contribution_ci95": [
+              0.01616268151309877,
+              0.06512685694947755
+            ]
+          },
+          "one_shared_entity->another_gold_fact": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -8.445091247558594,
+            "last": -5.292816162109375,
+            "change": 3.1522750854492188,
+            "change_ci95": [
+              3.1522750854492188,
+              3.1522750854492188
+            ],
+            "contribution_to_mean_change": 0.010983536883098324,
+            "contribution_ci95": [
+              0,
+              0.03723159549743172
+            ]
+          },
+          "one_shared_entity->this_gold_fact": {
+            "targets": 2,
+            "canonical_documents": 2,
+            "first": -1.3679086863994598,
+            "last": -0.15321169793605804,
+            "change": 1.2146969884634018,
+            "change_ci95": [
+              0.5468259900808334,
+              1.8825679868459702
+            ],
+            "contribution_to_mean_change": 0.00846478737605158,
+            "contribution_ci95": [
+              0,
+              0.024702543175575922
+            ]
+          },
+          "same_pair_other_relation->same_pair_other_relation": {
+            "targets": 4,
+            "canonical_documents": 4,
+            "first": -2.7545266151428223,
+            "last": -1.7527568638324738,
+            "change": 1.0017697513103485,
+            "change_ci95": [
+              0.6687717437744141,
+              1.1886547803878784
+            ],
+            "contribution_to_mean_change": 0.013961947753454334,
+            "contribution_ci95": [
+              0.002266831388726892,
+              0.030168883501299454
+            ]
+          },
+          "this_gold_fact->fact_with_unresolved_entities": {
+            "targets": 4,
+            "canonical_documents": 4,
+            "first": -0.7176670059561729,
+            "last": -2.090017218142748,
+            "change": -1.372350212186575,
+            "change_ci95": [
+              -5.992791652679443,
+              0.20377103090286255
+            ],
+            "contribution_to_mean_change": -0.019126832225596864,
+            "contribution_ci95": [
+              -0.07658577440432746,
+              0.0037152734749851955
+            ]
+          },
+          "this_gold_fact->same_pair_other_relation": {
+            "targets": 3,
+            "canonical_documents": 3,
+            "first": -0.7750442624092102,
+            "last": -0.791473001241684,
+            "change": -0.016428738832473755,
+            "change_ci95": [
+              -0.045225709676742554,
+              0.03969001770019531
+            ],
+            "contribution_to_mean_change": -0.00017172897734293123,
+            "contribution_ci95": [
+              -0.0007576006076517465,
+              0.00031915176385426776
+            ]
+          },
+          "this_gold_fact->this_gold_fact": {
+            "targets": 16,
+            "canonical_documents": 16,
+            "first": -0.8476878658402711,
+            "last": -0.5056680143461563,
+            "change": 0.34201985149411485,
+            "change_ci95": [
+              0.20669531841762365,
+              0.5017212451028169
+            ],
+            "contribution_to_mean_change": 0.019067308794096995,
+            "contribution_ci95": [
+              0.009065398817497737,
+              0.032113922817818275
+            ]
+          }
+        }
+      },
+      "empty": {
+        "positive_mass_sum_all_slots": {
+          "slots": 15616,
+          "first": 1395.3791485300426,
+          "last": 1315.8080387023076
+        },
+        "exhaustive_conditional_empty_nll": {
+          "exhaustive_documents": 2,
+          "conditional_empty_nll_first": 40.98281669616699,
+          "conditional_empty_nll_last": 81.32962036132812
+        },
+        "fixed_slot_emitted_both_steps": {
+          "relation_factor": {
+            "targets": 48,
+            "canonical_documents": 29,
+            "first": -1.0025040564166072,
+            "last": -0.8076152485058022,
+            "change": 0.19488880791080496,
+            "change_ci95": [
+              0.11981803000271611,
+              0.27845503397273774
+            ],
+            "contribution_to_mean_change": 0.032594643831772255,
+            "contribution_ci95": [
+              0.017031544404407073,
+              0.05094787931405056
+            ]
+          },
+          "log_not_empty": {
+            "targets": 48,
+            "canonical_documents": 29,
+            "first": -0.09642952031312448,
+            "last": -0.004443041746651472,
+            "change": 0.091986478566473,
+            "change_ci95": [
+              0.06302167153566215,
+              0.13043754553441103
+            ],
+            "contribution_to_mean_change": 0.015384498157458898,
+            "contribution_ci95": [
+              0.009069967867144013,
+              0.024362079762320514
+            ]
+          },
+          "log_relation_given_fact": {
+            "targets": 48,
+            "canonical_documents": 29,
+            "first": -0.9060745361034823,
+            "last": -0.8031722067591507,
+            "change": 0.10290232934433192,
+            "change_ci95": [
+              0.030757121363384814,
+              0.1825975823275386
+            ],
+            "contribution_to_mean_change": 0.017210145674313355,
+            "contribution_ci95": [
+              0.004513621742621174,
+              0.03237083512519158
+            ]
+          },
+          "empty_probability": {
+            "targets": 48,
+            "canonical_documents": 29,
+            "first": 0.08760913004018238,
+            "last": 0.004378762705658485,
+            "change": -0.08323036733452391,
+            "change_ci95": [
+              -0.1153285314759461,
+              -0.05848012698063202
+            ],
+            "contribution_to_mean_change": -0.01392006143573919,
+            "contribution_ci95": [
+              -0.02167142200075276,
+              -0.008257809578073372
+            ]
+          }
+        },
+        "best_gold_candidate_slot_empty_probability": {
+          "targets": 119,
+          "canonical_documents": 41,
+          "first": 0.38528800946388203,
+          "last": 0.19514059377811296,
+          "change": -0.19014741568576907,
+          "change_ci95": [
+            -0.23611359413846822,
+            -0.13657782097411097
+          ],
+          "contribution_to_mean_change": -0.07884161138190425,
+          "contribution_ci95": [
+            -0.10561512119143958,
+            -0.05276538809236144
+          ]
+        },
+        "best_gold_candidate_tuple_probability": {
+          "targets": 119,
+          "canonical_documents": 41,
+          "first": 0.16883011672441836,
+          "last": 0.2203823232833616,
+          "change": 0.05155220655894325,
+          "change_ci95": [
+            0.023429428770671022,
+            0.08130103833247222
+          ],
+          "contribution_to_mean_change": 0.021375305158586225,
+          "contribution_ci95": [
+            0.009414084492065922,
+            0.03462010765748761
+          ]
+        },
+        "relation_rank_where_best_slot_is_fixed_slot": {
+          "best_slot_not_fixed_slot_at_both_steps": {
+            "targets": 116,
+            "canonical_documents": 36,
+            "first": -4.113535472673589,
+            "last": -5.219583403244855,
+            "change": -1.1060479305712667,
+            "change_ci95": [
+              -1.5085116432945598,
+              -0.4962213223909851
+            ],
+            "contribution_to_mean_change": -0.44704376287897885,
+            "contribution_ci95": [
+              -0.7293579720424811,
+              -0.16989477480639256
+            ]
+          },
+          "relation_rank_1_to_1": {
+            "targets": 57,
+            "canonical_documents": 29,
+            "first": -0.42900931228997935,
+            "last": -0.24610031685350756,
+            "change": 0.1829089954364718,
+            "change_ci95": [
+              0.1361600602827543,
+              0.23758491734287357
+            ],
+            "contribution_to_mean_change": 0.03632687365811461,
+            "contribution_ci95": [
+              0.023336624674959453,
+              0.05207831492519181
+            ]
+          },
+          "relation_rank_1_to_2": {
+            "targets": 3,
+            "canonical_documents": 3,
+            "first": -0.8056997855504354,
+            "last": -1.1324274341265361,
+            "change": -0.32672764857610065,
+            "change_ci95": [
+              -0.3507344722747803,
+              -0.3042801022529602
+            ],
+            "contribution_to_mean_change": -0.003415271587903491,
+            "contribution_ci95": [
+              -0.008061683530417772,
+              0
+            ]
+          },
+          "relation_rank_>1_to_1": {
+            "targets": 20,
+            "canonical_documents": 13,
+            "first": -1.5920188695192337,
+            "last": -0.6791163120418787,
+            "change": 0.912902557477355,
+            "change_ci95": [
+              0.6838047803199867,
+              1.2333341048157709
+            ],
+            "contribution_to_mean_change": 0.06361690296009442,
+            "contribution_ci95": [
+              0.035280302571421084,
+              0.10224253792275526
+            ]
+          },
+          "relation_rank_>1_to_2": {
+            "targets": 37,
+            "canonical_documents": 26,
+            "first": -2.6029518488291146,
+            "last": -3.7505723608506694,
+            "change": -1.1476205120215546,
+            "change_ci95": [
+              -1.7948829940623707,
+              -0.5378613315198733
+            ],
+            "contribution_to_mean_change": -0.1479510764627091,
+            "contribution_ci95": [
+              -0.25985698917904954,
+              -0.061409446411085825
+            ]
+          },
+          "relation_rank_>1_to_>2": {
+            "targets": 54,
+            "canonical_documents": 34,
+            "first": -5.589651454378058,
+            "last": -6.122697057547392,
+            "change": -0.5330456031693352,
+            "change_ci95": [
+              -0.9976113586006937,
+              -0.10439349343933141
+            ],
+            "contribution_to_mean_change": -0.10029429467297597,
+            "contribution_ci95": [
+              -0.20549788924425458,
+              -0.01827428397523029
+            ]
+          }
+        }
+      },
+      "calibration": {
+        "right": {
+          "rows_first": 28,
+          "rows_last": 51,
+          "mean_fact_probability_first": 0.4749537397732858,
+          "mean_fact_probability_last": 0.46257682705915043,
+          "mean_fact_probability_change_ci95": [
+            -0.10199856344136007,
+            0.0862837844610824
+          ],
+          "fact_probability_sum_first": 13.298704713652002,
+          "fact_probability_sum_last": 23.59141818001667,
+          "fact_probability_sum_change_ci95": [
+            4.771377253030839,
+            16.371362582032543
+          ],
+          "mean_empty_probability_first": 0.09218530012182866,
+          "mean_empty_probability_last": 0.0048105354147164
+        },
+        "wrong": {
+          "rows_first": 2,
+          "rows_last": 20,
+          "mean_fact_probability_first": 0.2975710878120745,
+          "mean_fact_probability_last": 0.17784833786838844,
+          "mean_fact_probability_change_ci95": [
+            -0.14610929559597172,
+            -0.08944326312911577
+          ],
+          "fact_probability_sum_first": 0.595142175624149,
+          "fact_probability_sum_last": 3.556966757367769,
+          "fact_probability_sum_change_ci95": [
+            0,
+            7.4375069267392035
+          ],
+          "mean_empty_probability_first": 0.17633275802445847,
+          "mean_empty_probability_last": 0.04372812627891293
+        },
+        "mixed": {
+          "rows_first": 0,
+          "rows_last": 0,
+          "mean_fact_probability_first": null,
+          "mean_fact_probability_last": null,
+          "mean_fact_probability_change_ci95": null,
+          "fact_probability_sum_first": 0,
+          "fact_probability_sum_last": 0,
+          "fact_probability_sum_change_ci95": [
+            0,
+            0
+          ],
+          "mean_empty_probability_first": null,
+          "mean_empty_probability_last": null
+        },
+        "unjudged": {
+          "rows_first": 170,
+          "rows_last": 634,
+          "mean_fact_probability_first": 0.31733618274009895,
+          "mean_fact_probability_last": 0.2194648467727859,
+          "mean_fact_probability_change_ci95": [
+            -0.13307846402358195,
+            -0.07272157656837498
+          ],
+          "fact_probability_sum_first": 53.947151065816826,
+          "fact_probability_sum_last": 139.14071285394627,
+          "fact_probability_sum_change_ci95": [
+            66.440780120586,
+            105.18610909945376
+          ],
+          "mean_empty_probability_first": 0.10098705247313344,
+          "mean_empty_probability_last": 0.017006533951761393
+        }
+      }
+    },
+    "count_prior": {
+      "documents": 54,
+      "canonical_document_clusters": 53,
+      "targets": 287,
+      "headline": {
+        "reported_first": -7.648464421582658,
+        "reported_last": -9.027796579849378,
+        "reported_f1_first": 0.22153846153846155,
+        "reported_f1_last": 0.30113636363636365,
+        "reported_change_ci95_evaluator": [
+          -1.6443711867000612,
+          -1.1458480360097183
+        ],
+        "fixed_slot": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -7.648464421582658,
+          "last": -9.027796579849378,
+          "change": -1.3793321582667193,
+          "change_ci95": [
+            -1.648072305759487,
+            -1.13609455952898
+          ],
+          "contribution_to_mean_change": -1.3793321582667193,
+          "contribution_ci95": [
+            -1.648072305759487,
+            -1.13609455952898
+          ]
+        },
+        "best_slot_per_target": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -7.298128019447215,
+          "last": -7.843178903813821,
+          "change": -0.5450508843666065,
+          "change_ci95": [
+            -0.8257164759181415,
+            -0.32501123582944735
+          ],
+          "contribution_to_mean_change": -0.5450508843666065,
+          "contribution_ci95": [
+            -0.8257164759181415,
+            -0.32501123582944735
+          ]
+        },
+        "fixed_minus_best_gap": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -0.3503364021354436,
+          "last": -1.1846176760355562,
+          "change": -0.8342812739001126,
+          "change_ci95": [
+            -1.0058316503278348,
+            -0.6402124072310749
+          ],
+          "contribution_to_mean_change": -0.8342812739001126,
+          "contribution_ci95": [
+            -1.0058316503278348,
+            -0.6402124072310749
+          ]
+        },
+        "one_to_one_rematched_greedy": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -7.647476625995457,
+          "last": -8.556736456191343,
+          "change": -0.9092598301958851,
+          "change_ci95": [
+            -1.1455445396830366,
+            -0.6593049184409461
+          ],
+          "contribution_to_mean_change": -0.9092598301958851,
+          "contribution_ci95": [
+            -1.1455445396830366,
+            -0.6593049184409461
+          ]
+        },
+        "targets_rematched_first": 1,
+        "targets_rematched_last": 68,
+        "best_one_to_one_change_lies_between": [
+          -1.258608436744128,
+          -0.19570227781836372
+        ]
+      },
+      "per_target_spread": {
+        "targets": 287,
+        "net_change_sum": -395.8683294225484,
+        "targets_gaining": 114,
+        "gain_sum": 84.62690846435726,
+        "targets_losing": 173,
+        "loss_sum": -480.49523788690567,
+        "targets_unchanged": 0,
+        "quantiles": {
+          "p0": -8.786755561828613,
+          "p5": -5.263515472412109,
+          "p25": -3.3884806632995605,
+          "p50": -0.5848760604858398,
+          "p75": 0.4020738899707794,
+          "p95": 1.384912657737732,
+          "p100": 3.2564573287963867
+        },
+        "worst_tenth_of_targets": {
+          "targets": 29,
+          "change_sum": -157.70655632019043,
+          "share_of_net_change": 0.3983813419735708
+        },
+        "documents_with_targets": 51,
+        "documents_net_losing": 46,
+        "worst_documents": [
+          {
+            "document": "redocred/Nicky Ladanowski",
+            "targets": 46,
+            "change_sum": -64.42305129766464,
+            "share_of_net_change": 0.1627385837903181
+          },
+          {
+            "document": "sredfm/4570897",
+            "targets": 11,
+            "change_sum": -22.89683297276497,
+            "share_of_net_change": 0.05783951700850758
+          },
+          {
+            "document": "redfm/644779-0",
+            "targets": 7,
+            "change_sum": -22.830903315916657,
+            "share_of_net_change": 0.05767297259980359
+          },
+          {
+            "document": "sredfm/7232169",
+            "targets": 10,
+            "change_sum": -15.548460602760315,
+            "share_of_net_change": 0.03927684901047981
+          },
+          {
+            "document": "sredfm/58016323",
+            "targets": 14,
+            "change_sum": -15.258760213851929,
+            "share_of_net_change": 0.03854503904394126
+          }
+        ]
+      },
+      "by_first_step_level": {
+        "a_first_logp_at_least_-2": {
+          "targets": 51,
+          "canonical_documents": 29,
+          "first": -1.0213872136584683,
+          "last": -1.0278994953442437,
+          "change": -0.006512281685775402,
+          "change_ci95": [
+            -0.3284841080459075,
+            0.27936515928806105
+          ],
+          "contribution_to_mean_change": -0.0011572347246499842,
+          "contribution_ci95": [
+            -0.060935831685335395,
+            0.05003996941032378
+          ]
+        },
+        "b_first_logp_-8_to_-2": {
+          "targets": 121,
+          "canonical_documents": 41,
+          "first": -4.731241500082095,
+          "last": -6.081357667515101,
+          "change": -1.3501161674330058,
+          "change_ci95": [
+            -1.9475379588755524,
+            -0.9065186993582167
+          ],
+          "contribution_to_mean_change": -0.5692127395797689,
+          "contribution_ci95": [
+            -0.8348178622882106,
+            -0.37141173355427193
+          ]
+        },
+        "c_first_logp_below_-8": {
+          "targets": 115,
+          "canonical_documents": 39,
+          "first": -13.656854952936587,
+          "last": -15.675743185955545,
+          "change": -2.018888233018958,
+          "change_ci95": [
+            -2.381103314739055,
+            -1.5671133655651501
+          ],
+          "contribution_to_mean_change": -0.8089621839623002,
+          "contribution_ci95": [
+            -1.0427300661727743,
+            -0.5379607366235147
+          ]
+        }
+      },
+      "by_factor_at_fixed_slot": {
+        "relation": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -3.3538490392702536,
+          "last": -4.630756063599347,
+          "change": -1.2769070243290934,
+          "change_ci95": [
+            -1.5720990999017408,
+            -0.9761266733350072
+          ],
+          "contribution_to_mean_change": -1.2769070243290934,
+          "contribution_ci95": [
+            -1.5720990999017408,
+            -0.9761266733350072
+          ]
+        },
+        "subject_start": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -1.320390336332317,
+          "last": -1.3465412241805876,
+          "change": -0.026150887848270687,
+          "change_ci95": [
+            -0.0692448694968601,
+            0.02136698925632072
+          ],
+          "contribution_to_mean_change": -0.026150887848270687,
+          "contribution_ci95": [
+            -0.0692448694968601,
+            0.02136698925632072
+          ]
+        },
+        "subject_end": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -0.8297759547751747,
+          "last": -0.8179207317878326,
+          "change": 0.011855222987342068,
+          "change_ci95": [
+            -0.027081734083706132,
+            0.041825858318853326
+          ],
+          "contribution_to_mean_change": 0.011855222987342068,
+          "contribution_ci95": [
+            -0.027081734083706132,
+            0.041825858318853326
+          ]
+        },
+        "object_start": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -1.285745714635358,
+          "last": -1.3283069169031982,
+          "change": -0.042561202267840346,
+          "change_ci95": [
+            -0.09918051517320678,
+            -0.0019539226230259224
+          ],
+          "contribution_to_mean_change": -0.042561202267840346,
+          "contribution_ci95": [
+            -0.09918051517320678,
+            -0.0019539226230259224
+          ]
+        },
+        "object_end": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -0.8587033779000156,
+          "last": -0.9042716425866252,
+          "change": -0.0455682646866096,
+          "change_ci95": [
+            -0.10740120172010321,
+            -0.0006487376616861953
+          ],
+          "contribution_to_mean_change": -0.0455682646866096,
+          "contribution_ci95": [
+            -0.10740120172010321,
+            -0.0006487376616861953
+          ]
+        },
+        "subject_entity": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -2.150166291107492,
+          "last": -2.16446195596842,
+          "change": -0.01429566486092862,
+          "change_ci95": [
+            -0.07287617204087508,
+            0.04125006476548057
+          ],
+          "contribution_to_mean_change": -0.01429566486092862,
+          "contribution_ci95": [
+            -0.07287617204087508,
+            0.04125006476548057
+          ]
+        },
+        "object_entity": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -2.1444490925353734,
+          "last": -2.2325785594898235,
+          "change": -0.08812946695444995,
+          "change_ci95": [
+            -0.19717104576174097,
+            -0.0110177253121933
+          ],
+          "contribution_to_mean_change": -0.08812946695444995,
+          "contribution_ci95": [
+            -0.19717104576174097,
+            -0.0110177253121933
+          ]
+        },
+        "all_endpoints": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -4.294615383642865,
+          "last": -4.397040515458244,
+          "change": -0.10242513181537857,
+          "change_ci95": [
+            -0.23192379761196208,
+            0.002719757718051846
+          ],
+          "contribution_to_mean_change": -0.10242513181537857,
+          "contribution_ci95": [
+            -0.23192379761196208,
+            0.002719757718051846
+          ]
+        }
+      },
+      "by_factor_at_best_slot": {
+        "relation": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -3.156819492614202,
+          "last": -3.496998775633578,
+          "change": -0.34017928301937594,
+          "change_ci95": [
+            -0.5898529520238966,
+            -0.1633114049638575
+          ],
+          "contribution_to_mean_change": -0.34017928301937594,
+          "contribution_ci95": [
+            -0.5898529520238966,
+            -0.1633114049638575
+          ]
+        },
+        "all_endpoints": {
+          "targets": 287,
+          "canonical_documents": 51,
+          "first": -4.141308524840566,
+          "last": -4.346180130597788,
+          "change": -0.20487160575722152,
+          "change_ci95": [
+            -0.352486085315481,
+            -0.05407410467484525
+          ],
+          "contribution_to_mean_change": -0.20487160575722152,
+          "contribution_ci95": [
+            -0.352486085315481,
+            -0.05407410467484525
+          ]
+        }
+      },
+      "slot_assignment": {
+        "targets_best_slot_is_fixed_slot_first": 239,
+        "targets_best_slot_is_fixed_slot_last": 170,
+        "targets_sharing_best_slot_with_another_target_first": 66,
+        "targets_sharing_best_slot_with_another_target_last": 72,
+        "by_best_slot_at_last_step": {
+          "best_slot_moved_away": {
+            "targets": 117,
+            "canonical_documents": 40,
+            "first": -9.25066533863035,
+            "last": -11.859018654140652,
+            "change": -2.6083533155103016,
+            "change_ci95": [
+              -3.107393316309848,
+              -2.233725668521254
+            ],
+            "contribution_to_mean_change": -1.0633356721766734,
+            "contribution_ci95": [
+              -1.2424909256296714,
+              -0.866411299588938
+            ]
+          },
+          "best_slot_still_fixed_slot": {
+            "targets": 170,
+            "canonical_documents": 48,
+            "first": -6.545773202202776,
+            "last": -7.079249622837147,
+            "change": -0.5334764206343714,
+            "change_ci95": [
+              -0.8968191848582743,
+              -0.22989348000916812
+            ],
+            "contribution_to_mean_change": -0.31599648609004577,
+            "contribution_ci95": [
+              -0.5487054232207702,
+              -0.13624697345170114
+            ]
+          }
+        },
+        "best_slot_logp_by_best_slot_at_last_step": {
+          "best_slot_moved_away": {
+            "targets": 117,
+            "canonical_documents": 40,
+            "first": -8.417169301937788,
+            "last": -8.953161619762835,
+            "change": -0.5359923178250463,
+            "change_ci95": [
+              -0.9130480697600042,
+              -0.279879843089741
+            ],
+            "contribution_to_mean_change": -0.21850557904366003,
+            "contribution_ci95": [
+              -0.33887139914200554,
+              -0.11522837888289343
+            ]
+          },
+          "best_slot_still_fixed_slot": {
+            "targets": 170,
+            "canonical_documents": 48,
+            "first": -6.527964313262526,
+            "last": -7.079249622837147,
+            "change": -0.5512853095746215,
+            "change_ci95": [
+              -0.9089262191523177,
+              -0.24198666590008067
+            ],
+            "contribution_to_mean_change": -0.32654530532294657,
+            "contribution_ci95": [
+              -0.5556411131114092,
+              -0.1481166989496707
+            ]
+          }
+        },
+        "relation_factor_by_best_slot_at_last_step": {
+          "best_slot_moved_away": {
+            "targets": 117,
+            "canonical_documents": 40,
+            "first": -4.015619991203914,
+            "last": -6.200100265809486,
+            "change": -2.1844802746055727,
+            "change_ci95": [
+              -2.711147271794414,
+              -1.6834471715929198
+            ],
+            "contribution_to_mean_change": -0.8905372548043624,
+            "contribution_ci95": [
+              -1.097420109426341,
+              -0.6609817718881951
+            ]
+          },
+          "best_slot_still_fixed_slot": {
+            "targets": 170,
+            "canonical_documents": 48,
+            "first": -2.8983949135276763,
+            "last": -3.550677995019428,
+            "change": -0.6522830814917517,
+            "change_ci95": [
+              -0.981007358575737,
+              -0.36215237835650094
+            ],
+            "contribution_to_mean_change": -0.38636976952473095,
+            "contribution_ci95": [
+              -0.5974484244260055,
+              -0.21781490942918216
+            ]
+          }
+        },
+        "endpoints_by_best_slot_at_last_step": {
+          "best_slot_moved_away": {
+            "targets": 117,
+            "canonical_documents": 40,
+            "first": -5.235045358347587,
+            "last": -5.658918384446675,
+            "change": -0.42387302609908784,
+            "change_ci95": [
+              -0.7250944236522398,
+              -0.21626003480074238
+            ],
+            "contribution_to_mean_change": -0.17279841133656196,
+            "contribution_ci95": [
+              -0.27759972654273535,
+              -0.08925601743480584
+            ]
+          },
+          "best_slot_still_fixed_slot": {
+            "targets": 170,
+            "canonical_documents": 48,
+            "first": -3.6473782834049095,
+            "last": -3.528571629154441,
+            "change": 0.11880665425046841,
+            "change_ci95": [
+              -0.006674392563279134,
+              0.23213154235936648
+            ],
+            "contribution_to_mean_change": 0.07037327952118337,
+            "contribution_ci95": [
+              -0.004258278989546781,
+              0.13401559673277702
+            ]
+          }
+        },
+        "by_destination_of_best_slot": {
+          "not_moved": {
+            "targets": 170,
+            "canonical_documents": 48,
+            "first": -6.545773202202776,
+            "last": -7.079249622837147,
+            "change": -0.5334764206343714,
+            "change_ci95": [
+              -0.8968191848582743,
+              -0.22989348000916812
+            ],
+            "contribution_to_mean_change": -0.31599648609004577,
+            "contribution_ci95": [
+              -0.5487054232207702,
+              -0.13624697345170114
+            ]
+          },
+          "to_other_targets_slot_it_left": {
+            "targets": 10,
+            "canonical_documents": 5,
+            "first": -7.761029148101807,
+            "last": -9.362249398231507,
+            "change": -1.6012202501296997,
+            "change_ci95": [
+              -2.9039525985717773,
+              -0.6564784901482719
+            ],
+            "contribution_to_mean_change": -0.05579164634598257,
+            "contribution_ci95": [
+              -0.11380608952718715,
+              -0.010681784451032478
+            ]
+          },
+          "to_other_targets_slot_still_its_best": {
+            "targets": 41,
+            "canonical_documents": 14,
+            "first": -11.212095679306403,
+            "last": -13.537155732875917,
+            "change": -2.3250600535695147,
+            "change_ci95": [
+              -3.054370544444431,
+              -1.505289541997694
+            ],
+            "contribution_to_mean_change": -0.3321514362242164,
+            "contribution_ci95": [
+              -0.5249146609983056,
+              -0.11433604814478672
+            ]
+          },
+          "to_slot_without_gold_target": {
+            "targets": 66,
+            "canonical_documents": 37,
+            "first": -8.25790348919955,
+            "last": -11.194837931882251,
+            "change": -2.9369344426826998,
+            "change_ci95": [
+              -3.460640973162185,
+              -2.4536454198392437
+            ],
+            "contribution_to_mean_change": -0.6753925896064745,
+            "contribution_ci95": [
+              -0.9081413458698667,
+              -0.49464157355238103
+            ]
+          }
+        }
+      },
+      "by_emission": {
+        "fixed_slot": {
+          "emitted_first_and_last": {
+            "targets": 30,
+            "canonical_documents": 21,
+            "first": -0.8563689570873976,
+            "last": -0.7031865397468209,
+            "change": 0.15318241734057664,
+            "change_ci95": [
+              -0.13894618966506633,
+              0.3586066155890622
+            ],
+            "contribution_to_mean_change": 0.01601209937357944,
+            "contribution_ci95": [
+              -0.014122956216284885,
+              0.04124067083047662
+            ]
+          },
+          "emitted_first_dropped_last": {
+            "targets": 6,
+            "canonical_documents": 5,
+            "first": -1.2160300016403198,
+            "last": -2.121939023335775,
+            "change": -0.905909021695455,
+            "change_ci95": [
+              -2.204313350021839,
+              0.35020726919174194
+            ],
+            "contribution_to_mean_change": -0.018938864565061775,
+            "contribution_ci95": [
+              -0.06351315669304693,
+              0.004025839851760445
+            ]
+          },
+          "never_emitted": {
+            "targets": 228,
+            "canonical_documents": 49,
+            "first": -9.240865349246745,
+            "last": -11.009327685362415,
+            "change": -1.7684623361156697,
+            "change_ci95": [
+              -2.150889404159059,
+              -1.5014715536254273
+            ],
+            "contribution_to_mean_change": -1.4049108454159327,
+            "contribution_ci95": [
+              -1.6738143577130897,
+              -1.176419763879192
+            ]
+          },
+          "newly_emitted_last": {
+            "targets": 23,
+            "canonical_documents": 13,
+            "first": -2.4002061149348384,
+            "last": -2.0445076444226764,
+            "change": 0.3556984705121621,
+            "change_ci95": [
+              -0.5448302152752876,
+              0.9708546489773479
+            ],
+            "contribution_to_mean_change": 0.028505452340695916,
+            "contribution_ci95": [
+              -0.03413082573474835,
+              0.08563807294843528
+            ]
+          }
+        },
+        "fixed_slot_by_emission_and_best_slot": {
+          "emitted_first_and_last|best_slot_moved_away": {
+            "targets": 4,
+            "canonical_documents": 4,
+            "first": -1.9920401871204376,
+            "last": -2.566518224775791,
+            "change": -0.5744780376553535,
+            "change_ci95": [
+              -2.7431424856185913,
+              0.6727932393550873
+            ],
+            "contribution_to_mean_change": -0.008006662545719212,
+            "contribution_ci95": [
+              -0.03297964943969166,
+              0.007854187583405827
+            ]
+          },
+          "emitted_first_and_last|best_slot_still_fixed_slot": {
+            "targets": 26,
+            "canonical_documents": 20,
+            "first": -0.6816503063130838,
+            "last": -0.4165201266654409,
+            "change": 0.26513017964764285,
+            "change_ci95": [
+              0.1540306883647066,
+              0.3759145734980701
+            ],
+            "contribution_to_mean_change": 0.024018761919298654,
+            "contribution_ci95": [
+              0.01070692041940145,
+              0.04105985301032249
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_moved_away": {
+            "targets": 2,
+            "canonical_documents": 1,
+            "first": -0.668771505355835,
+            "last": -3.3734660148620605,
+            "change": -2.7046945095062256,
+            "change_ci95": [
+              -2.7046945095062256,
+              -2.7046945095062256
+            ],
+            "contribution_to_mean_change": -0.018848045362412722,
+            "contribution_ci95": [
+              -0.06266308708048342,
+              0
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_still_fixed_slot": {
+            "targets": 4,
+            "canonical_documents": 4,
+            "first": -1.4896592497825623,
+            "last": -1.4961755275726318,
+            "change": -0.00651627779006958,
+            "change_ci95": [
+              -0.5702735185623169,
+              0.41318821907043457
+            ],
+            "contribution_to_mean_change": -0.00009081920264905338,
+            "contribution_ci95": [
+              -0.005763524224892969,
+              0.0053784416275110295
+            ]
+          },
+          "never_emitted|best_slot_moved_away": {
+            "targets": 105,
+            "canonical_documents": 39,
+            "first": -10.027952658562434,
+            "last": -12.777535879044306,
+            "change": -2.7495832204818726,
+            "change_ci95": [
+              -3.253083640698026,
+              -2.373233999021244
+            ],
+            "contribution_to_mean_change": -1.0059450806640997,
+            "contribution_ci95": [
+              -1.1951330003553748,
+              -0.7950838438278693
+            ]
+          },
+          "never_emitted|best_slot_still_fixed_slot": {
+            "targets": 123,
+            "canonical_documents": 45,
+            "first": -8.5689615486114,
+            "last": -9.499881666365678,
+            "change": -0.9309201177542772,
+            "change_ci95": [
+              -1.424720904222897,
+              -0.5297944103616627
+            ],
+            "contribution_to_mean_change": -0.3989657647518331,
+            "contribution_ci95": [
+              -0.6287870735353853,
+              -0.22787355840087664
+            ]
+          },
+          "newly_emitted_last|best_slot_moved_away": {
+            "targets": 6,
+            "canonical_documents": 5,
+            "first": -3.3478519519170127,
+            "last": -4.808485050996144,
+            "change": -1.460633099079132,
+            "change_ci95": [
+              -3.8414182662963867,
+              0.40961160436272626
+            ],
+            "contribution_to_mean_change": -0.030535883604441785,
+            "contribution_ci95": [
+              -0.08269424380030213,
+              0.004998213654264387
+            ]
+          },
+          "newly_emitted_last|best_slot_still_fixed_slot": {
+            "targets": 17,
+            "canonical_documents": 9,
+            "first": -2.0657428783528946,
+            "last": -1.068986206808511,
+            "change": 0.9967566715443835,
+            "change_ci95": [
+              0.7662016731395852,
+              1.3761828812537713
+            ],
+            "contribution_to_mean_change": 0.059041335945137705,
+            "contribution_ci95": [
+              0.02583311361137307,
+              0.09835382301132557
+            ]
+          }
+        },
+        "relation_factor_by_emission_and_best_slot": {
+          "emitted_first_and_last|best_slot_moved_away": {
+            "targets": 4,
+            "canonical_documents": 4,
+            "first": -0.533213883638382,
+            "last": -0.08096638647839427,
+            "change": 0.4522474971599877,
+            "change_ci95": [
+              0.2985679879784584,
+              0.6445066127926111
+            ],
+            "contribution_to_mean_change": 0.006303101005714114,
+            "contribution_ci95": [
+              0.0010436100623707077,
+              0.01380011770376197
+            ]
+          },
+          "emitted_first_and_last|best_slot_still_fixed_slot": {
+            "targets": 26,
+            "canonical_documents": 20,
+            "first": -0.2742927849221115,
+            "last": -0.15135886892676353,
+            "change": 0.12293391599534796,
+            "change_ci95": [
+              0.06412201558070427,
+              0.17891903307884033
+            ],
+            "contribution_to_mean_change": 0.011136870438602951,
+            "contribution_ci95": [
+              0.0046835363168596204,
+              0.019620056778880474
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_moved_away": {
+            "targets": 2,
+            "canonical_documents": 1,
+            "first": -0.4762142300605774,
+            "last": -3.133368730545044,
+            "change": -2.6571545004844666,
+            "change_ci95": [
+              -2.6571545004844666,
+              -2.6571545004844666
+            ],
+            "contribution_to_mean_change": -0.01851675610093705,
+            "contribution_ci95": [
+              -0.061561667413801244,
+              0
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_still_fixed_slot": {
+            "targets": 4,
+            "canonical_documents": 4,
+            "first": -0.37652793154120445,
+            "last": -0.46010936237871647,
+            "change": -0.08358143083751202,
+            "change_ci95": [
+              -0.23281577229499817,
+              0.05285853147506714
+            ],
+            "contribution_to_mean_change": -0.001164897990766718,
+            "contribution_ci95": [
+              -0.0035899471123529386,
+              0.00041539825347494956
+            ]
+          },
+          "never_emitted|best_slot_moved_away": {
+            "targets": 105,
+            "canonical_documents": 39,
+            "first": -4.358545419183516,
+            "last": -6.683562037135873,
+            "change": -2.3250166179523584,
+            "change_ci95": [
+              -2.881339537645585,
+              -1.8096450083477387
+            ],
+            "contribution_to_mean_change": -0.8506158358362286,
+            "contribution_ci95": [
+              -1.068466138492369,
+              -0.602795531085362
+            ]
+          },
+          "never_emitted|best_slot_still_fixed_slot": {
+            "targets": 123,
+            "canonical_documents": 45,
+            "first": -3.827342303757503,
+            "last": -4.835413927882455,
+            "change": -1.0080716241249528,
+            "change_ci95": [
+              -1.4657306923185582,
+              -0.6330583677275399
+            ],
+            "contribution_to_mean_change": -0.43203069605355116,
+            "contribution_ci95": [
+              -0.6398410727648927,
+              -0.27042350468595616
+            ]
+          },
+          "newly_emitted_last|best_slot_moved_away": {
+            "targets": 6,
+            "canonical_documents": 5,
+            "first": -1.5158309936523438,
+            "last": -2.8411856989065805,
+            "change": -1.325354705254237,
+            "change_ci95": [
+              -3.6608847081661224,
+              0.3455711930990219
+            ],
+            "contribution_to_mean_change": -0.027707763872910875,
+            "contribution_ci95": [
+              -0.07723363976204588,
+              0.0028624498450743868
+            ]
+          },
+          "newly_emitted_last|best_slot_still_fixed_slot": {
+            "targets": 17,
+            "canonical_documents": 9,
+            "first": -0.7839004590230829,
+            "last": -0.18138694012647166,
+            "change": 0.6025135188966113,
+            "change_ci95": [
+              0.4465411370387301,
+              0.7240917881335398
+            ],
+            "contribution_to_mean_change": 0.035688954080983944,
+            "contribution_ci95": [
+              0.012775277595241316,
+              0.06319440909806744
+            ]
+          }
+        },
+        "best_slot_logp_by_emission_and_best_slot": {
+          "emitted_first_and_last|best_slot_moved_away": {
+            "targets": 4,
+            "canonical_documents": 4,
+            "first": -1.1156371533870697,
+            "last": -0.7639167485758662,
+            "change": 0.3517204048112035,
+            "change_ci95": [
+              0.0011005401611328125,
+              0.6885345466434956
+            ],
+            "contribution_to_mean_change": 0.004902026547891338,
+            "contribution_ci95": [
+              0.000003834301840183673,
+              0.01239557903914387
+            ]
+          },
+          "emitted_first_and_last|best_slot_still_fixed_slot": {
+            "targets": 26,
+            "canonical_documents": 20,
+            "first": -0.6816503063130838,
+            "last": -0.4165201266654409,
+            "change": 0.26513017964764285,
+            "change_ci95": [
+              0.1540306883647066,
+              0.3759145734980701
+            ],
+            "contribution_to_mean_change": 0.024018761919298654,
+            "contribution_ci95": [
+              0.01070692041940145,
+              0.04105985301032249
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_moved_away": {
+            "targets": 2,
+            "canonical_documents": 1,
+            "first": -0.668771505355835,
+            "last": -2.4210100173950195,
+            "change": -1.7522385120391846,
+            "change_ci95": [
+              -1.7522385120391846,
+              -1.7522385120391846
+            ],
+            "contribution_to_mean_change": -0.012210721338252158,
+            "contribution_ci95": [
+              -0.040596331334193284,
+              0
+            ]
+          },
+          "emitted_first_dropped_last|best_slot_still_fixed_slot": {
+            "targets": 4,
+            "canonical_documents": 4,
+            "first": -1.4896592497825623,
+            "last": -1.4961755275726318,
+            "change": -0.00651627779006958,
+            "change_ci95": [
+              -0.5702735185623169,
+              0.41318821907043457
+            ],
+            "contribution_to_mean_change": -0.00009081920264905338,
+            "contribution_ci95": [
+              -0.005763524224892969,
+              0.0053784416275110295
+            ]
+          },
+          "never_emitted|best_slot_moved_away": {
+            "targets": 105,
+            "canonical_documents": 39,
+            "first": -9.154760920433771,
+            "last": -9.825641174543472,
+            "change": -0.6708802541097005,
+            "change_ci95": [
+              -1.0643026304399812,
+              -0.3917446951262462
+            ],
+            "contribution_to_mean_change": -0.245443995405988,
+            "contribution_ci95": [
+              -0.3660160164367123,
+              -0.14220547698290759
+            ]
+          },
+          "never_emitted|best_slot_still_fixed_slot": {
+            "targets": 123,
+            "canonical_documents": 45,
+            "first": -8.544347637067965,
+            "last": -9.499881666365678,
+            "change": -0.9555340292977124,
+            "change_ci95": [
+              -1.4419956549737316,
+              -0.5609767932310702
+            ],
+            "contribution_to_mean_change": -0.4095145839847339,
+            "contribution_ci95": [
+              -0.6322525491478211,
+              -0.24018209333075077
+            ]
+          },
+          "newly_emitted_last|best_slot_moved_away": {
+            "targets": 6,
+            "canonical_documents": 5,
+            "first": -2.959803342819214,
+            "last": -1.321649859348933,
+            "change": 1.638153483470281,
+            "change_ci95": [
+              1.057884395122528,
+              2.079611599445343
+            ],
+            "contribution_to_mean_change": 0.0342471111526888,
+            "contribution_ci95": [
+              0.007117137870151224,
+              0.061888740665092846
+            ]
+          },
+          "newly_emitted_last|best_slot_still_fixed_slot": {
+            "targets": 17,
+            "canonical_documents": 9,
+            "first": -2.0657428783528946,
+            "last": -1.068986206808511,
+            "change": 0.9967566715443835,
+            "change_ci95": [
+              0.7662016731395852,
+              1.3761828812537713
+            ],
+            "contribution_to_mean_change": 0.059041335945137705,
+            "contribution_ci95": [
+              0.02583311361137307,
+              0.09835382301132557
+            ]
+          }
+        },
+        "projection_loss_reasons": {
+          "step_1": {
+            "proposal_missing": 169,
+            "does_not_beat_empty": 76,
+            "selected": 36,
+            "another_positive_tuple_ranks_higher": 5,
+            "duplicate_or_ontology_selection": 1
+          },
+          "step_12": {
+            "does_not_beat_empty": 91,
+            "selected": 53,
+            "proposal_missing": 105,
+            "another_positive_tuple_ranks_higher": 31,
+            "duplicate_or_ontology_selection": 7
+          }
+        }
+      },
+      "by_document_size": {
+        "gold_targets_per_document": {
+          "a_1_to_3": {
+            "targets": 44,
+            "canonical_documents": 20,
+            "first": -6.871125495907935,
+            "last": -8.826394460926002,
+            "change": -1.9552689650180666,
+            "change_ci95": [
+              -2.7105298455908464,
+              -1.2518277481319973
+            ],
+            "contribution_to_mean_change": -0.29976248941043526,
+            "contribution_ci95": [
+              -0.5665056452225468,
+              -0.13807403987985878
+            ]
+          },
+          "b_4_to_6": {
+            "targets": 94,
+            "canonical_documents": 20,
+            "first": -7.7770882848888006,
+            "last": -9.142091775431911,
+            "change": -1.3650034905431119,
+            "change_ci95": [
+              -1.7426112709039858,
+              -0.9751636285720273
+            ],
+            "contribution_to_mean_change": -0.4470743139757927,
+            "contribution_ci95": [
+              -0.7578957925139218,
+              -0.239666771376432
+            ]
+          },
+          "c_7_to_11": {
+            "targets": 77,
+            "canonical_documents": 8,
+            "first": -7.98092362608809,
+            "last": -9.244814416103356,
+            "change": -1.2638907900152656,
+            "change_ci95": [
+              -1.9261888010369346,
+              -0.6323333401248339
+            ],
+            "contribution_to_mean_change": -0.33909265097970537,
+            "contribution_ci95": [
+              -0.6195205079805077,
+              -0.1007899071707248
+            ]
+          },
+          "d_more_than_11": {
+            "targets": 72,
+            "canonical_documents": 3,
+            "first": -7.60003262758255,
+            "last": -8.769568405631516,
+            "change": -1.1695357780489657,
+            "change_ci95": [
+              -1.4005011151666227,
+              -0.4753855640689532
+            ],
+            "contribution_to_mean_change": -0.2934027039007858,
+            "contribution_ci95": [
+              -0.6226060463795144,
+              0
+            ]
+          }
+        },
+        "distinct_gold_entities_per_document": {
+          "a_1_to_3": {
+            "targets": 29,
+            "canonical_documents": 15,
+            "first": -6.215609854151463,
+            "last": -8.733155190687755,
+            "change": -2.5175453365362923,
+            "change_ci95": [
+              -3.4341660152784637,
+              -1.5736700419590557
+            ],
+            "contribution_to_mean_change": -0.2543861141447822,
+            "contribution_ci95": [
+              -0.49963185605905924,
+              -0.10321174214242754
+            ]
+          },
+          "b_4_to_6": {
+            "targets": 94,
+            "canonical_documents": 22,
+            "first": -6.891852254325405,
+            "last": -8.123674034993066,
+            "change": -1.2318217806676601,
+            "change_ci95": [
+              -1.6048584658803777,
+              -0.8417338789164748
+            ],
+            "contribution_to_mean_change": -0.4034538236333103,
+            "contribution_ci95": [
+              -0.687172573878851,
+              -0.21087328996756016
+            ]
+          },
+          "c_7_to_10": {
+            "targets": 96,
+            "canonical_documents": 11,
+            "first": -9.18161081627477,
+            "last": -10.614062128336323,
+            "change": -1.4324513120615545,
+            "change_ci95": [
+              -1.8853405073865015,
+              -1.0826516969258548
+            ],
+            "contribution_to_mean_change": -0.47914747720525863,
+            "contribution_ci95": [
+              -0.7884441406560381,
+              -0.2137302899893499
+            ]
+          },
+          "d_more_than_10": {
+            "targets": 68,
+            "canonical_documents": 3,
+            "first": -7.140997837571537,
+            "last": -8.163835209958693,
+            "change": -1.0228373723871567,
+            "change_ci95": [
+              -1.4005011151666227,
+              0.05747367441654205
+            ],
+            "contribution_to_mean_change": -0.24234474328336816,
+            "contribution_ci95": [
+              -0.5685919736650166,
+              0.004561402731471592
+            ]
+          }
+        },
+        "by_source": {
+          "redfm": {
+            "targets": 32,
+            "canonical_documents": 14,
+            "first": -5.132098124246113,
+            "last": -7.498635578842368,
+            "change": -2.366537454596255,
+            "change_ci95": [
+              -3.1811049464303154,
+              -1.4163851568294505
+            ],
+            "contribution_to_mean_change": -0.2638648032999309,
+            "contribution_ci95": [
+              -0.5371663731618928,
+              -0.08905854918474869
+            ]
+          },
+          "redocred": {
+            "targets": 58,
+            "canonical_documents": 2,
+            "first": -7.668842693855023,
+            "last": -8.877940591553163,
+            "change": -1.2090978976981392,
+            "change_ci95": [
+              -1.4005011151666227,
+              -0.4753855640689532
+            ],
+            "contribution_to_mean_change": -0.24434731033620935,
+            "contribution_ci95": [
+              -0.5701256808628428,
+              0
+            ]
+          },
+          "sredfm": {
+            "targets": 197,
+            "canonical_documents": 35,
+            "first": -8.051214582612975,
+            "last": -9.320308251694073,
+            "change": -1.2690936690810972,
+            "change_ci95": [
+              -1.574091169702564,
+              -1.0034576000662203
+            ],
+            "contribution_to_mean_change": -0.871120044630579,
+            "contribution_ci95": [
+              -1.2438222699037067,
+              -0.5615815560372933
+            ]
+          }
+        }
+      },
+      "competition": {
+        "row_entity_coverage": {
+          "step_1": {
+            "rows": 204,
+            "judged": 38,
+            "resolved_by_spans": 27,
+            "unresolved": 139
+          },
+          "step_12": {
+            "rows": 565,
+            "judged": 66,
+            "resolved_by_spans": 56,
+            "unresolved": 443
+          }
+        },
+        "targets_with_competitor": {
+          "step_1": {
+            "targets_with_any": 48,
+            "same_pair_other_relation": 11,
+            "swapped_pair": 3,
+            "one_shared_entity_same_relation": 37,
+            "max_competitor_probability_mean": 0.39028663833101945
+          },
+          "step_12": {
+            "targets_with_any": 83,
+            "same_pair_other_relation": 19,
+            "swapped_pair": 6,
+            "one_shared_entity_same_relation": 70,
+            "max_competitor_probability_mean": 0.3938598586526365
+          }
+        },
+        "by_competitor_presence": {
+          "absent_first_absent_last": {
+            "targets": 198,
+            "canonical_documents": 50,
+            "first": -9.218995796309578,
+            "last": -10.866725018229147,
+            "change": -1.6477292219195703,
+            "change_ci95": [
+              -1.9715641142395108,
+              -1.3231841528234647
+            ],
+            "contribution_to_mean_change": -1.1367609266204701,
+            "contribution_ci95": [
+              -1.4411407163883745,
+              -0.8872384710949146
+            ]
+          },
+          "absent_first_present_last": {
+            "targets": 41,
+            "canonical_documents": 12,
+            "first": -4.581628338592808,
+            "last": -5.636642462596661,
+            "change": -1.0550141240038522,
+            "change_ci95": [
+              -1.3197846887440519,
+              -0.3766268153948824
+            ],
+            "contribution_to_mean_change": -0.15071630342912176,
+            "contribution_ci95": [
+              -0.26218972180208433,
+              -0.020076732127590577
+            ]
+          },
+          "present_first_absent_last": {
+            "targets": 6,
+            "canonical_documents": 3,
+            "first": -3.915047138929367,
+            "last": -4.420882786313693,
+            "change": -0.5058356473843256,
+            "change_ci95": [
+              -0.8350238800048828,
+              0.36024436354637146
+            ],
+            "contribution_to_mean_change": -0.010574961269358725,
+            "contribution_ci95": [
+              -0.03752468255457444,
+              0.0033710066484109904
+            ]
+          },
+          "present_first_present_last": {
+            "targets": 42,
+            "canonical_documents": 16,
+            "first": -3.7716923002153635,
+            "last": -4.327105407691782,
+            "change": -0.5554131074764189,
+            "change_ci95": [
+              -1.1558819630145523,
+              0.023925265758240485
+            ],
+            "contribution_to_mean_change": -0.08127996694776862,
+            "contribution_ci95": [
+              -0.19281400869035553,
+              0.0025459803323029957
+            ]
+          }
+        },
+        "fixed_slot_content_first_to_last": {
+          "another_gold_fact->another_gold_fact": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -4.158173561096191,
+            "last": -4.4622392654418945,
+            "change": -0.3040657043457031,
+            "change_ci95": [
+              -0.3040657043457031,
+              -0.3040657043457031
+            ],
+            "contribution_to_mean_change": -0.001059462384479802,
+            "contribution_ci95": [
+              -0.003591327216681533,
+              0
+            ]
+          },
+          "fact_with_unresolved_entities->fact_with_unresolved_entities": {
+            "targets": 15,
+            "canonical_documents": 7,
+            "first": -5.828355598449707,
+            "last": -6.240921378135681,
+            "change": -0.41256577968597413,
+            "change_ci95": [
+              -0.8419761993072845,
+              0.13166522990380047
+            ],
+            "contribution_to_mean_change": -0.021562671412158927,
+            "contribution_ci95": [
+              -0.05377943394540059,
+              0.003922477630728142
+            ]
+          },
+          "fact_with_unresolved_entities->not_emitted": {
+            "targets": 2,
+            "canonical_documents": 1,
+            "first": -4.762096405029297,
+            "last": -4.91831111907959,
+            "change": -0.15621471405029297,
+            "change_ci95": [
+              -0.15621471405029297,
+              -0.15621471405029297
+            ],
+            "contribution_to_mean_change": -0.0010886042790961184,
+            "contribution_ci95": [
+              -0.003619224350617477,
+              0
+            ]
+          },
+          "fact_with_unresolved_entities->this_gold_fact": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -1.4689072370529175,
+            "last": -0.5969016551971436,
+            "change": 0.8720055818557739,
+            "change_ci95": [
+              0.8720055818557739,
+              0.8720055818557739
+            ],
+            "contribution_to_mean_change": 0.0030383469751072262,
+            "contribution_ci95": [
+              0,
+              0.010509294424290294
+            ]
+          },
+          "not_emitted->another_gold_fact": {
+            "targets": 2,
+            "canonical_documents": 1,
+            "first": -6.025184988975525,
+            "last": -6.095857381820679,
+            "change": -0.07067239284515381,
+            "change_ci95": [
+              -0.07067239284515381,
+              -0.07067239284515381
+            ],
+            "contribution_to_mean_change": -0.0004924905424749395,
+            "contribution_ci95": [
+              -0.0012256216306307712,
+              0
+            ]
+          },
+          "not_emitted->fact_with_unresolved_entities": {
+            "targets": 23,
+            "canonical_documents": 16,
+            "first": -10.327128591744795,
+            "last": -10.547052287537118,
+            "change": -0.21992369579232257,
+            "change_ci95": [
+              -1.0794494927518452,
+              0.5426227722504864
+            ],
+            "contribution_to_mean_change": -0.01762454704955895,
+            "contribution_ci95": [
+              -0.09249365979668499,
+              0.040627076764558324
+            ]
+          },
+          "not_emitted->not_emitted": {
+            "targets": 178,
+            "canonical_documents": 49,
+            "first": -9.583470686767878,
+            "last": -11.834851591774587,
+            "change": -2.251380905006709,
+            "change_ci95": [
+              -2.6107659364599303,
+              -1.953843580546844
+            ],
+            "contribution_to_mean_change": -1.3963268330703629,
+            "contribution_ci95": [
+              -1.6609132597485274,
+              -1.1427915746880002
+            ]
+          },
+          "not_emitted->one_shared_entity": {
+            "targets": 6,
+            "canonical_documents": 2,
+            "first": -6.532652934392293,
+            "last": -6.026336391766866,
+            "change": 0.5063165426254272,
+            "change_ci95": [
+              0.5012904644012451,
+              0.5314469337463379
+            ],
+            "contribution_to_mean_change": 0.010585014828406144,
+            "contribution_ci95": [
+              0,
+              0.023258672604856947
+            ]
+          },
+          "not_emitted->other_resolved_fact": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -8.865870475769043,
+            "last": -17.652626037597656,
+            "change": -8.786755561828613,
+            "change_ci95": [
+              -8.786755561828613,
+              -8.786755561828613
+            ],
+            "contribution_to_mean_change": -0.03061587303773036,
+            "contribution_ci95": [
+              -0.10815302833510033,
+              0
+            ]
+          },
+          "not_emitted->same_pair_other_relation": {
+            "targets": 4,
+            "canonical_documents": 3,
+            "first": -3.986963540315628,
+            "last": -3.134959399700165,
+            "change": 0.8520041406154633,
+            "change_ci95": [
+              0.4267491102218628,
+              1.005367636680603
+            ],
+            "contribution_to_mean_change": 0.011874622168856631,
+            "contribution_ci95": [
+              0,
+              0.023908043534004917
+            ]
+          },
+          "not_emitted->this_gold_fact": {
+            "targets": 19,
+            "canonical_documents": 11,
+            "first": -1.8751206241155927,
+            "last": -0.9972871287088645,
+            "change": 0.8778334954067281,
+            "change_ci95": [
+              0.623782944187054,
+              1.2468589221169664
+            ],
+            "contribution_to_mean_change": 0.058114412587901856,
+            "contribution_ci95": [
+              0.028312797624981772,
+              0.09237148145851039
+            ]
+          },
+          "one_shared_entity->one_shared_entity": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -4.094336032867432,
+            "last": -3.582289457321167,
+            "change": 0.5120465755462646,
+            "change_ci95": [
+              0.5120465755462646,
+              0.5120465755462646
+            ],
+            "contribution_to_mean_change": 0.0017841344095688664,
+            "contribution_ci95": [
+              0,
+              0.004440031910727567
+            ]
+          },
+          "one_shared_entity->this_gold_fact": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -2.8715457916259766,
+            "last": -1.685930609703064,
+            "change": 1.1856151819229126,
+            "change_ci95": [
+              1.1856151819229126,
+              1.1856151819229126
+            ],
+            "contribution_to_mean_change": 0.004131063351647779,
+            "contribution_ci95": [
+              0,
+              0.014003328920349362
+            ]
+          },
+          "same_pair_other_relation->same_pair_other_relation": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -4.3472089767456055,
+            "last": -2.3163657188415527,
+            "change": 2.0308432579040527,
+            "change_ci95": [
+              2.0308432579040527,
+              2.0308432579040527
+            ],
+            "contribution_to_mean_change": 0.007076108912557675,
+            "contribution_ci95": [
+              0,
+              0.023343025952920145
+            ]
+          },
+          "this_gold_fact->fact_with_unresolved_entities": {
+            "targets": 6,
+            "canonical_documents": 6,
+            "first": -0.8571721985936165,
+            "last": -1.2678287575642269,
+            "change": -0.4106565589706103,
+            "change_ci95": [
+              -1.6102293795772962,
+              0.26084830705076456
+            ],
+            "contribution_to_mean_change": -0.008585154542939588,
+            "contribution_ci95": [
+              -0.032941375908861065,
+              0.005118656503397716
+            ]
+          },
+          "this_gold_fact->not_emitted": {
+            "targets": 4,
+            "canonical_documents": 3,
+            "first": -0.9876233637332916,
+            "last": -2.5687746107578278,
+            "change": -1.5811512470245361,
+            "change_ci95": [
+              -2.7046945095062256,
+              -0.1562061309814453
+            ],
+            "contribution_to_mean_change": -0.022036951178042316,
+            "contribution_ci95": [
+              -0.06636548348643044,
+              0
+            ]
+          },
+          "this_gold_fact->same_pair_other_relation": {
+            "targets": 1,
+            "canonical_documents": 1,
+            "first": -1.987536072731018,
+            "last": -1.5743478536605835,
+            "change": 0.41318821907043457,
+            "change_ci95": [
+              0.41318821907043457,
+              0.41318821907043457
+            ],
+            "contribution_to_mean_change": 0.0014396802058203296,
+            "contribution_ci95": [
+              0,
+              0.005101089124326353
+            ]
+          },
+          "this_gold_fact->this_gold_fact": {
+            "targets": 21,
+            "canonical_documents": 17,
+            "first": -0.7175944740218776,
+            "last": -0.41669484822168235,
+            "change": 0.3008996258001952,
+            "change_ci95": [
+              0.16578225522666218,
+              0.4366124833167784
+            ],
+            "contribution_to_mean_change": 0.022017045790258184,
+            "contribution_ci95": [
+              0.00907320260872544,
+              0.038719974674260964
+            ]
+          }
+        }
+      },
+      "empty": {
+        "positive_mass_sum_all_slots": {
+          "slots": 15616,
+          "first": 1224.958850774196,
+          "last": 1025.339351288232
+        },
+        "exhaustive_conditional_empty_nll": {
+          "exhaustive_documents": 2,
+          "conditional_empty_nll_first": 25.36449432373047,
+          "conditional_empty_nll_last": 35.09284591674805
+        },
+        "fixed_slot_emitted_both_steps": {
+          "relation_factor": {
+            "targets": 48,
+            "canonical_documents": 27,
+            "first": -0.7155529214651324,
+            "last": -0.5661166923528071,
+            "change": 0.14943622911232524,
+            "change_ci95": [
+              0.08369414825002691,
+              0.24062105023493874
+            ],
+            "contribution_to_mean_change": 0.02499281880624255,
+            "contribution_ci95": [
+              0.013096966309844067,
+              0.04074847473118599
+            ]
+          },
+          "log_not_empty": {
+            "targets": 48,
+            "canonical_documents": 27,
+            "first": -0.10259808248786732,
+            "last": -0.003720181214370875,
+            "change": 0.09887790127349642,
+            "change_ci95": [
+              0.06595736884386771,
+              0.1486160342275405
+            ],
+            "contribution_to_mean_change": 0.01653707059626421,
+            "contribution_ci95": [
+              0.00985740081698563,
+              0.02617357257109867
+            ]
+          },
+          "log_relation_given_fact": {
+            "targets": 48,
+            "canonical_documents": 27,
+            "first": -0.6129548389772651,
+            "last": -0.5623965111384361,
+            "change": 0.05055832783882893,
+            "change_ci95": [
+              0.004661260277422312,
+              0.11939682601718772
+            ],
+            "contribution_to_mean_change": 0.008455748209978357,
+            "contribution_ci95": [
+              0.0008665494103103204,
+              0.019536829580920078
+            ]
+          },
+          "empty_probability": {
+            "targets": 48,
+            "canonical_documents": 27,
+            "first": 0.09061671524337872,
+            "last": 0.0036196875529968284,
+            "change": -0.08699702769038187,
+            "change_ci95": [
+              -0.12523188380185696,
+              -0.06119272123685682
+            ],
+            "contribution_to_mean_change": -0.01455002553706735,
+            "contribution_ci95": [
+              -0.022447624740487275,
+              -0.00893262068394744
+            ]
+          }
+        },
+        "best_gold_candidate_slot_empty_probability": {
+          "targets": 118,
+          "canonical_documents": 42,
+          "first": 0.46034065848729083,
+          "last": 0.25987523634170423,
+          "change": -0.20046542214558646,
+          "change_ci95": [
+            -0.25611147784641064,
+            -0.13831112198585496
+          ],
+          "contribution_to_mean_change": -0.0824213233908683,
+          "contribution_ci95": [
+            -0.10932776619151705,
+            -0.053907228831322825
+          ]
+        },
+        "best_gold_candidate_tuple_probability": {
+          "targets": 118,
+          "canonical_documents": 42,
+          "first": 0.18627082701249167,
+          "last": 0.2553469681998851,
+          "change": 0.06907614118739343,
+          "change_ci95": [
+            0.043541632353025064,
+            0.09788551508426985
+          ],
+          "contribution_to_mean_change": 0.02840064341502587,
+          "contribution_ci95": [
+            0.01650295731194834,
+            0.043275462591731706
+          ]
+        },
+        "relation_rank_where_best_slot_is_fixed_slot": {
+          "best_slot_not_fixed_slot_at_both_steps": {
+            "targets": 123,
+            "canonical_documents": 40,
+            "first": -3.991968707855397,
+            "last": -6.016002413869752,
+            "change": -2.024033706014355,
+            "change_ci95": [
+              -2.597296345507107,
+              -1.5778914480473851
+            ],
+            "contribution_to_mean_change": -0.8674430168632951,
+            "contribution_ci95": [
+              -1.0751225905705544,
+              -0.6384756427242633
+            ]
+          },
+          "relation_rank_1_to_1": {
+            "targets": 54,
+            "canonical_documents": 31,
+            "first": -0.38473240422360877,
+            "last": -0.19862690211825626,
+            "change": 0.1861055021053525,
+            "change_ci95": [
+              0.13659598149918714,
+              0.2345739933018714
+            ],
+            "contribution_to_mean_change": 0.03501636624978758,
+            "contribution_ci95": [
+              0.023146546470270795,
+              0.04880706940857203
+            ]
+          },
+          "relation_rank_1_to_2": {
+            "targets": 2,
+            "canonical_documents": 2,
+            "first": -0.8318507075309753,
+            "last": -1.0275247395038605,
+            "change": -0.19567403197288513,
+            "change_ci95": [
+              -0.22558581829071045,
+              -0.16576224565505981
+            ],
+            "contribution_to_mean_change": -0.001363582104340663,
+            "contribution_ci95": [
+              -0.003657684073118001,
+              0
+            ]
+          },
+          "relation_rank_>1_to_1": {
+            "targets": 14,
+            "canonical_documents": 9,
+            "first": -1.3438465254647392,
+            "last": -0.6027462149837187,
+            "change": 0.7411003104810204,
+            "change_ci95": [
+              0.4146472098305821,
+              1.0910886793264314
+            ],
+            "contribution_to_mean_change": 0.03615123465761075,
+            "contribution_ci95": [
+              0.011345310422096147,
+              0.06398352464531923
+            ]
+          },
+          "relation_rank_>1_to_2": {
+            "targets": 36,
+            "canonical_documents": 27,
+            "first": -2.6041673355632358,
+            "last": -4.169420540332794,
+            "change": -1.5652532047695584,
+            "change_ci95": [
+              -2.4313678120449183,
+              -0.8174894420518762
+            ],
+            "contribution_to_mean_change": -0.196338381086077,
+            "contribution_ci95": [
+              -0.3505173292089553,
+              -0.09425093341057407
+            ]
+          },
+          "relation_rank_>1_to_>2": {
+            "targets": 58,
+            "canonical_documents": 33,
+            "first": -5.8024033883522295,
+            "last": -7.202417322273912,
+            "change": -1.4000139339216824,
+            "change_ci95": [
+              -1.9507265488052528,
+              -0.8084775900879478
+            ],
+            "contribution_to_mean_change": -0.282929645182779,
+            "contribution_ci95": [
+              -0.42628402640586743,
+              -0.1494793109219294
+            ]
+          }
+        }
+      },
+      "calibration": {
+        "right": {
+          "rows_first": 36,
+          "rows_last": 54,
+          "mean_fact_probability_first": 0.45498985648872037,
+          "mean_fact_probability_last": 0.5188646601407134,
+          "mean_fact_probability_change_ci95": [
+            -0.02595810942041832,
+            0.17103961171780396
+          ],
+          "fact_probability_sum_first": 16.379634833593933,
+          "fact_probability_sum_last": 28.018691647598523,
+          "fact_probability_sum_change_ci95": [
+            6.460765544543292,
+            16.934789560106214
+          ],
+          "mean_empty_probability_first": 0.12321924171650557,
+          "mean_empty_probability_last": 0.011265296685004459
+        },
+        "wrong": {
+          "rows_first": 2,
+          "rows_last": 12,
+          "mean_fact_probability_first": 0.17497845366133913,
+          "mean_fact_probability_last": 0.1879869679523493,
+          "mean_fact_probability_change_ci95": [
+            0.01300851429101016,
+            0.06570686421259034
+          ],
+          "fact_probability_sum_first": 0.34995690732267826,
+          "fact_probability_sum_last": 2.2558436154281916,
+          "fact_probability_sum_change_ci95": [
+            0,
+            4.88135130705327
+          ],
+          "mean_empty_probability_first": 0.13054015488356818,
+          "mean_empty_probability_last": 0.0605824316345445
+        },
+        "mixed": {
+          "rows_first": 0,
+          "rows_last": 0,
+          "mean_fact_probability_first": null,
+          "mean_fact_probability_last": null,
+          "mean_fact_probability_change_ci95": null,
+          "fact_probability_sum_first": 0,
+          "fact_probability_sum_last": 0,
+          "fact_probability_sum_change_ci95": [
+            0,
+            0
+          ],
+          "mean_empty_probability_first": null,
+          "mean_empty_probability_last": null
+        },
+        "unjudged": {
+          "rows_first": 166,
+          "rows_last": 499,
+          "mean_fact_probability_first": 0.32871585666413555,
+          "mean_fact_probability_last": 0.24373728148484952,
+          "mean_fact_probability_change_ci95": [
+            -0.11891950607800587,
+            -0.05774871826682884
+          ],
+          "fact_probability_sum_first": 54.5668322062465,
+          "fact_probability_sum_last": 121.6249034609399,
+          "fact_probability_sum_change_ci95": [
+            52.34446391619787,
+            82.99853897945444
+          ],
+          "mean_empty_probability_first": 0.09952721579956669,
+          "mean_empty_probability_last": 0.011822682536336464
+        }
+      }
+    }
+  },
+  "missing_fields": [
+    {
+      "question": "EMPTY versus another relation at the fixed slot when that slot emits nothing",
+      "field": "log P(EMPTY) at training_slot for each step (one relation-only event per target in prefix_specs)",
+      "output": "GoldFactorStep in src/train/production_gold_likelihood.rs (gold_likelihood_documents[].gold_likelihood.triples[].steps[])"
+    },
+    {
+      "question": "Whether slot relocation is a real loss or only a different one-to-one assignment",
+      "field": "per-step re-matched slot and its complete-event log-probability (matching() re-run on the step-k frame)",
+      "output": "GoldLikelihoodRun::measure_step, beside training_slot/training_joint_log_p"
+    },
+    {
+      "question": "Near-duplicate competitors among unjudged emitted facts",
+      "field": "exact entity matches of each emitted subject and object span (the subjects/objects sets computed before the rated-pair filter)",
+      "output": "FactRow in src/eval/diffusion.rs (document_readouts[].rows[])"
+    },
+    {
+      "question": "Number of entities per document",
+      "field": "record entity count",
+      "output": "gold_likelihood_documents[] or document_readouts[] document identity fields"
+    }
+  ]
+}

@@ -1,0 +1,1230 @@
+{
+ "tool": "experiments/tools/h062/count-law.ts",
+ "evaluator_sha256": "faeba3d78bb30a1379cdf777fea7aedb1723d9d5341a32370d5069288a897352",
+ "inputs": {
+  "pool_records_sha256": "d843043026e425a363434f5a7b0baabb1b2d10ae11de0af698ae87c69d253533",
+  "export_labels_sha256": "0eb5f3cbd1a1ab1da9aca8ca441fc48712952713761c537014de5f23df6c8a0b",
+  "redocred_sha256": "758643b5f56bd235ef4aaed7e03078be11323274ce2e8c14272a66936e1053d4",
+  "manifests_sha256": "3906412eb512514571773d0596d478993ea954071ffdb039626e5b6bf6b0899d",
+  "laws_sha256": "86be0a9e602c8ce3e24c3f8fa9daefe8095a9d0a90c5a2ad2bd774a4901cd116"
+ },
+ "teachers": 4351,
+ "teachers_by_source": {
+  "redfm": 450,
+  "sredfm": 900,
+  "redocred": 3001
+ },
+ "dropped_teachers_same_text": [],
+ "largest_teacher_tail_mass_above_256": 0.0036519837833871582,
+ "ridge_grid": [],
+ "ridge": 10,
+ "models": [
+  {
+   "name": "source_only_nb",
+   "documentInputs": false,
+   "byteMean": 6.571259329415561,
+   "byteScale": 0.7309000592728985,
+   "params": [
+    2.4155168741482242,
+    3.179166567499868,
+    3.335531193406449,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0.5429873908051296,
+    0.5210295461529281,
+    1.3374872692652313
+   ],
+   "calibration": {
+    "redfm": 0.0039619546994759764,
+    "sredfm": -0.15172013313578006
+   }
+  },
+  {
+   "name": "cheap_document_nb",
+   "documentInputs": true,
+   "byteMean": 6.571259329415561,
+   "byteScale": 0.7309000592728985,
+   "params": [
+    2.565948551189455,
+    3.4396662721682167,
+    2.973304885445387,
+    -0.002383921626312702,
+    0.10524139278625723,
+    0.17446641296240156,
+    -0.2622158032099676,
+    0.18839746338017366,
+    0.2574462945644959,
+    0.024949654340675195,
+    -0.5120998213861818,
+    0.017296541687396548,
+    0.07548009515358736,
+    -0.18499909367092235,
+    0.05972072666225051,
+    0.23419454699826014,
+    0.37099784461872926,
+    -0.3538302712882484,
+    -0.25577305734057654,
+    0.057725712902377796,
+    0.005385282490691575,
+    0.35424281259885126,
+    0.8121750184480462,
+    1.030353672590213,
+    1.3617123720060011
+   ],
+   "calibration": {
+    "redfm": -0.015340749855018453,
+    "sredfm": -0.08645642315065444
+   }
+  }
+ ],
+ "rps_by_law_and_source": {
+  "source_only_nb": {
+   "redfm": {
+    "documents": 22,
+    "prior_rps": 5.025991413142053,
+    "posterior_rps": 34.82085176527319,
+    "prior_mean": 11.239999824455424,
+    "reference": 9.954545454545455
+   },
+   "sredfm": {
+    "documents": 67,
+    "prior_rps": 9.594370532814922,
+    "posterior_rps": 59.53388525123081,
+    "prior_mean": 20.644448270285004,
+    "reference": 20.149253731343283
+   },
+   "all": {
+    "documents": 89,
+    "prior_rps": 8.465108278513762,
+    "posterior_rps": 53.425045513128914,
+    "prior_mean": 18.319753148843997,
+    "reference": 17.629213483146067
+   }
+  },
+  "cheap_document_nb": {
+   "redfm": {
+    "documents": 22,
+    "prior_rps": 4.247667385351923,
+    "posterior_rps": 26.810608543894045,
+    "prior_mean": 10.757217963737878,
+    "reference": 9.954545454545455
+   },
+   "sredfm": {
+    "documents": 67,
+    "prior_rps": 8.062238546230994,
+    "posterior_rps": 47.353387477115,
+    "prior_mean": 20.295268272320072,
+    "reference": 20.149253731343283
+   },
+   "all": {
+    "documents": 89,
+    "prior_rps": 7.119310843541782,
+    "posterior_rps": 42.275397179015435,
+    "prior_mean": 17.937547971322232,
+    "reference": 17.629213483146067
+   }
+  }
+ },
+ "labelled_fact_ratio_summary": {
+  "redfm": {
+   "documents": 22,
+   "log10_ratio_at_reference": {
+    "q25": -22.49501578359841,
+    "median": -7.752066361304759,
+    "q75": -3.946714371077774,
+    "min": -38.78871389133051,
+    "max": -1.0234837429780383
+   },
+   "below_1e_3_at_reference": 17,
+   "log10_ratio_at_best": {
+    "q25": 0.210406920675704,
+    "median": 0.37156566709687516,
+    "q75": 0.5014680815473884,
+    "min": 0.05773022595970512,
+    "max": 1.099457046763376
+   },
+   "best_count": {
+    "q25": 228,
+    "median": 249,
+    "q75": 256,
+    "min": 45,
+    "max": 256
+   },
+   "best_count_over_reference": {
+    "q25": 13.823529411764707,
+    "median": 32,
+    "q75": 74.33333333333333,
+    "min": 4.7,
+    "max": 256
+   },
+   "chain_prior_rps": 51.22754642950743,
+   "chain_posterior_rps": 144.50125443244477
+  },
+  "sredfm": {
+   "documents": 67,
+   "log10_ratio_at_reference": {
+    "q25": -13.662855078470134,
+    "median": -7.65939410858468,
+    "q75": -3.732165780654586,
+    "min": -63.56746157829347,
+    "max": -0.4714641368228909
+   },
+   "below_1e_3_at_reference": 53,
+   "log10_ratio_at_best": {
+    "q25": 0.27495414499660886,
+    "median": 0.45162863253740015,
+    "q75": 0.5863689028005669,
+    "min": 0.081402033167985,
+    "max": 1.7313611873996577
+   },
+   "best_count": {
+    "q25": 230,
+    "median": 245,
+    "q75": 256,
+    "min": 44,
+    "max": 507
+   },
+   "best_count_over_reference": {
+    "q25": 10.863636363636363,
+    "median": 17.066666666666666,
+    "q75": 28.11111111111111,
+    "min": 2.391089108910891,
+    "max": 118
+   },
+   "chain_prior_rps": 48.19935125443444,
+   "chain_posterior_rps": 164.88085677930303
+  },
+  "all": {
+   "documents": 89,
+   "log10_ratio_at_reference": {
+    "q25": -14.369162292895325,
+    "median": -7.752066361304759,
+    "q75": -3.946714371077774,
+    "min": -63.56746157829347,
+    "max": -0.4714641368228909
+   },
+   "below_1e_3_at_reference": 70,
+   "log10_ratio_at_best": {
+    "q25": 0.2486999540197643,
+    "median": 0.41985662817730507,
+    "q75": 0.5549119400319189,
+    "min": 0.05773022595970512,
+    "max": 1.7313611873996577
+   },
+   "best_count": {
+    "q25": 230,
+    "median": 247,
+    "q75": 256,
+    "min": 44,
+    "max": 507
+   },
+   "best_count_over_reference": {
+    "q25": 11.904761904761905,
+    "median": 18.4,
+    "q75": 31.75,
+    "min": 2.391089108910891,
+    "max": 256
+   },
+   "chain_prior_rps": 48.947893881980555,
+   "chain_posterior_rps": 159.84320226659653
+  }
+ },
+ "labelled_fact_ratio_rows": [
+  {
+   "key": "sredfm/vi/1671731",
+   "source": "sredfm",
+   "reference": 11,
+   "labelled": 2,
+   "log10_ratio_at_reference": -8.053930901906368,
+   "best_count": 245,
+   "log10_ratio_at_best": 0.46273313650102654,
+   "chain_prior_rps": 55.756823687455665,
+   "chain_posterior_rps": 207.75573896472847
+  },
+  {
+   "key": "sredfm/ru/4691761",
+   "source": "sredfm",
+   "reference": 8,
+   "labelled": 2,
+   "log10_ratio_at_reference": -2.9588737071462163,
+   "best_count": 254,
+   "log10_ratio_at_best": 0.33858294229573804,
+   "chain_prior_rps": 45.268858699866975,
+   "chain_posterior_rps": 94.3990505325556
+  },
+  {
+   "key": "redfm/es/468240-0",
+   "source": "redfm",
+   "reference": 8,
+   "labelled": 6,
+   "log10_ratio_at_reference": -34.37797338823829,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.5062275620409884,
+   "chain_prior_rps": 52.34949913217936,
+   "chain_posterior_rps": 179.12166703107553
+  },
+  {
+   "key": "redfm/es/8545144-1",
+   "source": "redfm",
+   "reference": 1,
+   "labelled": 1,
+   "log10_ratio_at_reference": -1.8651926217106243,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.06580850044586939,
+   "chain_prior_rps": 62.3775919679464,
+   "chain_posterior_rps": 80.30800058254044
+  },
+  {
+   "key": "redfm/fr/10502501-1",
+   "source": "redfm",
+   "reference": 4,
+   "labelled": 3,
+   "log10_ratio_at_reference": -28.19093277797665,
+   "best_count": 251,
+   "log10_ratio_at_best": 0.210406920675704,
+   "chain_prior_rps": 53.948435116449154,
+   "chain_posterior_rps": 106.1203649903551
+  },
+  {
+   "key": "sredfm/ca/1866617",
+   "source": "sredfm",
+   "reference": 21,
+   "labelled": 5,
+   "log10_ratio_at_reference": -6.367586208742125,
+   "best_count": 250,
+   "log10_ratio_at_best": 0.3959706588646523,
+   "chain_prior_rps": 45.73704356756366,
+   "chain_posterior_rps": 142.47548152120982
+  },
+  {
+   "key": "sredfm/vi/13480513",
+   "source": "sredfm",
+   "reference": 9,
+   "labelled": 1,
+   "log10_ratio_at_reference": -1.4928633505698858,
+   "best_count": 234,
+   "log10_ratio_at_best": 0.13000297043052322,
+   "chain_prior_rps": 56.338856111153106,
+   "chain_posterior_rps": 87.20361828783703
+  },
+  {
+   "key": "sredfm/nl/2456501",
+   "source": "sredfm",
+   "reference": 12,
+   "labelled": 2,
+   "log10_ratio_at_reference": -2.3921354181850085,
+   "best_count": 210,
+   "log10_ratio_at_best": 0.08251159088571036,
+   "chain_prior_rps": 58.74315013816129,
+   "chain_posterior_rps": 83.58135586414201
+  },
+  {
+   "key": "sredfm/hi/398458",
+   "source": "sredfm",
+   "reference": 26,
+   "labelled": 3,
+   "log10_ratio_at_reference": -4.810806761192502,
+   "best_count": 242,
+   "log10_ratio_at_best": 0.34779794798277086,
+   "chain_prior_rps": 43.82622314907531,
+   "chain_posterior_rps": 144.63994820225426
+  },
+  {
+   "key": "redfm/fr/408015-0",
+   "source": "redfm",
+   "reference": 20,
+   "labelled": 2,
+   "log10_ratio_at_reference": -1.0234837429780383,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.5834528417254952,
+   "chain_prior_rps": 46.46742936696173,
+   "chain_posterior_rps": 204.3166229318621
+  },
+  {
+   "key": "sredfm/vi/1647519",
+   "source": "sredfm",
+   "reference": 31,
+   "labelled": 3,
+   "log10_ratio_at_reference": -5.738350758319233,
+   "best_count": 242,
+   "log10_ratio_at_best": 0.6657401254627544,
+   "chain_prior_rps": 33.8098496217715,
+   "chain_posterior_rps": 205.93163506108237
+  },
+  {
+   "key": "sredfm/hi/301094",
+   "source": "sredfm",
+   "reference": 8,
+   "labelled": 2,
+   "log10_ratio_at_reference": -7.141983436779256,
+   "best_count": 250,
+   "log10_ratio_at_best": 0.29942478185409716,
+   "chain_prior_rps": 56.42635653136329,
+   "chain_posterior_rps": 142.56181461969211
+  },
+  {
+   "key": "redfm/de/8639289-0",
+   "source": "redfm",
+   "reference": 13,
+   "labelled": 6,
+   "log10_ratio_at_reference": -22.49501578359841,
+   "best_count": 255,
+   "log10_ratio_at_best": 0.41985662817730507,
+   "chain_prior_rps": 43.937158341795886,
+   "chain_posterior_rps": 162.4925029959057
+  },
+  {
+   "key": "sredfm/fr/9625679",
+   "source": "sredfm",
+   "reference": 8,
+   "labelled": 4,
+   "log10_ratio_at_reference": -8.72810945900201,
+   "best_count": 238,
+   "log10_ratio_at_best": 0.359372749662517,
+   "chain_prior_rps": 58.449922248011816,
+   "chain_posterior_rps": 156.11574754029883
+  },
+  {
+   "key": "sredfm/nl/3506473",
+   "source": "sredfm",
+   "reference": 3,
+   "labelled": 1,
+   "log10_ratio_at_reference": -8.407322432811409,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.4949695616907113,
+   "chain_prior_rps": 59.71970649655128,
+   "chain_posterior_rps": 214.48463994418762
+  },
+  {
+   "key": "sredfm/vi/1352407",
+   "source": "sredfm",
+   "reference": 10,
+   "labelled": 1,
+   "log10_ratio_at_reference": -1.9776482243590996,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.355863733675723,
+   "chain_prior_rps": 52.504654964896794,
+   "chain_posterior_rps": 131.81156947513347
+  },
+  {
+   "key": "sredfm/ca/1209534",
+   "source": "sredfm",
+   "reference": 9,
+   "labelled": 5,
+   "log10_ratio_at_reference": -20.14765660828484,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.4538129681710069,
+   "chain_prior_rps": 55.03026604489861,
+   "chain_posterior_rps": 199.5573674406488
+  },
+  {
+   "key": "sredfm/ja/3107910",
+   "source": "sredfm",
+   "reference": 20,
+   "labelled": 5,
+   "log10_ratio_at_reference": -14.349137635368677,
+   "best_count": 253,
+   "log10_ratio_at_best": 0.8648552545031822,
+   "chain_prior_rps": 32.931487252917044,
+   "chain_posterior_rps": 235.6995975095349
+  },
+  {
+   "key": "sredfm/ar/317392",
+   "source": "sredfm",
+   "reference": 10,
+   "labelled": 1,
+   "log10_ratio_at_reference": -1.1462121600690605,
+   "best_count": 206,
+   "log10_ratio_at_best": 0.11619147597370905,
+   "chain_prior_rps": 61.24263100093865,
+   "chain_posterior_rps": 93.01133045998408
+  },
+  {
+   "key": "sredfm/fr/8852587",
+   "source": "sredfm",
+   "reference": 12,
+   "labelled": 8,
+   "log10_ratio_at_reference": -14.72723620190811,
+   "best_count": 239,
+   "log10_ratio_at_best": 0.7025862926947144,
+   "chain_prior_rps": 50.13598496206736,
+   "chain_posterior_rps": 231.95740644912388
+  },
+  {
+   "key": "sredfm/ar/263917",
+   "source": "sredfm",
+   "reference": 16,
+   "labelled": 3,
+   "log10_ratio_at_reference": -5.190039150969218,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.3997877647961798,
+   "chain_prior_rps": 60.09727328011745,
+   "chain_posterior_rps": 198.70131429047797
+  },
+  {
+   "key": "sredfm/fr/8611304",
+   "source": "sredfm",
+   "reference": 22,
+   "labelled": 5,
+   "log10_ratio_at_reference": -19.96869847537791,
+   "best_count": 239,
+   "log10_ratio_at_best": 0.4931678837422009,
+   "chain_prior_rps": 43.23063605836182,
+   "chain_posterior_rps": 199.03254888388236
+  },
+  {
+   "key": "sredfm/ru/1249703",
+   "source": "sredfm",
+   "reference": 15,
+   "labelled": 6,
+   "log10_ratio_at_reference": -22.733999703337066,
+   "best_count": 199,
+   "log10_ratio_at_best": 0.849545215936081,
+   "chain_prior_rps": 42.031024631813665,
+   "chain_posterior_rps": 174.09151816508057
+  },
+  {
+   "key": "redfm/de/457879-1",
+   "source": "redfm",
+   "reference": 4,
+   "labelled": 1,
+   "log10_ratio_at_reference": -6.314110129085037,
+   "best_count": 255,
+   "log10_ratio_at_best": 0.2486999540197643,
+   "chain_prior_rps": 60.949382129002714,
+   "chain_posterior_rps": 136.45754553620546
+  },
+  {
+   "key": "sredfm/ko/402411",
+   "source": "sredfm",
+   "reference": 8,
+   "labelled": 3,
+   "log10_ratio_at_reference": -8.29558620140707,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.484263524830122,
+   "chain_prior_rps": 51.81477695784073,
+   "chain_posterior_rps": 162.34217643978232
+  },
+  {
+   "key": "redfm/en/1579765-3",
+   "source": "redfm",
+   "reference": 4,
+   "labelled": 2,
+   "log10_ratio_at_reference": -12.037611479660352,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.37156566709687516,
+   "chain_prior_rps": 57.9084260666394,
+   "chain_posterior_rps": 143.957449709691
+  },
+  {
+   "key": "redfm/it/110125-0",
+   "source": "redfm",
+   "reference": 17,
+   "labelled": 9,
+   "log10_ratio_at_reference": -34.22615133567784,
+   "best_count": 160,
+   "log10_ratio_at_best": 0.8208952189457066,
+   "chain_prior_rps": 40.482958188979445,
+   "chain_posterior_rps": 198.4070085416457
+  },
+  {
+   "key": "sredfm/zh/73544",
+   "source": "sredfm",
+   "reference": 42,
+   "labelled": 18,
+   "log10_ratio_at_reference": -30.488784979803043,
+   "best_count": 248,
+   "log10_ratio_at_best": 0.8605009441711662,
+   "chain_prior_rps": 25.621548507429505,
+   "chain_posterior_rps": 211.73730958787766
+  },
+  {
+   "key": "sredfm/it/1948623",
+   "source": "sredfm",
+   "reference": 24,
+   "labelled": 5,
+   "log10_ratio_at_reference": -6.167447533062153,
+   "best_count": 227,
+   "log10_ratio_at_best": 0.4607668258026356,
+   "chain_prior_rps": 45.8163525213074,
+   "chain_posterior_rps": 191.00968994996921
+  },
+  {
+   "key": "redfm/es/8545127-1",
+   "source": "redfm",
+   "reference": 1,
+   "labelled": 1,
+   "log10_ratio_at_reference": -1.5469109750215484,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.05773022595970512,
+   "chain_prior_rps": 62.23860347920666,
+   "chain_posterior_rps": 77.91605652454838
+  },
+  {
+   "key": "sredfm/zh/3081832",
+   "source": "sredfm",
+   "reference": 11,
+   "labelled": 5,
+   "log10_ratio_at_reference": -9.793001993388772,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.5863689028005669,
+   "chain_prior_rps": 47.25681056690142,
+   "chain_posterior_rps": 199.46625803096947
+  },
+  {
+   "key": "sredfm/de/132050",
+   "source": "sredfm",
+   "reference": 45,
+   "labelled": 5,
+   "log10_ratio_at_reference": -3.732165780654586,
+   "best_count": 206,
+   "log10_ratio_at_best": 0.6706723709597062,
+   "chain_prior_rps": 29.369573696002803,
+   "chain_posterior_rps": 155.36672145710486
+  },
+  {
+   "key": "redfm/de/2656238-0",
+   "source": "redfm",
+   "reference": 17,
+   "labelled": 3,
+   "log10_ratio_at_reference": -7.752066361304759,
+   "best_count": 235,
+   "log10_ratio_at_best": 0.3494980351673824,
+   "chain_prior_rps": 40.304142825636625,
+   "chain_posterior_rps": 131.55207473214
+  },
+  {
+   "key": "sredfm/zh/279258",
+   "source": "sredfm",
+   "reference": 10,
+   "labelled": 4,
+   "log10_ratio_at_reference": -13.662855078470134,
+   "best_count": 236,
+   "log10_ratio_at_best": 0.5924663530423762,
+   "chain_prior_rps": 45.92913215963936,
+   "chain_posterior_rps": 161.80715578970577
+  },
+  {
+   "key": "redfm/es/8609823-1",
+   "source": "redfm",
+   "reference": 4,
+   "labelled": 2,
+   "log10_ratio_at_reference": -16.639597184178964,
+   "best_count": 249,
+   "log10_ratio_at_best": 0.2977630743231514,
+   "chain_prior_rps": 56.08349424015567,
+   "chain_posterior_rps": 139.34384695164664
+  },
+  {
+   "key": "sredfm/vi/590387",
+   "source": "sredfm",
+   "reference": 24,
+   "labelled": 3,
+   "log10_ratio_at_reference": -1.5656053154354375,
+   "best_count": 468,
+   "log10_ratio_at_best": 0.934996954542092,
+   "chain_prior_rps": 30.980364728988196,
+   "chain_posterior_rps": 231.76531555385407
+  },
+  {
+   "key": "redfm/en/10972-0",
+   "source": "redfm",
+   "reference": 50,
+   "labelled": 14,
+   "log10_ratio_at_reference": -4.711359559286284,
+   "best_count": 235,
+   "log10_ratio_at_best": 1.099457046763376,
+   "chain_prior_rps": 25.878890052537134,
+   "chain_posterior_rps": 200.94211974598772
+  },
+  {
+   "key": "sredfm/nl/1370923",
+   "source": "sredfm",
+   "reference": 19,
+   "labelled": 4,
+   "log10_ratio_at_reference": -10.637398554348156,
+   "best_count": 253,
+   "log10_ratio_at_best": 0.7021868212075226,
+   "chain_prior_rps": 41.593647880543166,
+   "chain_posterior_rps": 231.32107839011107
+  },
+  {
+   "key": "sredfm/de/10793300",
+   "source": "sredfm",
+   "reference": 4,
+   "labelled": 2,
+   "log10_ratio_at_reference": -10.996300551944621,
+   "best_count": 79,
+   "log10_ratio_at_best": 0.15169536847087528,
+   "chain_prior_rps": 59.34488543151991,
+   "chain_posterior_rps": 102.87570097789822
+  },
+  {
+   "key": "sredfm/fr/429253",
+   "source": "sredfm",
+   "reference": 5,
+   "labelled": 1,
+   "log10_ratio_at_reference": -1.6405627669003642,
+   "best_count": 230,
+   "log10_ratio_at_best": 0.13084454913836252,
+   "chain_prior_rps": 55.05149316523191,
+   "chain_posterior_rps": 87.69968657483987
+  },
+  {
+   "key": "sredfm/pl/216014",
+   "source": "sredfm",
+   "reference": 25,
+   "labelled": 5,
+   "log10_ratio_at_reference": -9.922255453227223,
+   "best_count": 253,
+   "log10_ratio_at_best": 0.5102153451880653,
+   "chain_prior_rps": 44.35787282018655,
+   "chain_posterior_rps": 196.18663397994052
+  },
+  {
+   "key": "sredfm/it/7598247",
+   "source": "sredfm",
+   "reference": 33,
+   "labelled": 6,
+   "log10_ratio_at_reference": -14.369162292895325,
+   "best_count": 233,
+   "log10_ratio_at_best": 0.4449375766497381,
+   "chain_prior_rps": 43.23946820352653,
+   "chain_posterior_rps": 153.66323063957552
+  },
+  {
+   "key": "redfm/it/2611311-3",
+   "source": "redfm",
+   "reference": 2,
+   "labelled": 1,
+   "log10_ratio_at_reference": -4.457023543520065,
+   "best_count": 254,
+   "log10_ratio_at_best": 0.08641629653398208,
+   "chain_prior_rps": 59.820611528365696,
+   "chain_posterior_rps": 83.5387071985074
+  },
+  {
+   "key": "sredfm/es/9504434",
+   "source": "sredfm",
+   "reference": 6,
+   "labelled": 1,
+   "log10_ratio_at_reference": -6.938332417227421,
+   "best_count": 255,
+   "log10_ratio_at_best": 0.29830219182579265,
+   "chain_prior_rps": 54.60438911961051,
+   "chain_posterior_rps": 141.5885706382987
+  },
+  {
+   "key": "sredfm/pl/1242102",
+   "source": "sredfm",
+   "reference": 7,
+   "labelled": 2,
+   "log10_ratio_at_reference": -8.99891101686327,
+   "best_count": 255,
+   "log10_ratio_at_best": 0.20840044320467532,
+   "chain_prior_rps": 57.100760448075626,
+   "chain_posterior_rps": 118.55624781502662
+  },
+  {
+   "key": "sredfm/sv/1961416",
+   "source": "sredfm",
+   "reference": 9,
+   "labelled": 2,
+   "log10_ratio_at_reference": -4.364645239063039,
+   "best_count": 255,
+   "log10_ratio_at_best": 0.19285670921006526,
+   "chain_prior_rps": 49.32690569183134,
+   "chain_posterior_rps": 100.28710277042038
+  },
+  {
+   "key": "sredfm/ru/49788",
+   "source": "sredfm",
+   "reference": 15,
+   "labelled": 4,
+   "log10_ratio_at_reference": -7.15396725441269,
+   "best_count": 128,
+   "log10_ratio_at_best": 0.28298759669285456,
+   "chain_prior_rps": 53.775773531347355,
+   "chain_posterior_rps": 143.27902972823046
+  },
+  {
+   "key": "sredfm/el/420563",
+   "source": "sredfm",
+   "reference": 19,
+   "labelled": 3,
+   "log10_ratio_at_reference": -7.65939410858468,
+   "best_count": 205,
+   "log10_ratio_at_best": 0.5162358971755565,
+   "chain_prior_rps": 48.05521393396571,
+   "chain_posterior_rps": 223.69570928480528
+  },
+  {
+   "key": "sredfm/es/1556943",
+   "source": "sredfm",
+   "reference": 14,
+   "labelled": 2,
+   "log10_ratio_at_reference": -0.6395429368421639,
+   "best_count": 253,
+   "log10_ratio_at_best": 0.41403477522155807,
+   "chain_prior_rps": 49.61360895192771,
+   "chain_posterior_rps": 144.75951148809713
+  },
+  {
+   "key": "sredfm/fr/944447",
+   "source": "sredfm",
+   "reference": 23,
+   "labelled": 4,
+   "log10_ratio_at_reference": -8.9331763784126,
+   "best_count": 185,
+   "log10_ratio_at_best": 0.2696218946055646,
+   "chain_prior_rps": 51.95872120051497,
+   "chain_posterior_rps": 120.46856997456085
+  },
+  {
+   "key": "sredfm/en/21608906",
+   "source": "sredfm",
+   "reference": 7,
+   "labelled": 4,
+   "log10_ratio_at_reference": -26.982937237221112,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.2841463938561418,
+   "chain_prior_rps": 57.04532296618701,
+   "chain_posterior_rps": 137.25001436609523
+  },
+  {
+   "key": "sredfm/pt/473729",
+   "source": "sredfm",
+   "reference": 15,
+   "labelled": 3,
+   "log10_ratio_at_reference": -5.333873039453875,
+   "best_count": 253,
+   "log10_ratio_at_best": 0.46166893063587944,
+   "chain_prior_rps": 51.173259379933704,
+   "chain_posterior_rps": 161.58755432545397
+  },
+  {
+   "key": "redfm/it/65943-0",
+   "source": "redfm",
+   "reference": 3,
+   "labelled": 3,
+   "log10_ratio_at_reference": -34.74865705910391,
+   "best_count": 223,
+   "log10_ratio_at_best": 0.45347942168958344,
+   "chain_prior_rps": 47.88791223605996,
+   "chain_posterior_rps": 177.30898812415006
+  },
+  {
+   "key": "redfm/it/2948442-0",
+   "source": "redfm",
+   "reference": 2,
+   "labelled": 1,
+   "log10_ratio_at_reference": -2.2558660799525416,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.22334901201279034,
+   "chain_prior_rps": 62.31272926504064,
+   "chain_posterior_rps": 111.54264141023087
+  },
+  {
+   "key": "sredfm/zh/3106799",
+   "source": "sredfm",
+   "reference": 14,
+   "labelled": 9,
+   "log10_ratio_at_reference": -21.61103103083909,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.7605109061375597,
+   "chain_prior_rps": 40.35103631014585,
+   "chain_posterior_rps": 216.11453611128888
+  },
+  {
+   "key": "sredfm/sv/3155146",
+   "source": "sredfm",
+   "reference": 15,
+   "labelled": 3,
+   "log10_ratio_at_reference": -7.596156117606226,
+   "best_count": 255,
+   "log10_ratio_at_best": 0.20010934905357525,
+   "chain_prior_rps": 47.09730590310368,
+   "chain_posterior_rps": 102.14638098705295
+  },
+  {
+   "key": "redfm/it/1196974-1",
+   "source": "redfm",
+   "reference": 3,
+   "labelled": 3,
+   "log10_ratio_at_reference": -17.167087123963434,
+   "best_count": 228,
+   "log10_ratio_at_best": 0.5050372299789068,
+   "chain_prior_rps": 50.25504242302679,
+   "chain_posterior_rps": 181.46419125535613
+  },
+  {
+   "key": "sredfm/ca/526175",
+   "source": "sredfm",
+   "reference": 13,
+   "labelled": 6,
+   "log10_ratio_at_reference": -24.116140355507145,
+   "best_count": 206,
+   "log10_ratio_at_best": 0.22246604826898642,
+   "chain_prior_rps": 49.097762110543385,
+   "chain_posterior_rps": 103.33729147517778
+  },
+  {
+   "key": "sredfm/en/52075062",
+   "source": "sredfm",
+   "reference": 21,
+   "labelled": 4,
+   "log10_ratio_at_reference": -9.305129204338561,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.4936254753151579,
+   "chain_prior_rps": 30.982372512902945,
+   "chain_posterior_rps": 157.47149252158272
+  },
+  {
+   "key": "redfm/es/382337-0",
+   "source": "redfm",
+   "reference": 12,
+   "labelled": 1,
+   "log10_ratio_at_reference": -1.323871947093754,
+   "best_count": 247,
+   "log10_ratio_at_best": 0.09880685577571757,
+   "chain_prior_rps": 52.94902455654754,
+   "chain_posterior_rps": 76.80222705509271
+  },
+  {
+   "key": "sredfm/ja/931451",
+   "source": "sredfm",
+   "reference": 202,
+   "labelled": 49,
+   "log10_ratio_at_reference": -63.56746157829347,
+   "best_count": 483,
+   "log10_ratio_at_best": 1.7313611873996577,
+   "chain_prior_rps": 81.54409268654439,
+   "chain_posterior_rps": 305.333117444584
+  },
+  {
+   "key": "sredfm/it/3791306",
+   "source": "sredfm",
+   "reference": 22,
+   "labelled": 7,
+   "log10_ratio_at_reference": -18.11967370429018,
+   "best_count": 219,
+   "log10_ratio_at_best": 0.5764054069530093,
+   "chain_prior_rps": 46.33666630811828,
+   "chain_posterior_rps": 208.0799179130576
+  },
+  {
+   "key": "redfm/en/21228-2",
+   "source": "redfm",
+   "reference": 9,
+   "labelled": 4,
+   "log10_ratio_at_reference": -5.633311563020737,
+   "best_count": 240,
+   "log10_ratio_at_best": 0.49131111526206306,
+   "chain_prior_rps": 53.54824530386764,
+   "chain_posterior_rps": 181.61963993307577
+  },
+  {
+   "key": "sredfm/ru/556546",
+   "source": "sredfm",
+   "reference": 30,
+   "labelled": 6,
+   "log10_ratio_at_reference": -15.369285230728472,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.57572622478327,
+   "chain_prior_rps": 37.75778056324388,
+   "chain_posterior_rps": 210.4050755694455
+  },
+  {
+   "key": "sredfm/sv/4251115",
+   "source": "sredfm",
+   "reference": 10,
+   "labelled": 2,
+   "log10_ratio_at_reference": -5.100947958658953,
+   "best_count": 241,
+   "log10_ratio_at_best": 0.18284658987670488,
+   "chain_prior_rps": 49.66936947876749,
+   "chain_posterior_rps": 99.21930445426955
+  },
+  {
+   "key": "sredfm/zh/1229251",
+   "source": "sredfm",
+   "reference": 19,
+   "labelled": 8,
+   "log10_ratio_at_reference": -29.611747600809352,
+   "best_count": 241,
+   "log10_ratio_at_best": 0.6735341885995982,
+   "chain_prior_rps": 38.31332461908683,
+   "chain_posterior_rps": 219.75763231823737
+  },
+  {
+   "key": "redfm/en/160227-1",
+   "source": "redfm",
+   "reference": 10,
+   "labelled": 7,
+   "log10_ratio_at_reference": -38.78871389133051,
+   "best_count": 177,
+   "log10_ratio_at_best": 0.5014680815473884,
+   "chain_prior_rps": 53.61143806698423,
+   "chain_posterior_rps": 218.9606386404517
+  },
+  {
+   "key": "sredfm/en/2010363",
+   "source": "sredfm",
+   "reference": 15,
+   "labelled": 1,
+   "log10_ratio_at_reference": -5.6402153277401705,
+   "best_count": 44,
+   "log10_ratio_at_best": 0.2173381931099867,
+   "chain_prior_rps": 48.43178230778178,
+   "chain_posterior_rps": 95.34081506832933
+  },
+  {
+   "key": "sredfm/pt/425780",
+   "source": "sredfm",
+   "reference": 7,
+   "labelled": 3,
+   "log10_ratio_at_reference": -8.630128671037491,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.29922181776549983,
+   "chain_prior_rps": 50.46374187505116,
+   "chain_posterior_rps": 104.23081442791675
+  },
+  {
+   "key": "sredfm/sv/6849184",
+   "source": "sredfm",
+   "reference": 20,
+   "labelled": 6,
+   "log10_ratio_at_reference": -13.801197833383362,
+   "best_count": 234,
+   "log10_ratio_at_best": 0.6105795941929859,
+   "chain_prior_rps": 46.364700330255836,
+   "chain_posterior_rps": 231.8752584495894
+  },
+  {
+   "key": "sredfm/ja/4393032",
+   "source": "sredfm",
+   "reference": 2,
+   "labelled": 1,
+   "log10_ratio_at_reference": -0.4714641368228909,
+   "best_count": 236,
+   "log10_ratio_at_best": 0.081402033167985,
+   "chain_prior_rps": 44.38200426850904,
+   "chain_posterior_rps": 59.190459056988615
+  },
+  {
+   "key": "sredfm/pt/649016",
+   "source": "sredfm",
+   "reference": 12,
+   "labelled": 5,
+   "log10_ratio_at_reference": -10.113345998762984,
+   "best_count": 239,
+   "log10_ratio_at_best": 0.4159429961730714,
+   "chain_prior_rps": 51.18876735589803,
+   "chain_posterior_rps": 157.94938010155917
+  },
+  {
+   "key": "sredfm/sv/7120586",
+   "source": "sredfm",
+   "reference": 19,
+   "labelled": 3,
+   "log10_ratio_at_reference": -1.964003500922078,
+   "best_count": 230,
+   "log10_ratio_at_best": 0.512844973575711,
+   "chain_prior_rps": 43.10646944187699,
+   "chain_posterior_rps": 179.75826780671093
+  },
+  {
+   "key": "sredfm/es/5635189",
+   "source": "sredfm",
+   "reference": 8,
+   "labelled": 5,
+   "log10_ratio_at_reference": -18.771628399065314,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.27495414499660886,
+   "chain_prior_rps": 50.58853437595025,
+   "chain_posterior_rps": 112.05632255628522
+  },
+  {
+   "key": "redfm/en/22199-1",
+   "source": "redfm",
+   "reference": 7,
+   "labelled": 2,
+   "log10_ratio_at_reference": -8.355494698697221,
+   "best_count": 45,
+   "log10_ratio_at_best": 0.1695677574149701,
+   "chain_prior_rps": 56.04522540305161,
+   "chain_posterior_rps": 103.7730056888886
+  },
+  {
+   "key": "redfm/de/2210181-0",
+   "source": "redfm",
+   "reference": 10,
+   "labelled": 2,
+   "log10_ratio_at_reference": -3.946714371077774,
+   "best_count": 185,
+   "log10_ratio_at_best": 0.3711323127731556,
+   "chain_prior_rps": 42.16613864183799,
+   "chain_posterior_rps": 108.02657169738752
+  },
+  {
+   "key": "sredfm/pt/5655192",
+   "source": "sredfm",
+   "reference": 15,
+   "labelled": 2,
+   "log10_ratio_at_reference": -1.3266988317765374,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.2329690496902651,
+   "chain_prior_rps": 48.21373301188486,
+   "chain_posterior_rps": 110.33834249145877
+  },
+  {
+   "key": "redfm/de/559997-0",
+   "source": "redfm",
+   "reference": 18,
+   "labelled": 5,
+   "log10_ratio_at_reference": -16.00931841576707,
+   "best_count": 233,
+   "log10_ratio_at_best": 0.4599464408756302,
+   "chain_prior_rps": 45.48364311689117,
+   "chain_posterior_rps": 175.05572623704057
+  },
+  {
+   "key": "sredfm/ca/1204831",
+   "source": "sredfm",
+   "reference": 9,
+   "labelled": 3,
+   "log10_ratio_at_reference": -10.293906525751233,
+   "best_count": 253,
+   "log10_ratio_at_best": 0.5939399579831446,
+   "chain_prior_rps": 55.333177649089855,
+   "chain_posterior_rps": 230.073985977634
+  },
+  {
+   "key": "sredfm/it/185355",
+   "source": "sredfm",
+   "reference": 16,
+   "labelled": 3,
+   "log10_ratio_at_reference": -2.7831693208340518,
+   "best_count": 253,
+   "log10_ratio_at_best": 0.40812538680872423,
+   "chain_prior_rps": 49.4730392465833,
+   "chain_posterior_rps": 167.16035723327093
+  },
+  {
+   "key": "sredfm/pt/2799388",
+   "source": "sredfm",
+   "reference": 10,
+   "labelled": 3,
+   "log10_ratio_at_reference": -5.172572382426255,
+   "best_count": 184,
+   "log10_ratio_at_best": 0.2676681076617822,
+   "chain_prior_rps": 51.411916174860615,
+   "chain_posterior_rps": 129.18645975519402
+  },
+  {
+   "key": "sredfm/en/19857672",
+   "source": "sredfm",
+   "reference": 38,
+   "labelled": 3,
+   "log10_ratio_at_reference": -1.8547879103326501,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.5549119400319189,
+   "chain_prior_rps": 33.454673156981386,
+   "chain_posterior_rps": 159.13614491677708
+  },
+  {
+   "key": "sredfm/el/449728",
+   "source": "sredfm",
+   "reference": 28,
+   "labelled": 2,
+   "log10_ratio_at_reference": -3.3670421479985446,
+   "best_count": 227,
+   "log10_ratio_at_best": 0.5896858205480884,
+   "chain_prior_rps": 31.05696507753391,
+   "chain_posterior_rps": 191.16090052111738
+  },
+  {
+   "key": "sredfm/ko/682123",
+   "source": "sredfm",
+   "reference": 15,
+   "labelled": 4,
+   "log10_ratio_at_reference": -10.805275156550692,
+   "best_count": 222,
+   "log10_ratio_at_best": 0.5176775899239785,
+   "chain_prior_rps": 55.59660719472439,
+   "chain_posterior_rps": 227.71020258494468
+  },
+  {
+   "key": "sredfm/pl/47146",
+   "source": "sredfm",
+   "reference": 136,
+   "labelled": 9,
+   "log10_ratio_at_reference": -3.0341452071603388,
+   "best_count": 507,
+   "log10_ratio_at_best": 1.3205809325703552,
+   "chain_prior_rps": 43.19251026558575,
+   "chain_posterior_rps": 363.42820041199576
+  },
+  {
+   "key": "sredfm/es/1194024",
+   "source": "sredfm",
+   "reference": 11,
+   "labelled": 2,
+   "log10_ratio_at_reference": -6.982331608717563,
+   "best_count": 231,
+   "log10_ratio_at_best": 0.45162863253740015,
+   "chain_prior_rps": 51.00015371545338,
+   "chain_posterior_rps": 198.70751013127796
+  },
+  {
+   "key": "sredfm/de/149413",
+   "source": "sredfm",
+   "reference": 19,
+   "labelled": 5,
+   "log10_ratio_at_reference": -14.270316327490281,
+   "best_count": 244,
+   "log10_ratio_at_best": 0.5264195449117808,
+   "chain_prior_rps": 40.70001427554651,
+   "chain_posterior_rps": 182.56563957070134
+  },
+  {
+   "key": "sredfm/ko/799051",
+   "source": "sredfm",
+   "reference": 4,
+   "labelled": 2,
+   "log10_ratio_at_reference": -5.9136277706105815,
+   "best_count": 230,
+   "log10_ratio_at_best": 0.22912658945708353,
+   "chain_prior_rps": 51.598848967490355,
+   "chain_posterior_rps": 111.60013077940077
+  },
+  {
+   "key": "sredfm/ko/1722880",
+   "source": "sredfm",
+   "reference": 4,
+   "labelled": 1,
+   "log10_ratio_at_reference": -1.6324737361993433,
+   "best_count": 256,
+   "log10_ratio_at_best": 0.1333352808727727,
+   "chain_prior_rps": 58.338554554096326,
+   "chain_posterior_rps": 93.9585126029846
+  }
+ ]
+}

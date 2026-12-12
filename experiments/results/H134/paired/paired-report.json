@@ -1,0 +1,1082 @@
+{
+ "entry": "H134-end-given-drawn-start-at-the-last-call",
+ "documents_forked": 16,
+ "documents_on": 16,
+ "documents_off": 16,
+ "checks": {
+  "control_readout_scores_as_terminal": [],
+  "arm_draws_differ_outside_redrawn_ends": [],
+  "on_off_every_call": [],
+  "off_against_launch_a": [],
+  "unforked_documents": []
+ },
+ "preconditions_hold": true,
+ "arms": {
+  "control": {
+   "last_call": {
+    "right": 54,
+    "wrong": 25,
+    "missed": 599,
+    "f1": 0.14754098360655737
+   },
+   "spans": {
+    "sides": 2212,
+    "exact": 1499,
+    "cross_mention": 375,
+    "reversed": 205,
+    "inexact_on_mention": 124,
+    "other": 9
+   },
+   "readout_seconds": 0.015896674
+  },
+  "a0": {
+   "last_call": {
+    "right": 54,
+    "wrong": 24,
+    "missed": 599,
+    "f1": 0.14774281805745554
+   },
+   "spans": {
+    "sides": 2240,
+    "exact": 1511,
+    "cross_mention": 385,
+    "reversed": 213,
+    "inexact_on_mention": 122,
+    "other": 9
+   },
+   "readout_seconds": 0.028359436,
+   "redraw": {
+    "beyond_drawn": 260,
+    "beyond_mass": 262.3147881320798,
+    "coherent_drawn": 1364,
+    "empty_legal": 0,
+    "held": 2502,
+    "none_start": 0,
+    "not_plain": 0,
+    "redrawn": 1590,
+    "beyond_band_share_of_coherent_draws": 0.1906158357771261,
+    "mean_beyond_band_mass": 0.16497785417111938
+   }
+  },
+  "c": {
+   "last_call": {
+    "right": 56,
+    "wrong": 25,
+    "missed": 597,
+    "f1": 0.15258855585831063
+   },
+   "spans": {
+    "sides": 2090,
+    "exact": 1497,
+    "cross_mention": 419,
+    "reversed": 36,
+    "inexact_on_mention": 128,
+    "other": 10
+   },
+   "readout_seconds": 0.04306173199999999,
+   "redraw": {
+    "beyond_drawn": 294,
+    "beyond_mass": 296.92193376331187,
+    "coherent_drawn": 1590,
+    "empty_legal": 0,
+    "held": 2502,
+    "none_start": 0,
+    "not_plain": 0,
+    "redrawn": 1590,
+    "beyond_band_share_of_coherent_draws": 0.18490566037735848,
+    "mean_beyond_band_mass": 0.18674335456812066
+   }
+  },
+  "t": {
+   "last_call": {
+    "right": 63,
+    "wrong": 28,
+    "missed": 590,
+    "f1": 0.1693548387096774
+   },
+   "spans": {
+    "sides": 1812,
+    "exact": 1556,
+    "cross_mention": 103,
+    "reversed": 36,
+    "inexact_on_mention": 104,
+    "other": 13
+   },
+   "readout_seconds": 0.032386787,
+   "redraw": {
+    "beyond_drawn": 1,
+    "beyond_mass": 2.1395429109891393,
+    "coherent_drawn": 1590,
+    "empty_legal": 0,
+    "held": 2502,
+    "none_start": 0,
+    "not_plain": 0,
+    "redrawn": 1590,
+    "beyond_band_share_of_coherent_draws": 0.0006289308176100629,
+    "mean_beyond_band_mass": 0.0013456244723202134
+   }
+  },
+  "d": {
+   "last_call": {
+    "right": 54,
+    "wrong": 26,
+    "missed": 599,
+    "f1": 0.14733969986357434
+   },
+   "spans": {
+    "sides": 1968,
+    "exact": 1517,
+    "cross_mention": 280,
+    "reversed": 36,
+    "inexact_on_mention": 124,
+    "other": 11
+   },
+   "readout_seconds": 0.024942216999999996,
+   "redraw": {
+    "beyond_drawn": 256,
+    "beyond_mass": 253.41109830035944,
+    "coherent_drawn": 1590,
+    "empty_legal": 0,
+    "held": 2502,
+    "none_start": 0,
+    "not_plain": 0,
+    "redrawn": 1590,
+    "beyond_band_share_of_coherent_draws": 0.1610062893081761,
+    "mean_beyond_band_mass": 0.15937804924550908
+   }
+  }
+ },
+ "comparisons": {
+  "t-a0": {
+   "signature": [
+    {
+     "metric": "judged_f1_last_call",
+     "control": "a0",
+     "treatment": "t",
+     "control_value": 0.14774281805745554,
+     "treatment_value": 0.1693548387096774,
+     "point_estimate": 0.02161202065222187,
+     "ci95": [
+      0.0026164696925847133,
+      0.039813268626620456
+     ],
+     "n_documents": 16
+    },
+    {
+     "metric": "distinct_judged_right_facts_last_call_per_document",
+     "control": "a0",
+     "treatment": "t",
+     "control_value": 54,
+     "treatment_value": 63,
+     "point_estimate": 9,
+     "ci95": [
+      1,
+      17
+     ],
+     "n_documents": 16
+    }
+   ],
+   "above_zero": true,
+   "guardrail": {
+    "metric": "distinct_judged_wrong_minus_right_facts_last_call_per_document",
+    "control": "a0",
+    "treatment": "t",
+    "control_value": -30,
+    "treatment_value": -35,
+    "point_estimate": -5,
+    "ci95": [
+     -13,
+     2
+    ],
+    "n_documents": 16,
+    "tolerance": 0,
+    "failed": false
+   }
+  },
+  "t-c": {
+   "signature": [
+    {
+     "metric": "judged_f1_last_call",
+     "control": "c",
+     "treatment": "t",
+     "control_value": 0.15258855585831063,
+     "treatment_value": 0.1693548387096774,
+     "point_estimate": 0.016766282851366776,
+     "ci95": [
+      -0.0027772526144794916,
+      0.03642662654431489
+     ],
+     "n_documents": 16
+    },
+    {
+     "metric": "distinct_judged_right_facts_last_call_per_document",
+     "control": "c",
+     "treatment": "t",
+     "control_value": 56,
+     "treatment_value": 63,
+     "point_estimate": 7,
+     "ci95": [
+      -1,
+      15
+     ],
+     "n_documents": 16
+    }
+   ],
+   "above_zero": false,
+   "guardrail": {
+    "metric": "distinct_judged_wrong_minus_right_facts_last_call_per_document",
+    "control": "c",
+    "treatment": "t",
+    "control_value": -31,
+    "treatment_value": -35,
+    "point_estimate": -4,
+    "ci95": [
+     -12,
+     4
+    ],
+    "n_documents": 16,
+    "tolerance": 0,
+    "failed": false
+   }
+  },
+  "c-a0": {
+   "signature": [
+    {
+     "metric": "judged_f1_last_call",
+     "control": "a0",
+     "treatment": "c",
+     "control_value": 0.14774281805745554,
+     "treatment_value": 0.15258855585831063,
+     "point_estimate": 0.004845737800855093,
+     "ci95": [
+      -0.0003212409549290668,
+      0.011411913853118393
+     ],
+     "n_documents": 16
+    },
+    {
+     "metric": "distinct_judged_right_facts_last_call_per_document",
+     "control": "a0",
+     "treatment": "c",
+     "control_value": 54,
+     "treatment_value": 56,
+     "point_estimate": 2,
+     "ci95": [
+      0,
+      5
+     ],
+     "n_documents": 16
+    }
+   ],
+   "above_zero": false,
+   "guardrail": {
+    "metric": "distinct_judged_wrong_minus_right_facts_last_call_per_document",
+    "control": "a0",
+    "treatment": "c",
+    "control_value": -30,
+    "treatment_value": -31,
+    "point_estimate": -1,
+    "ci95": [
+     -4,
+     2
+    ],
+    "n_documents": 16,
+    "tolerance": 0,
+    "failed": false
+   }
+  },
+  "d-a0": {
+   "signature": [
+    {
+     "metric": "judged_f1_last_call",
+     "control": "a0",
+     "treatment": "d",
+     "control_value": 0.14774281805745554,
+     "treatment_value": 0.14733969986357434,
+     "point_estimate": -0.00040311819388119674,
+     "ci95": [
+      -0.01715793568443743,
+      0.013582434733362288
+     ],
+     "n_documents": 16
+    },
+    {
+     "metric": "distinct_judged_right_facts_last_call_per_document",
+     "control": "a0",
+     "treatment": "d",
+     "control_value": 54,
+     "treatment_value": 54,
+     "point_estimate": 0,
+     "ci95": [
+      -6,
+      6
+     ],
+     "n_documents": 16
+    }
+   ],
+   "above_zero": false,
+   "guardrail": {
+    "metric": "distinct_judged_wrong_minus_right_facts_last_call_per_document",
+    "control": "a0",
+    "treatment": "d",
+    "control_value": -30,
+    "treatment_value": -28,
+    "point_estimate": 2,
+    "ci95": [
+     -4,
+     9
+    ],
+    "n_documents": 16,
+    "tolerance": 0,
+    "failed": false
+   }
+  },
+  "t-d": {
+   "signature": [
+    {
+     "metric": "judged_f1_last_call",
+     "control": "d",
+     "treatment": "t",
+     "control_value": 0.14733969986357434,
+     "treatment_value": 0.1693548387096774,
+     "point_estimate": 0.022015138846103066,
+     "ci95": [
+      0.009475624905424286,
+      0.03542530257227595
+     ],
+     "n_documents": 16
+    },
+    {
+     "metric": "distinct_judged_right_facts_last_call_per_document",
+     "control": "d",
+     "treatment": "t",
+     "control_value": 54,
+     "treatment_value": 63,
+     "point_estimate": 9,
+     "ci95": [
+      4,
+      15
+     ],
+     "n_documents": 16
+    }
+   ],
+   "above_zero": true,
+   "guardrail": {
+    "metric": "distinct_judged_wrong_minus_right_facts_last_call_per_document",
+    "control": "d",
+    "treatment": "t",
+    "control_value": -28,
+    "treatment_value": -35,
+    "point_estimate": -7,
+    "ci95": [
+     -14,
+     0
+    ],
+    "n_documents": 16,
+    "tolerance": 0,
+    "failed": false
+   }
+  },
+  "a0-control": {
+   "signature": [
+    {
+     "metric": "judged_f1_last_call",
+     "control": "control",
+     "treatment": "a0",
+     "control_value": 0.14754098360655737,
+     "treatment_value": 0.14774281805745554,
+     "point_estimate": 0.00020183445089816399,
+     "ci95": [
+      -0.0004578058557804923,
+      0.0013554250364102463
+     ],
+     "n_documents": 16
+    },
+    {
+     "metric": "distinct_judged_right_facts_last_call_per_document",
+     "control": "control",
+     "treatment": "a0",
+     "control_value": 54,
+     "treatment_value": 54,
+     "point_estimate": 0,
+     "ci95": [
+      0,
+      0
+     ],
+     "n_documents": 16
+    }
+   ],
+   "above_zero": false,
+   "guardrail": {
+    "metric": "distinct_judged_wrong_minus_right_facts_last_call_per_document",
+    "control": "control",
+    "treatment": "a0",
+    "control_value": -29,
+    "treatment_value": -30,
+    "point_estimate": -1,
+    "ci95": [
+     -6,
+     3
+    ],
+    "n_documents": 16,
+    "tolerance": 0,
+    "failed": false
+   }
+  }
+ },
+ "seconds": {
+  "on_documents": 611.584563681,
+  "off_documents": 615.4646659560001,
+  "redraw_all_arms": 0.226249
+ },
+ "first_call_pooled": {
+  "right": 4,
+  "wrong": 5,
+  "missed": 649,
+  "f1": 0.012084592145015106
+ },
+ "verdict": "REAL",
+ "form": "pair score (t - a0 above 0; neither t - c nor c - a0 above 0 alone)",
+ "per_document": [
+  {
+   "id": "Cambodia–Vietnam Friendship Monument",
+   "index": 11,
+   "tokens": 279,
+   "calls": 13,
+   "first": [
+    1,
+    0,
+    35
+   ],
+   "last": {
+    "control": [
+     3,
+     4,
+     33
+    ],
+    "a0": [
+     3,
+     2,
+     33
+    ],
+    "c": [
+     3,
+     2,
+     33
+    ],
+    "t": [
+     4,
+     4,
+     32
+    ],
+    "d": [
+     3,
+     4,
+     33
+    ]
+   },
+   "seconds_on": 30.792641681,
+   "seconds_off": 32.133328784
+  },
+  {
+   "id": "ELAM (Latin American School of Medicine) Cuba",
+   "index": 7,
+   "tokens": 330,
+   "calls": 14,
+   "first": [
+    0,
+    0,
+    33
+   ],
+   "last": {
+    "control": [
+     0,
+     0,
+     33
+    ],
+    "a0": [
+     0,
+     0,
+     33
+    ],
+    "c": [
+     0,
+     0,
+     33
+    ],
+    "t": [
+     0,
+     0,
+     33
+    ],
+    "d": [
+     0,
+     0,
+     33
+    ]
+   },
+   "seconds_on": 33.504037772,
+   "seconds_off": 35.31527733
+  },
+  {
+   "id": "Edward Rowan Finnegan",
+   "index": 15,
+   "tokens": 349,
+   "calls": 15,
+   "first": [
+    0,
+    0,
+    50
+   ],
+   "last": {
+    "control": [
+     3,
+     2,
+     47
+    ],
+    "a0": [
+     3,
+     2,
+     47
+    ],
+    "c": [
+     3,
+     2,
+     47
+    ],
+    "t": [
+     4,
+     2,
+     46
+    ],
+    "d": [
+     4,
+     2,
+     46
+    ]
+   },
+   "seconds_on": 46.74561022,
+   "seconds_off": 47.587374539
+  },
+  {
+   "id": "Eivind Bolle",
+   "index": 16,
+   "tokens": 261,
+   "calls": 16,
+   "first": [
+    0,
+    0,
+    36
+   ],
+   "last": {
+    "control": [
+     2,
+     1,
+     34
+    ],
+    "a0": [
+     2,
+     1,
+     34
+    ],
+    "c": [
+     2,
+     1,
+     34
+    ],
+    "t": [
+     2,
+     1,
+     34
+    ],
+    "d": [
+     1,
+     1,
+     35
+    ]
+   },
+   "seconds_on": 41.279223997,
+   "seconds_off": 45.447370668
+  },
+  {
+   "id": "Foix (river)",
+   "index": 17,
+   "tokens": 254,
+   "calls": 12,
+   "first": [
+    1,
+    0,
+    54
+   ],
+   "last": {
+    "control": [
+     5,
+     1,
+     50
+    ],
+    "a0": [
+     5,
+     1,
+     50
+    ],
+    "c": [
+     6,
+     1,
+     49
+    ],
+    "t": [
+     6,
+     1,
+     49
+    ],
+    "d": [
+     6,
+     1,
+     49
+    ]
+   },
+   "seconds_on": 23.802934169,
+   "seconds_off": 23.82014237
+  },
+  {
+   "id": "Mess of Blues (Jeff Healey album)",
+   "index": 5,
+   "tokens": 192,
+   "calls": 19,
+   "first": [
+    0,
+    1,
+    18
+   ],
+   "last": {
+    "control": [
+     5,
+     2,
+     13
+    ],
+    "a0": [
+     5,
+     2,
+     13
+    ],
+    "c": [
+     5,
+     2,
+     13
+    ],
+    "t": [
+     3,
+     1,
+     15
+    ],
+    "d": [
+     3,
+     0,
+     15
+    ]
+   },
+   "seconds_on": 40.269192729,
+   "seconds_off": 35.995042603
+  },
+  {
+   "id": "Mola di Bari",
+   "index": 12,
+   "tokens": 387,
+   "calls": 14,
+   "first": [
+    0,
+    1,
+    52
+   ],
+   "last": {
+    "control": [
+     2,
+     3,
+     50
+    ],
+    "a0": [
+     2,
+     3,
+     50
+    ],
+    "c": [
+     2,
+     3,
+     50
+    ],
+    "t": [
+     3,
+     3,
+     49
+    ],
+    "d": [
+     2,
+     3,
+     50
+    ]
+   },
+   "seconds_on": 44.360014739,
+   "seconds_off": 46.383435554
+  },
+  {
+   "id": "Paul Desmarais Jr.",
+   "index": 13,
+   "tokens": 258,
+   "calls": 13,
+   "first": [
+    0,
+    0,
+    70
+   ],
+   "last": {
+    "control": [
+     3,
+     0,
+     67
+    ],
+    "a0": [
+     3,
+     1,
+     67
+    ],
+    "c": [
+     3,
+     2,
+     67
+    ],
+    "t": [
+     5,
+     2,
+     65
+    ],
+    "d": [
+     3,
+     2,
+     67
+    ]
+   },
+   "seconds_on": 28.914342547,
+   "seconds_off": 26.513740563
+  },
+  {
+   "id": "ROKETSAN",
+   "index": 8,
+   "tokens": 320,
+   "calls": 14,
+   "first": [
+    1,
+    0,
+    38
+   ],
+   "last": {
+    "control": [
+     2,
+     2,
+     37
+    ],
+    "a0": [
+     2,
+     2,
+     37
+    ],
+    "c": [
+     2,
+     2,
+     37
+    ],
+    "t": [
+     5,
+     2,
+     34
+    ],
+    "d": [
+     3,
+     2,
+     36
+    ]
+   },
+   "seconds_on": 26.272027382,
+   "seconds_off": 25.815085127
+  },
+  {
+   "id": "Ramey Idriss",
+   "index": 4,
+   "tokens": 326,
+   "calls": 13,
+   "first": [
+    0,
+    0,
+    41
+   ],
+   "last": {
+    "control": [
+     1,
+     2,
+     40
+    ],
+    "a0": [
+     1,
+     2,
+     40
+    ],
+    "c": [
+     1,
+     2,
+     40
+    ],
+    "t": [
+     2,
+     2,
+     39
+    ],
+    "d": [
+     1,
+     2,
+     40
+    ]
+   },
+   "seconds_on": 31.643350038,
+   "seconds_off": 31.540338817
+  },
+  {
+   "id": "Ross Alger",
+   "index": 3,
+   "tokens": 318,
+   "calls": 17,
+   "first": [
+    0,
+    1,
+    51
+   ],
+   "last": {
+    "control": [
+     8,
+     2,
+     43
+    ],
+    "a0": [
+     8,
+     2,
+     43
+    ],
+    "c": [
+     9,
+     2,
+     42
+    ],
+    "t": [
+     9,
+     3,
+     42
+    ],
+    "d": [
+     9,
+     3,
+     42
+    ]
+   },
+   "seconds_on": 53.182312795,
+   "seconds_off": 50.196433233
+  },
+  {
+   "id": "Soccer Academy",
+   "index": 9,
+   "tokens": 231,
+   "calls": 12,
+   "first": [
+    0,
+    0,
+    15
+   ],
+   "last": {
+    "control": [
+     1,
+     0,
+     14
+    ],
+    "a0": [
+     1,
+     0,
+     14
+    ],
+    "c": [
+     1,
+     0,
+     14
+    ],
+    "t": [
+     1,
+     0,
+     14
+    ],
+    "d": [
+     1,
+     0,
+     14
+    ]
+   },
+   "seconds_on": 17.871742574,
+   "seconds_off": 18.301738126
+  },
+  {
+   "id": "Song of Freedom",
+   "index": 6,
+   "tokens": 528,
+   "calls": 15,
+   "first": [
+    0,
+    1,
+    17
+   ],
+   "last": {
+    "control": [
+     0,
+     1,
+     17
+    ],
+    "a0": [
+     0,
+     1,
+     17
+    ],
+    "c": [
+     0,
+     1,
+     17
+    ],
+    "t": [
+     0,
+     1,
+     17
+    ],
+    "d": [
+     0,
+     1,
+     17
+    ]
+   },
+   "seconds_on": 46.169596847,
+   "seconds_off": 44.352662149
+  },
+  {
+   "id": "The Sacramento Bee",
+   "index": 10,
+   "tokens": 206,
+   "calls": 15,
+   "first": [
+    0,
+    1,
+    48
+   ],
+   "last": {
+    "control": [
+     8,
+     0,
+     40
+    ],
+    "a0": [
+     8,
+     0,
+     40
+    ],
+    "c": [
+     8,
+     0,
+     40
+    ],
+    "t": [
+     8,
+     0,
+     40
+    ],
+    "d": [
+     7,
+     0,
+     41
+    ]
+   },
+   "seconds_on": 44.023502284,
+   "seconds_off": 45.189645422
+  },
+  {
+   "id": "Westmere, New York",
+   "index": 14,
+   "tokens": 214,
+   "calls": 24,
+   "first": [
+    0,
+    0,
+    41
+   ],
+   "last": {
+    "control": [
+     6,
+     0,
+     35
+    ],
+    "a0": [
+     6,
+     0,
+     35
+    ],
+    "c": [
+     6,
+     0,
+     35
+    ],
+    "t": [
+     6,
+     0,
+     35
+    ],
+    "d": [
+     6,
+     0,
+     35
+    ]
+   },
+   "seconds_on": 42.872437528,
+   "seconds_off": 44.017861494
+  },
+  {
+   "id": "Willi Schneider (skeleton racer)",
+   "index": 2,
+   "tokens": 255,
+   "calls": 16,
+   "first": [
+    1,
+    0,
+    50
+   ],
+   "last": {
+    "control": [
+     5,
+     5,
+     46
+    ],
+    "a0": [
+     5,
+     5,
+     46
+    ],
+    "c": [
+     5,
+     5,
+     46
+    ],
+    "t": [
+     5,
+     6,
+     46
+    ],
+    "d": [
+     5,
+     5,
+     46
+    ]
+   },
+   "seconds_on": 59.881596379,
+   "seconds_off": 62.855189177
+  }
+ ]
+}

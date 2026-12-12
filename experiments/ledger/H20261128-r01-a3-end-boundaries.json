@@ -1,0 +1,86 @@
+{
+  "id": "H20261128-r01-a3-end-boundaries",
+  "created": "2026-11-28T15:26:09Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "follows": {
+    "entry": "H115-r01-a3-end-boundaries",
+    "reason": "The earlier preregistration used H115, which is already occupied on another experiment line. It is withdrawn before any run; this date-coded identifier preserves the frozen history without colliding."
+  },
+  "claim": "At both saved steps, most eligible slot draws have boundaries compatible with mixing distinct mentions of one reference owner in the reconstructed inventory.",
+  "mechanism": "The candidate mechanism is that the current training target samples one mention alternative and independent start/end draws can combine boundaries from different mentions. This offline test measures boundary-pair compatibility only; it cannot establish that training caused the observed matches.",
+  "signature": [
+    {
+      "metric": "same_owner_distinct_mention_boundary_pair_share",
+      "direction": "up",
+      "min_effect": 0.5
+    }
+  ],
+  "guardrails": [],
+  "decision_rule": {
+    "command": "timeout -s KILL 19m bun experiments/tools/r01-a3-classification.mjs ENTRY 0 REPORTS_DIR",
+    "survives": "Lower document-cluster 95% bounds exceed 0.5 at both steps: a majority of saved eligible draws is compatible with literal same-owner mention mixing in the reconstructed inventory. This is not causal attribution.",
+    "killed": "Upper bounds are below 0.5 at both steps: literal boundary-pair matches are not a majority in this inventory at either step. This does not kill the training mechanism.",
+    "inconclusive": "Otherwise neither two-step conclusion is established. No verdict stops or authorizes Design A or B."
+  },
+  "no_effect": "The 0.5 cutoff defines a majority, not a noise-derived effect size. No architectural priority, likelihood, training, or downstream quality claim follows.",
+  "confounders": [
+    "The reconstructed mention inventory may omit mentions; boundary-pair compatibility does not establish training-time mixing.",
+    "The two checkpoints are snapshots, not independent training replicates; repeated slot draws may concentrate the draw-weighted share in a few documents."
+  ],
+  "inputs": {
+    "host": "dgx-christos",
+    "directory": "/home/christos/dre-scratch/experiments/recall-breakdown",
+    "files": {
+      "boundary-differences.jsonl": "1cd6ccf1c2851e7d4bab3d81022657dffda925664dffc78a19a45eac47a7d381",
+      "fact-neighbors.jsonl": "b07b0f76f23f89e37ed02015d0bcbc132769a23e5b22c246a59fd211ec584b39",
+      "results.json": "ed653d582b8567e7bf1cbf8ccd4a32a863b47371727d5f045a825a2d7e6bb051"
+    },
+    "rows": "Saved output draws at steps 8286 and 8334; 12 documents per step. Boundary-differences supplies overlap-only rows and the nearest mention. Fact-neighbors supplies exact-mode mention spans by entity from the existing analysis. Results supplies entity-count checks, not proof of mention-inventory completeness. No live run, checkpoint, model, prepared-data tree, or other host is read."
+  },
+  "method": {
+    "population": "Non-empty subject/object rows with end_delta_bytes > 0 from the named saved boundary-differences artifact at steps 8286 and 8334. Each row is one saved slot draw; rows may repeat across slots and trajectories.",
+    "classes": "The reference owners are reconstructed entities whose exact-mode mention list contains the nearest_labelled_mention. Report owner_alternative_end (drawn end equals another reconstructed mention end of any reference owner), non_owner_end_only (no owner end match, but a non-owner mention end matches), and no_reconstructed_end. The primary signature counts a row once iff one reference owner has two distinct reconstructed mentions A and B with A.start == draw.start and B.end == draw.end. Mention inventory completeness is not assumed.",
+    "aggregation": "Report counts and per-document numerator/denominator separately for steps 8286 and 8334. For uncertainty, resample the 12 documents as clusters, 2,000 draws, splitmix64 seed 20261121. Report zero-denominator resamples; any undefined resample makes that step's interval unavailable. This is not repeated-training uncertainty.",
+    "limits": "This is observed boundary-pair compatibility against the reconstructed inventory, not causal evidence of training-time mention mixing, not a likelihood comparison, not a test of the start-conditioned end law, and not downstream F1 evidence. It does not conflate H001's inference-time top-512 coherent-span mixture with R01.",
+    "operational_guardrails": [
+      "Require the three registered hashes, document and entity-count checks, and a mapped reference. For each eligible row require actual overlap with the reference, draw.end > reference.end, and no exact drawn span in the reconstructed inventory; fail on inconsistency.",
+      "Report every document's numerator and denominator at both steps, including zeros. A zero step denominator yields a null share, null interval, and 2,000 undefined resamples; it is not an execution error. Any undefined resample invalidates that step's interval. If either interval is null, report both snapshots and return INCONCLUSIVE."
+    ]
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 5,
+      "cost_basis": "The saved analysis reports about 20 seconds for the 12-document CPU boundary analysis. This test adds only a scan of the named JSONL rows and a 2,000-draw bootstrap over 12 document clusters. Hash checks and analysis are inside a remote 14-minute timeout; the Bun/SSH command has a 15-minute timeout and an outer 19-minute kill deadline, including setup and local report writing.",
+      "command": "timeout -s KILL 19m bun experiments/tools/r01-a3-classification.mjs ENTRY 0 REPORTS_DIR",
+      "purpose": "Classify overshooting ends in the fixed 8286/8334 saved rows, including whether a distinct same-owner mention supplies both drawn boundaries, before any Design B build.",
+      "signature": [
+        {
+          "metric": "same_owner_distinct_mention_boundary_pair_share",
+          "direction": "up",
+          "min_effect": 0.5
+        }
+      ],
+      "guardrails": []
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification-critic review approved the fixed inputs, mechanism claim, zero-row handling, and layered 19/15/14-minute limits (review at 46a868c373; no run occurred). H115 remains withdrawn as collision history; criteria are unchanged."
+  },
+  "decision": null,
+  "contract": {
+    "D1": "Unchanged; the test reads saved output only.",
+    "D2": "Unchanged; the test introduces no support restriction.",
+    "D3": "Unchanged.",
+    "D4": "Unchanged.",
+    "D5": "Unchanged.",
+    "D6": "Unchanged.",
+    "D7": "Unchanged.",
+    "D8": "Unchanged.",
+    "D9": "No model likelihood is queried; this test does not establish the D9 endpoint-law signature.",
+    "D10": "The CPU analysis and its wall-clock limit are recorded; no training or GPU work is performed."
+  }
+}

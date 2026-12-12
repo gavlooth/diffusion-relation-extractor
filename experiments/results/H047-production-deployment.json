@@ -1,0 +1,116 @@
+{
+  "experiment": "H047-in-circuit-completion-prior",
+  "date": "2026-11-19",
+  "status": "deployed; H047 survived all five registered decide.mjs tests (ledger decision, commit 01bdc38)",
+  "decision": {
+    "by": "Main, under the owner's 2026-11-18 delegation of gain-versus-cost choices",
+    "owner_words": "you can make the desision on your own for the ROI and the model soundness",
+    "basis": "Against the frozen 7992 teacher: gold CE -3.854 [-8.381, +0.531] (not worse, not shown better), unlabelled-slot EMPTY share +0.0063 [+0.0049, +0.0077], -21.312 s [-23.655, -18.774] per update, peak memory equal to unchanged training. 8064 D9 F1 step 1 -> 12: count prior 0.2215 -> 0.3011, teacher 0.1767 -> 0.2825.",
+    "d1_d10": "No property weakened: the count prior only tilts the training completion law r(X); extraction, the circuit output and the diffusion state are unchanged. The emit offset is a fixed threshold on the circuit's own event-versus-EMPTY log odds (D8 unchanged)."
+  },
+  "source": {
+    "branch": "h047-production",
+    "commit": "6cd393979bbbca5628fac987561ce7dc2c245863",
+    "tree": "b0e8de114ff62807d1e4f3d0093c7fdcd573d2c4",
+    "composition": "true-soft-diffusion-implementation 37cd17f (includes 3243d3d, re-matched gold log-probability) + merge b9ad857 of in-circuit-prior 2cdef55 (H047; its 1f3ec6e restores crates/ to the 60ab81e runtime, so crates/ equal the tested 2cdef55 build) + 6cd3939 (emit offset).",
+    "src_difference_from_tested_2cdef55": "3243d3d (evaluator: re-matched gold log-probability), 5419dcc (diagnostic tests only), 6cd3939 (extraction emit offset). crates/, Cargo.toml and Cargo.lock are identical to 2cdef55.",
+    "frozen_teacher_code": "Never on this branch (a945044 is not an ancestor); nothing to remove from the source tree."
+  },
+  "emit_log_odds_offset": {
+    "value": -0.95,
+    "p_fact_threshold": 0.278885,
+    "config_key": "guidance.emit_log_odds_offset (default -0.95)",
+    "source": "experiments/results/emit-cutoff-sweep-20261118.json (commits 01d8920, 0626c0f)",
+    "scope": "Extraction selection at every call, the loss-attribution winners (loss_stages.rs) and the gold projection. Training targets, matching and losses do not read it.",
+    "reported_in": "Every eval_modes and production validation report (top-level emit_log_odds_offset)."
+  },
+  "deployment_root": "/home/christos/dre-scratch/h047-deployment-20261119",
+  "build": {
+    "source": "deployment_root/source: git clone --no-hardlinks of the Spark repo, h047-production fetched from a bundle, clean at 6cd3939",
+    "target": "deployment_root/target: cp -a of the tested H047 build target (no links to it)",
+    "command": "taskset -c 0-4,10-14 nice -n 15 cargo build --locked --release --features cuda -j 10 -v --bin prod_train --bin migrate_soft_diffusion --bin eval_modes --bin extract --bin fit_completion_prior",
+    "seconds": 1640,
+    "binaries_copied": "deployment_root/bin, mode 0555"
+  },
+  "binaries": {
+    "prod_train": "9825f15c3869338e40c2f80e12024b575bfd5af39a166d9eef0de8ebdf27bc44",
+    "eval_modes": "a21d705d37c1da3663ebac03822b2b6d4e2b20ba65978eee50bef9333ccc3035",
+    "extract": "6b3dce3f62fe28690bb6af1294a9d4d7d5b11ecd84d667048b754cf38edca0c2",
+    "migrate_soft_diffusion": "f290d926e723954f99646c8d05ba5daa4f4a7665e2983d17f63d273d7698cdf3",
+    "fit_completion_prior": "cc8b687bed73c02f3f3113c832c05323bb897009bad7a5a1c50a9ac81a6c2daf"
+  },
+  "start": {
+    "chosen": "Copy of the H047 treatment probe's own 8064 endpoint, the tested configuration itself.",
+    "source": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/test-3/treatment/probe-UmPNs7/latest",
+    "source_manifest_sha256": "5f97117d37b71b8cb09eabaf04f237a15679f8f0145c8ca5b1fce78f7930d39e",
+    "model_sha256": "c9bbbea9c2936f9d91e8e0662202074bf1eeb4a13b181b27f3728a176fc398bf",
+    "completion_prior_sha256": "571f16160b84162e9bddf1fe41656950dc859ca7a6ea40539e310f6ff472f261",
+    "prior_fit": "Registered fit at 7992 (test 0: completion-prior-eval.mjs --phase fit --law count_prior_mlp_v1, published start-7992-prior, completion_prior.json b2968256...), then trained in-run by Adam over the 72 H047 updates 7993-8064. No new fit: the treatment never refit.",
+    "copy": "cp -a --no-preserve=links; every manifest member verified",
+    "config_change": "guidance.emit_log_odds_offset -0.95 inserted after max_total_assignments (config 36e56f91... -> 4e1cbb4b...); manifest row updated; copied manifest 0f2e591f...",
+    "difference_from_alternatives": "H047 was never tested from a teacher-trained checkpoint, and a fresh fit on production's teacher-trained latest would also be untested. Production's 99 teacher updates 8065-8163 are not carried; the teacher run's step-12 validation F1 (emit offset 0) had not improved over them: 30.8% at 7992, 29.9% at 8064, 24.0% at 8088, 27.8% at 8112, 29.5% at 8136 and 8160 (its best was 36.2% at 8016). The run re-reads batches from 8065 in the same order (8065-8088 have the same logical document counts as the teacher run)."
+  },
+  "run": {
+    "directory": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261119-6cd3939-h047-from8064-20261118T223609Z",
+    "options_sha256": "55777f307f5aac67db1837df3837f63b41ddd6d9c4f8e07fde5a2e277b6dca38",
+    "options_change": "Production options with only output changed (runner.mjs probeOptions); equal to the probe's recorded options apart from output and eval_interval (24, production cadence).",
+    "receipt_sha256": "b901f28798d13e3ff38f5840088c179db0bddb597f6045a2d6b42c3742ef19a1",
+    "guard": "diffusion-production-guard.mjs --verify-only GUARD_OK before the stop, after installing, and as the unit's ExecCondition."
+  },
+  "unit": {
+    "name": "dre-shared-scorer-20261101.service",
+    "unit_sha256": "2958d6be5259c5449e48ad1bc668450d2b4c6105787347c73720c32941d22b94",
+    "changes": "Paths moved from the frozen-teacher deployment and run to deployment_root and the new run; receipt hash updated; Environment=DRE_COMPLETION_TEACHER removed. Heartbeat and scheduled40 units point at the new run and source; scheduled40 evaluator is deployment_root/bin/eval_modes. Drop-in fast-cores.conf unchanged.",
+    "units_before": "deployment_root/units-before (teacher units, sha256 96b633c6..., 108303b6..., 135b64e4...)"
+  },
+  "switch": {
+    "script": "deployment_root/switch.sh (detached with setsid, own runner.lock, hashes recorded before the stop, step lines counted after the stop, one flag-guarded trap restoring the teacher units on failure)",
+    "status_sha256": "5672b124684de3c2e11230d86acc6b779a7a3f7d40e1fa90e80882a4475b25f6",
+    "teacher_stopped": "2026-11-18T23:37:21+01:00, saved next step 8163, latest manifest a99ab7bf7f823ed748832e6c3be3ee7800b2ec2f44c5766a6ecadfe11fa48d2a",
+    "new_started": "2026-11-18T23:37:43+01:00, pid 1690429, exe deployment_root/bin/prod_train 9825f15c..., no DRE_COMPLETION_TEACHER in its environment",
+    "pause_seconds": 45,
+    "result": "PASS at 2026-11-19T00:30:45+01:00; runner.lock released; timers active; NRestarts 0",
+    "scripts_sha256": {
+      "build.sh": "2dc898b0dd3a0a76ab887bc5f2fd30370d5e21a398892a20826a585a099c1cb4",
+      "prepare.mjs": "0b02bbc1d2d79114efe220d2a65a2fc0f1305e969776fad79843b826d9538443",
+      "switch.sh": "019cd5659937692f7075eb87ac975ce36b0b6a4bd92ea9bb16fa0e31b155ed7f"
+    }
+  },
+  "first_updates": {
+    "8065": {"loss": 3028.5510951280594, "gradient_norm": 9810.478887393825, "seconds": 281.930549491, "logical_documents": 17},
+    "8066": {"loss": 2241.8526611328125, "gradient_norm": 14284.886558877533, "seconds": 115.141585844, "logical_documents": 17},
+    "reference": "Teacher run on the same batches: 8065 loss 3196.24 (gradient 12842.08), 8066 loss 2434.58 (9750.83); same logical documents and learning rate."
+  },
+  "cost_8065_8088": {
+    "updates": 24,
+    "seconds_per_update_mean": 109.073,
+    "teacher_run_same_batches_mean": 115.845,
+    "first_update_seconds_including_start": 281.931,
+    "peak_committed_cuda_bytes": 72871223296,
+    "teacher_run_same_batches_peak_committed_cuda_bytes": 79774605824,
+    "note": "One run per arm, read from the two runs' own step logs; no interval."
+  },
+  "first_validation": {
+    "step": 8088,
+    "documents": 54,
+    "canonical_document_clusters": 53,
+    "emit_log_odds_offset": -0.95,
+    "seconds": 303.512,
+    "selection_score": 0.25757575757575757,
+    "step_1": {"f1": 0.3103448275862069, "recall": 0.18815331010452963, "judged_only_precision": 0.8852459016393442, "fixed_target_gold_log_p": -6.753813007479787, "rematched_gold_log_p": -6.753813007479787, "emitted_facts_per_document": 11.962962962962964},
+    "step_12": {"f1": 0.29041095890410956, "recall": 0.18466898954703834, "judged_only_precision": 0.6794871794871795, "fixed_target_gold_log_p": -8.000267611253513, "rematched_gold_log_p": -7.183723943737962, "emitted_facts_per_document": 24.88888888888889},
+    "last_minus_first_ci95": {
+      "f1": [-0.019933868682097344, -0.08835829320247199, 0.0503828253277404],
+      "recall": [-0.0034843205574912883, -0.054545454545454536, 0.046925811057714414],
+      "judged_only_precision": [-0.20575872215216473, -0.3371172360248447, 0.0],
+      "fixed_target_gold_log_p": [-1.246454603773726, -1.6258806088558342, -0.8050787576416429],
+      "rematched_gold_log_p": [-0.42991093625817545, -0.7944896790678098, -0.05887178682714903]
+    },
+    "reading": "One checkpoint. With the emit offset on, refinement shows no F1 benefit at 8088 (step 12 doubles the emitted facts and lowers judged-only precision), and gold log-probability falls from step 1 to step 12 under both the fixed and the re-matched slots. This is the reported refinement defect, not hidden by the step-12 F1."
+  },
+  "kept_for_restoring": {
+    "frozen_teacher_deployment": "/home/christos/dre-scratch/frozen-teacher-deployment-20261118 (no file changed)",
+    "frozen_teacher_run": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261118-a945044-teacher7992-best7992-20261118T050535Z (latest next step 8163, manifest a99ab7bf...)",
+    "restore": "Install deployment_root/units-before into ~/.config/systemd/user, daemon-reload, start the service."
+  }
+}

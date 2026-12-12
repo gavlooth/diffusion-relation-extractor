@@ -1,0 +1,7 @@
+{
+  "test": 1,
+  "dump": "/home/christos/dre-scratch/experiments/work/h128-fresh-20261203T015404Z-1323811/replay/dump",
+  "dump_sha256_listing": "25897369648e9e26babb5e89d3439f3264d897680a4432048a7db5c2675b95a0",
+  "binaries": "748aa83849371333d7f6fb39b831df27b8bd04dfc74f0f7008b5fad18ea3d2de  library-tests\nc5f8a844aa5d5735e8a5dac676e63c524b1b4952fe71d28dd73ae3cf72683a11  relations-tests\n",
+  "sources": "pair-potential-through-the-chain e1b60e15 + timing fix (work tree)\n"
+}

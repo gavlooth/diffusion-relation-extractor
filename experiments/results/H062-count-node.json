@@ -1,0 +1,120 @@
+[
+  {
+    "id": "H062-count-node",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "cdb7a53810530a8dfe4aec90c94e9b858e37c4aa3bad2d4f89b5e209c5569d4d",
+    "n_documents": 89,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "completion:count_rps_strict",
+        "sources": [
+          "redfm",
+          "sredfm"
+        ],
+        "direction": "down",
+        "control": 8.465108167971428,
+        "treatment": 7.119479170181966,
+        "point_estimate": -1.3456289977894613,
+        "ci95": [
+          -2.88302420557752,
+          -0.060395023895941966
+        ],
+        "n_documents": 89,
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "completion:count_rps_strict",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_up",
+        "control": 5.025991457602329,
+        "treatment": 4.247785071894863,
+        "point_estimate": -0.7782063857074659,
+        "ci95": [
+          -1.5527732582597735,
+          -0.1231045589985554
+        ],
+        "n_documents": 22,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "completion:count_rps_strict",
+        "sources": [
+          "sredfm"
+        ],
+        "direction": "not_up",
+        "control": 9.594370371376204,
+        "treatment": 8.06242350096281,
+        "point_estimate": -1.5319468704133943,
+        "ci95": [
+          -3.546016862746677,
+          0.1049396284744982
+        ],
+        "n_documents": 67,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "completion:count_rps_strict_given_labels",
+        "sources": [
+          "redfm",
+          "sredfm"
+        ],
+        "direction": "not_up",
+        "control": 53.424962585831025,
+        "treatment": 42.27283284330434,
+        "point_estimate": -11.152129742526682,
+        "ci95": [
+          -15.211907306423802,
+          -7.162336966167302
+        ],
+        "n_documents": 89,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "2596df245bc9102b4740301d9ec21cb5a7de6c05",
+    "entry_sha256": "16fcb243b1ac247c69bc3d19664e9ae9de5122775553bab1f65aaa406de61ee6",
+    "report_inventory": {
+      "control": {
+        "sha256": "5e725f9816a418c86ba0b1fb8959af81453af8b1d4ce634ceb84a8783b9c337b",
+        "evaluator_sha256": "dc8143b104e6ba0345ff5a0ce6d3aa07972fe18863666c05cc7816d05192b929",
+        "model_sha256": "e29f03c87c7dd0196a394e09e94856764b7997b9037db4d9705c841dbf0ab833",
+        "cohort_sha256": "cdb7a53810530a8dfe4aec90c94e9b858e37c4aa3bad2d4f89b5e209c5569d4d"
+      },
+      "treatment": {
+        "sha256": "89a13dd6a9bda81e19589032c51e64bc75301b4f0447d1af317dc8f5c422f956",
+        "evaluator_sha256": "dc8143b104e6ba0345ff5a0ce6d3aa07972fe18863666c05cc7816d05192b929",
+        "model_sha256": "4d913fc2d4ef80c31ca6c7a0415b2347eacc7452f0d4dee10e3b9deacb9690e8",
+        "cohort_sha256": "cdb7a53810530a8dfe4aec90c94e9b858e37c4aa3bad2d4f89b5e209c5569d4d"
+      }
+    },
+    "reports": {
+      "control": "/home/heefoo/Documents/code/dre-count-node/experiments/results/H062/H062-tier1-source_only_nb.json",
+      "treatment": "/home/heefoo/Documents/code/dre-count-node/experiments/results/H062/H062-tier1-cheap_document_nb.json"
+    },
+    "decided_at": "2026-11-23T05:51:17.802Z"
+  }
+]

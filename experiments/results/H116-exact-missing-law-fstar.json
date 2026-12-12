@@ -1,0 +1,107 @@
+{
+  "id": "H116-exact-missing-law-fstar",
+  "test_index": 0,
+  "executed_at": "2026-11-28T18:38:59Z",
+  "verdict": "KILLED",
+  "execution": {
+    "reviewed_source_commit": "a2302d1aafecec25082f3d2328187d4ce4c06fe3",
+    "branch": "r08-exact-missing-law",
+    "host_checkout": "/home/christos/dre-scratch/experiments/r08-exact-checkout-approved",
+    "private_output": "/home/christos/dre-scratch/private/r08-exact-run-20261128-h116-retry/H116-exact-missing-law-fstar/test-0/decision.json",
+    "runner_command": "env CUDA_VISIBLE_DEVICES= BURN_DEVICE=cpu DRE_EXPERIMENTS_ROOT=/home/christos/dre-scratch/private/r08-exact-run-20261128-h116-retry /home/christos/.bun/bin/bun experiments/tools/runner.mjs --batch experiments/tools/r08/batch.json",
+    "previous_attempts": [
+      "Default experiments root: runner refused before execution because the shared runner.lock was held; retried with a private CPU output root as required.",
+      "First private-root invocation stopped before parsing or replay because the inventory records paths with a leading './'; corrected that lookup normalization, re-reviewed, and reran."
+    ],
+    "device": "CPU only; no GPU or live trainer access",
+    "input_inventory_sha256": "1689885f222c3dab7c042f5cea69d622b9f4d1f383317e8f432a4b24500e7f7d",
+    "state_inventory_sha256": "8c5b6eb0b789316e7d89d0cefe582ddc9333bcdf75c06c4069034e7d9f79bd4b",
+    "states": 2011,
+    "canonical_documents": 12,
+    "document_tables": 44
+  },
+  "scope": "Fixed-state, one-step replay only. Exact F* integrates the saved q(m). Selected-cut utility is hypothetical E_q[F1(n_hat,c*,m)], not the utility of actual openings or gold F1. Statewise totals do not describe a counterfactual trajectory or multi-call cost.",
+  "trained_law": {
+    "statewise_mean_f_star": {
+      "four_draw": 0.9377406321765819,
+      "exact": 0.9231678128484835,
+      "exact_minus_four_draw_equal_document_mean": -0.01448245817133932,
+      "paired_document_bootstrap_95_percentile": [-0.017307367994382133, -0.011831622390630797]
+    },
+    "selected_cut_q_expected_f1_gain": {
+      "state_weighted_mean": -0.00031735913013239376,
+      "equal_document_mean": -0.00034639288709031337,
+      "paired_document_bootstrap_95_percentile": [-0.0007073976202729052, 0.000012161493375598793],
+      "documents": 12,
+      "resamples": 10000,
+      "seed": 539365672
+    },
+    "changed_state_decisions": {
+      "f_star": 2011,
+      "tail_cut": 403,
+      "raw_openings": 25,
+      "executed_openings": 25,
+      "next_level": 0,
+      "opening_kind": 3,
+      "stop_category": 0
+    },
+    "statewise_saved_openings_not_path_totals": {
+      "four_draw": 4342,
+      "exact": 4359,
+      "natural_stop_states": 176,
+      "call_cap_stop_states": 0,
+      "capacity_stop_states": 0,
+      "continue_states": 1835
+    }
+  },
+  "saved_h070_prior_diagnostic": {
+    "statewise_mean_f_star": {
+      "four_draw": 0.9375484042210397,
+      "exact": 0.9228846809756757,
+      "exact_minus_four_draw_equal_document_mean": -0.014577808938194622,
+      "paired_document_bootstrap_95_percentile": [-0.017518116815522355, -0.011804326334006738]
+    },
+    "selected_cut_q_expected_f1_gain": {
+      "state_weighted_mean": -0.00035118722344538777,
+      "equal_document_mean": -0.0003556060722214602,
+      "paired_document_bootstrap_95_percentile": [-0.0007405014104589215, 0.000012757726355902042],
+      "documents": 12,
+      "resamples": 10000,
+      "seed": 539365672
+    },
+    "changed_state_decisions": {
+      "f_star": 2011,
+      "tail_cut": 392,
+      "raw_openings": 22,
+      "executed_openings": 22,
+      "next_level": 0,
+      "opening_kind": 4,
+      "stop_category": 0
+    },
+    "statewise_saved_openings_not_path_totals": {
+      "four_draw": 4287,
+      "exact": 4305,
+      "natural_stop_states": 176,
+      "call_cap_stop_states": 0,
+      "capacity_stop_states": 0,
+      "continue_states": 1835
+    }
+  },
+  "cpu_cost": {
+    "timing_method": "Three arithmetic-only Bun passes after one warmup, over both laws and all 2,011 states per law. Total wall replay time includes inventory hashing, parsing, parity validation, bootstrap and benchmark; it is not production Rust inference latency.",
+    "law_support_range": [182, 257],
+    "f1_evaluations_per_pass": {
+      "four_draw": 3854512,
+      "exact": 231855872
+    },
+    "four_draw_f_star_ms": [5.791839999999979, 5.714992000000052, 5.656655999999998],
+    "exact_f_star_ms": [284.9355320000001, 282.99561800000015, 282.1268050000001],
+    "total_wall_replay_seconds": 1.66919379
+  },
+  "decision": "KILLED: exact c* changed saved states, but the selected-cut q-expected F1 paired 95% interval includes zero and its point estimate is negative. Exact F* was about 0.0145 lower than the four-draw estimate. The measured arithmetic pass was about 50x slower in Bun (about 60x more F1 evaluations). No R08 production implementation is warranted from this replay.",
+  "limitations": [
+    "The bootstrap covers canonical-document resampling only, not checkpoint, seed or run variation.",
+    "No gold F1, count calibration, output quality or efficacy was measured.",
+    "The one-step fixed-state replay does not estimate changes to later states, total extraction calls, throughput or production Rust latency."
+  ]
+}

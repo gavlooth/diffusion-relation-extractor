@@ -1,0 +1,9 @@
+{
+  "label": "start-first-soft-end 477dd086",
+  "form": "built",
+  "source": "/home/christos/dre-scratch/experiments/h135/bundle-10458-keyed",
+  "source_manifest": "84c77ae063b9b826b530842be79b30f51770995e694001600654b8362e3590e8",
+  "prod_train": "/home/christos/dre-scratch/experiments/work/h135-built-pkg/bin/prod_train",
+  "prod_train_sha256": "e20556586bde2b9e263c6003935b2a97043f12b829b05e9debc3919a5292d6fa",
+  "runs": "10459:plain tokens:plain"
+}

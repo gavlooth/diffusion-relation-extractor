@@ -1,0 +1,9 @@
+{
+  "label": "training-line-next 2e90cdd42a70",
+  "form": "head",
+  "processes": "a1 a2 a3 a4",
+  "bundle": "/home/christos/dre-scratch/experiments/dense-label-validation/bundle-a",
+  "manifest": "11ce37d702ffcfe467b5d701b01a335e50e33eb529d04dcf59216e4852addc7f",
+  "library_tests": "/home/christos/dre-scratch/experiments/next/bin/library-tests",
+  "library_tests_sha256": "2e90cdd42a701504519381d6d0c03535d9acb639f4d9a1d10e063a8b62ab0b64"
+}

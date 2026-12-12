@@ -1,0 +1,164 @@
+[
+  {
+    "id": "H055-labelling-model",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "ff284163a206d971489d23074735c6532684dee8da24b0c3acc9e0f0998b8940",
+    "n_documents": 230,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "completion:label_subset_log_p",
+        "sources": [
+          "sredfm"
+        ],
+        "direction": "up",
+        "control": -8.215816285447112,
+        "treatment": -6.0007601641309485,
+        "point_estimate": 2.215056121316163,
+        "ci95": [
+          1.862263520130454,
+          2.6130894231313393
+        ],
+        "n_documents": 180,
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "completion:label_count_nll",
+        "sources": [
+          "sredfm"
+        ],
+        "direction": "not_up",
+        "control": 2.190007041156107,
+        "treatment": 1.9936338454622484,
+        "point_estimate": -0.19637319569385858,
+        "ci95": [
+          -0.3636453643012474,
+          -0.038409474515995475
+        ],
+        "n_documents": 180,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "983f699519e06b0ea075094b3b71057b86ddc661",
+    "entry_sha256": "76e2fb0318fa93004a627f802c5fb891470d453c400738e759fe13ecd0b63921",
+    "report_inventory": {
+      "control": {
+        "sha256": "36a9f2fdd5309660131f5ee5ff76378ea8445e0c7f6bdefafc1f865c5fc1ac26",
+        "evaluator_sha256": "4beca00aedc7b2e8d8a43fb2182d4a59f3eafef0ed5260e972bcf9d2063cd6e3",
+        "model_sha256": "ef8e9f23fb5384ff8e117f04c32bf407b72d05de4ffcfee08fa92ad3513c0f0f",
+        "cohort_sha256": "ff284163a206d971489d23074735c6532684dee8da24b0c3acc9e0f0998b8940"
+      },
+      "treatment": {
+        "sha256": "a729ace91cc8ebb5d10dbdaaade71813e35333ec391d3903371ea722e66b4c85",
+        "evaluator_sha256": "4beca00aedc7b2e8d8a43fb2182d4a59f3eafef0ed5260e972bcf9d2063cd6e3",
+        "model_sha256": "ef8e9f23fb5384ff8e117f04c32bf407b72d05de4ffcfee08fa92ad3513c0f0f",
+        "cohort_sha256": "ff284163a206d971489d23074735c6532684dee8da24b0c3acc9e0f0998b8940"
+      }
+    },
+    "reports": {
+      "control": "/home/heefoo/Documents/code/dre-labelling-model/experiments/results/H055-thinning-control.json",
+      "treatment": "/home/heefoo/Documents/code/dre-labelling-model/experiments/results/H055-thinning-treatment.json"
+    },
+    "decided_at": "2026-11-22T02:42:50.408Z"
+  },
+  {
+    "id": "H055-labelling-model",
+    "test_index": 1,
+    "tier": 1,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] completion:label_subset_log_p: 95% CI does not exclude zero in the predicted direction"
+    ],
+    "cohort_sha256": "ff284163a206d971489d23074735c6532684dee8da24b0c3acc9e0f0998b8940",
+    "n_documents": 230,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "completion:label_subset_log_p",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "up",
+        "control": -4.965442748525527,
+        "treatment": -4.872111569329238,
+        "point_estimate": 0.09333117919628897,
+        "ci95": [
+          -0.4382963960816781,
+          0.5790499417230076
+        ],
+        "n_documents": 50,
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction"
+        ]
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "completion:label_count_nll",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_up",
+        "control": 2.1128560493121804,
+        "treatment": 2.082292459118471,
+        "point_estimate": -0.030563590193709356,
+        "ci95": [
+          -0.31562718656139077,
+          0.25441717929567803
+        ],
+        "n_documents": 50,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "983f699519e06b0ea075094b3b71057b86ddc661",
+    "entry_sha256": "76e2fb0318fa93004a627f802c5fb891470d453c400738e759fe13ecd0b63921",
+    "report_inventory": {
+      "control": {
+        "sha256": "36a9f2fdd5309660131f5ee5ff76378ea8445e0c7f6bdefafc1f865c5fc1ac26",
+        "evaluator_sha256": "4beca00aedc7b2e8d8a43fb2182d4a59f3eafef0ed5260e972bcf9d2063cd6e3",
+        "model_sha256": "ef8e9f23fb5384ff8e117f04c32bf407b72d05de4ffcfee08fa92ad3513c0f0f",
+        "cohort_sha256": "ff284163a206d971489d23074735c6532684dee8da24b0c3acc9e0f0998b8940"
+      },
+      "treatment": {
+        "sha256": "a729ace91cc8ebb5d10dbdaaade71813e35333ec391d3903371ea722e66b4c85",
+        "evaluator_sha256": "4beca00aedc7b2e8d8a43fb2182d4a59f3eafef0ed5260e972bcf9d2063cd6e3",
+        "model_sha256": "ef8e9f23fb5384ff8e117f04c32bf407b72d05de4ffcfee08fa92ad3513c0f0f",
+        "cohort_sha256": "ff284163a206d971489d23074735c6532684dee8da24b0c3acc9e0f0998b8940"
+      }
+    },
+    "reports": {
+      "control": "/home/heefoo/Documents/code/dre-labelling-model/experiments/results/H055-thinning-control.json",
+      "treatment": "/home/heefoo/Documents/code/dre-labelling-model/experiments/results/H055-thinning-treatment.json"
+    },
+    "decided_at": "2026-11-22T02:42:50.444Z"
+  }
+]

@@ -1,0 +1,480 @@
+{
+ "quantity": "births per trajectory on the same recorded states, zero residual minus trained, slots per document",
+ "note": "descriptive; the zero-residual number is what that law would open on the trained path's states, not the length of a zero-residual trajectory",
+ "bootstrap": {
+  "resamples": 2000,
+  "seed": 20261106,
+  "unit": "canonical_document",
+  "interval": "percentile"
+ },
+ "window": {
+  "steps": [
+   8094,
+   8106,
+   8118,
+   8130,
+   8142,
+   8154,
+   8166
+  ],
+  "estimate": -0.21577380952380917,
+  "ci95": [
+   -0.3571428571428565,
+   -0.08184523809523798
+  ],
+  "documents": 12,
+  "per_document": [
+   {
+    "index": 2,
+    "tables": 2,
+    "trained": 8.5,
+    "zero": 8.5,
+    "difference": 0
+   },
+   {
+    "index": 3,
+    "tables": 2,
+    "trained": 6.875,
+    "zero": 6.875,
+    "difference": 0
+   },
+   {
+    "index": 4,
+    "tables": 7,
+    "trained": 12.964285714285714,
+    "zero": 12.857142857142858,
+    "difference": -0.10714285714285587
+   },
+   {
+    "index": 5,
+    "tables": 2,
+    "trained": 12.375,
+    "zero": 12.375,
+    "difference": 0
+   },
+   {
+    "index": 6,
+    "tables": 2,
+    "trained": 17.75,
+    "zero": 17.75,
+    "difference": 0
+   },
+   {
+    "index": 14,
+    "tables": 2,
+    "trained": 6,
+    "zero": 6,
+    "difference": 0
+   },
+   {
+    "index": 16,
+    "tables": 7,
+    "trained": 32.17857142857143,
+    "zero": 31.571428571428573,
+    "difference": -0.6071428571428577
+   },
+   {
+    "index": 17,
+    "tables": 7,
+    "trained": 29.035714285714285,
+    "zero": 28.642857142857142,
+    "difference": -0.39285714285714235
+   },
+   {
+    "index": 18,
+    "tables": 7,
+    "trained": 27.428571428571427,
+    "zero": 26.821428571428573,
+    "difference": -0.6071428571428541
+   },
+   {
+    "index": 26,
+    "tables": 2,
+    "trained": 64.625,
+    "zero": 64.125,
+    "difference": -0.5
+   },
+   {
+    "index": 29,
+    "tables": 2,
+    "trained": 39.75,
+    "zero": 39.375,
+    "difference": -0.375
+   },
+   {
+    "index": 34,
+    "tables": 2,
+    "trained": 31.25,
+    "zero": 31.25,
+    "difference": 0
+   }
+  ]
+ },
+ "by_step": [
+  {
+   "step": 8094,
+   "documents": 12,
+   "estimate": 0,
+   "ci95": [
+    0,
+    0
+   ],
+   "per_document": [
+    {
+     "index": 2,
+     "tables": 1,
+     "trained": 8,
+     "zero": 8,
+     "difference": 0
+    },
+    {
+     "index": 3,
+     "tables": 1,
+     "trained": 6.75,
+     "zero": 6.75,
+     "difference": 0
+    },
+    {
+     "index": 4,
+     "tables": 1,
+     "trained": 11,
+     "zero": 11,
+     "difference": 0
+    },
+    {
+     "index": 5,
+     "tables": 1,
+     "trained": 10.75,
+     "zero": 10.75,
+     "difference": 0
+    },
+    {
+     "index": 6,
+     "tables": 1,
+     "trained": 15.5,
+     "zero": 15.5,
+     "difference": 0
+    },
+    {
+     "index": 14,
+     "tables": 1,
+     "trained": 6,
+     "zero": 6,
+     "difference": 0
+    },
+    {
+     "index": 16,
+     "tables": 1,
+     "trained": 20,
+     "zero": 20,
+     "difference": 0
+    },
+    {
+     "index": 17,
+     "tables": 1,
+     "trained": 19.75,
+     "zero": 19.75,
+     "difference": 0
+    },
+    {
+     "index": 18,
+     "tables": 1,
+     "trained": 22.5,
+     "zero": 22.5,
+     "difference": 0
+    },
+    {
+     "index": 26,
+     "tables": 1,
+     "trained": 54.25,
+     "zero": 54.25,
+     "difference": 0
+    },
+    {
+     "index": 29,
+     "tables": 1,
+     "trained": 36.75,
+     "zero": 36.75,
+     "difference": 0
+    },
+    {
+     "index": 34,
+     "tables": 1,
+     "trained": 30.5,
+     "zero": 30.5,
+     "difference": 0
+    }
+   ]
+  },
+  {
+   "step": 8106,
+   "documents": 4,
+   "estimate": 0,
+   "per_document": [
+    {
+     "index": 4,
+     "tables": 1,
+     "trained": 13,
+     "zero": 13,
+     "difference": 0
+    },
+    {
+     "index": 16,
+     "tables": 1,
+     "trained": 34,
+     "zero": 34,
+     "difference": 0
+    },
+    {
+     "index": 17,
+     "tables": 1,
+     "trained": 37.75,
+     "zero": 37.75,
+     "difference": 0
+    },
+    {
+     "index": 18,
+     "tables": 1,
+     "trained": 27,
+     "zero": 27,
+     "difference": 0
+    }
+   ]
+  },
+  {
+   "step": 8118,
+   "documents": 4,
+   "estimate": -0.25,
+   "per_document": [
+    {
+     "index": 4,
+     "tables": 1,
+     "trained": 13,
+     "zero": 13,
+     "difference": 0
+    },
+    {
+     "index": 16,
+     "tables": 1,
+     "trained": 31.25,
+     "zero": 30.75,
+     "difference": -0.5
+    },
+    {
+     "index": 17,
+     "tables": 1,
+     "trained": 31,
+     "zero": 30.75,
+     "difference": -0.25
+    },
+    {
+     "index": 18,
+     "tables": 1,
+     "trained": 27,
+     "zero": 26.75,
+     "difference": -0.25
+    }
+   ]
+  },
+  {
+   "step": 8130,
+   "documents": 4,
+   "estimate": -0.5,
+   "per_document": [
+    {
+     "index": 4,
+     "tables": 1,
+     "trained": 13,
+     "zero": 13,
+     "difference": 0
+    },
+    {
+     "index": 16,
+     "tables": 1,
+     "trained": 37.25,
+     "zero": 36.5,
+     "difference": -0.75
+    },
+    {
+     "index": 17,
+     "tables": 1,
+     "trained": 33.5,
+     "zero": 32.25,
+     "difference": -1.25
+    },
+    {
+     "index": 18,
+     "tables": 1,
+     "trained": 27,
+     "zero": 27,
+     "difference": 0
+    }
+   ]
+  },
+  {
+   "step": 8142,
+   "documents": 12,
+   "estimate": -0.3958333333333333,
+   "ci95": [
+    -0.6458333333333334,
+    -0.14583333333333334
+   ],
+   "per_document": [
+    {
+     "index": 2,
+     "tables": 1,
+     "trained": 9,
+     "zero": 9,
+     "difference": 0
+    },
+    {
+     "index": 3,
+     "tables": 1,
+     "trained": 7,
+     "zero": 7,
+     "difference": 0
+    },
+    {
+     "index": 4,
+     "tables": 1,
+     "trained": 13,
+     "zero": 13,
+     "difference": 0
+    },
+    {
+     "index": 5,
+     "tables": 1,
+     "trained": 14,
+     "zero": 14,
+     "difference": 0
+    },
+    {
+     "index": 6,
+     "tables": 1,
+     "trained": 20,
+     "zero": 20,
+     "difference": 0
+    },
+    {
+     "index": 14,
+     "tables": 1,
+     "trained": 6,
+     "zero": 6,
+     "difference": 0
+    },
+    {
+     "index": 16,
+     "tables": 1,
+     "trained": 33.5,
+     "zero": 32.5,
+     "difference": -1
+    },
+    {
+     "index": 17,
+     "tables": 1,
+     "trained": 32.5,
+     "zero": 31.5,
+     "difference": -1
+    },
+    {
+     "index": 18,
+     "tables": 1,
+     "trained": 28,
+     "zero": 27,
+     "difference": -1
+    },
+    {
+     "index": 26,
+     "tables": 1,
+     "trained": 75,
+     "zero": 74,
+     "difference": -1
+    },
+    {
+     "index": 29,
+     "tables": 1,
+     "trained": 42.75,
+     "zero": 42,
+     "difference": -0.75
+    },
+    {
+     "index": 34,
+     "tables": 1,
+     "trained": 32,
+     "zero": 32,
+     "difference": 0
+    }
+   ]
+  },
+  {
+   "step": 8154,
+   "documents": 4,
+   "estimate": -0.5625,
+   "per_document": [
+    {
+     "index": 4,
+     "tables": 1,
+     "trained": 14,
+     "zero": 13.25,
+     "difference": -0.75
+    },
+    {
+     "index": 16,
+     "tables": 1,
+     "trained": 32.25,
+     "zero": 31.5,
+     "difference": -0.75
+    },
+    {
+     "index": 17,
+     "tables": 1,
+     "trained": 22,
+     "zero": 21.75,
+     "difference": -0.25
+    },
+    {
+     "index": 18,
+     "tables": 1,
+     "trained": 29,
+     "zero": 28.5,
+     "difference": -0.5
+    }
+   ]
+  },
+  {
+   "step": 8166,
+   "documents": 4,
+   "estimate": -0.9375,
+   "per_document": [
+    {
+     "index": 4,
+     "tables": 1,
+     "trained": 13.75,
+     "zero": 13.75,
+     "difference": 0
+    },
+    {
+     "index": 16,
+     "tables": 1,
+     "trained": 37,
+     "zero": 35.75,
+     "difference": -1.25
+    },
+    {
+     "index": 17,
+     "tables": 1,
+     "trained": 26.75,
+     "zero": 26.75,
+     "difference": 0
+    },
+    {
+     "index": 18,
+     "tables": 1,
+     "trained": 31.5,
+     "zero": 29,
+     "difference": -2.5
+    }
+   ]
+  }
+ ]
+}

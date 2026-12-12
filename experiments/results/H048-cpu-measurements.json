@@ -1,0 +1,49 @@
+{
+  "kind": "H048 tier-1 measurements from saved outputs (CPU only, no model run)",
+  "date": "2026-11-18",
+  "tool": {"path": "experiments/tools/sparse-slots-measure.mjs", "sha256": "5d4713fa063ebdb5cb66513b5ce7316768a22a24370e5402c4cbbf720b15c8c5"},
+  "inputs": {
+    "validation_7992": {"what": "production validation record at step 7992 (54 documents, all 12 calls, selected-slot rows and fixed-target gold likelihood), extracted unchanged from the previous run's metrics.jsonl", "source": "dgx-christos:/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/metrics.jsonl (kind validation, step 7992)", "sha256": "fb5d080ae3f575f8864d8e8c9d3ece7e9d3d0a9eebb325903ecae921e167227f"},
+    "h047_counts": {"path": "experiments/results/H047-counts.json", "sha256": "0b27b41913b09cff78d95fe4173a468bbacc1eae8e7654d983a32bb7b76a9cd6"},
+    "redocred_counts": {"source": "dgx-christos:/home/christos/dre-scratch/in-circuit-prior-20261118/counts/redocred.json", "sha256": "356912be416d95345d8ce05c2b3811d018fb83b527b27299783f0ff8ca3b5463"},
+    "phases_teacher_run": {"source": "dgx-christos:/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261118-a945044-teacher7992-best7992-20261118T050535Z/run/{phases,metrics}.jsonl, updates 7993-8028 (read 2026-11-18 07:54, production binary a945044)", "output_sha256": "2b8c9a7fa90939e34e542447e0a5f72e2e0d96e4831630c1d507dd0ea98e1d45"},
+    "phases_previous_run": {"source": "dgx-christos:/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/{phases,metrics}.jsonl, updates 7924-8040", "output_sha256": "f1f5024d93d938b511f9da8c99e07d05b13b0051528ae334a264f03ad243893d"}
+  },
+  "slot_allocation_today": {
+    "rule": "Q_d = next_power_of_two(max(256, ceil(T_d/2))) slots per document (TripletDenoiserConfig::query_count), independent of content; physical rows are padded to the longest row's slot count (padding 16% of physical slots in updates 7924-8040).",
+    "redocred_train": {"documents": 3001, "slots_mean": 265.0, "facts_mean": 28.09, "facts_p90": 48, "facts_max": 142, "slots_per_fact": 9.43, "fact_share_of_slots_mean": 0.107},
+    "drift_cohort_partial_sources": {"documents": 573, "slots_mean": 270.3, "released_facts_mean": 2.02, "nb_expected_total_facts_mean": 14.66, "slots_per_expected_fact": 18.4, "model_7992_expected_positive_slots_mean": 11.62, "model_8160_expected_unknown_positives_mean": 254.8},
+    "native54_validation_7992": {"documents": 54, "slots": 15616, "slots_mean": 289.2, "gold_targets": 287, "slots_per_gold_fact": 54.4}
+  },
+  "slot_use_at_7992": {
+    "emitting_slots_per_document_by_call": [3.11, 3.13, 3.26, 3.52, 3.81, 4.37, 5.13, 6.33, 7.43, 8.96, 10.98, 13.06],
+    "emitting_share_of_slots_call1_call12": [0.0108, 0.0451],
+    "slots_emitting_at_any_call": {"count": 807, "share": 0.0517, "per_document_mean": 14.94, "per_document_p90": 26.7, "per_document_max": 44},
+    "logical_ids_used": "Of 807 slots that emit at any call, 777 have logical id below 80 (256-slot documents: ids 0-63 hold 619 of 646; 512-slot documents: ids 0-63 hold 138 of 161). Gold slots assigned by matching at call 1: 260 of 287 below id 64. Right-judged rows: 439 of 441 below id 64. The trained model already uses about the first 64 logical ids; the rest of the layout is computed and almost never used.",
+    "final_emitting_slots_by_first_emitting_call": {"1": 164, "2": 4, "3": 6, "4": 15, "5": 17, "6": 32, "7": 42, "8": 67, "9": 75, "10": 77, "11": 81, "12": 125},
+    "final_right_slots_by_first_emitting_call": {"1": 21, "2": 0, "3": 2, "4": 1, "5": 3, "6": 1, "7": 4, "8": 6, "9": 6, "10": 4, "11": 4, "12": 2},
+    "gold_triples_whose_best_slot_changes_across_calls": 121,
+    "missing_measurement": "Saved reports carry EMPTY probabilities only for emitting slots, so the number of near-certain EMPTY slots per call is not measurable from saved data. H048 test 0 records, for every computed slot and call, its EMPTY probability in bins; cost is a host readback of one value per slot per call inside the same cohort pass (no extra GPU pass)."
+  },
+  "training_cost_by_slots": {
+    "teacher_run_7993_8028": {"updates": 36, "seconds_mean": 147.3, "seconds_median": 113.6, "slots_per_update": 17650, "documents_per_update": 67.8, "fit": "seconds = 51.43 + 0.005434 * slots, R2 0.66", "slot_proportional_share_at_mean": 0.651,
+      "largest_phases_share_of_microbatch_wall": {"denoising_pass": 0.444, "denoising_pass.source_false": 0.202, "encoder.backward": 0.154, "completion_teacher.encoder": 0.153, "denoising_pass.clean_target": 0.153, "relation_encoder": 0.074, "training_prefix_step": 0.059, "step.backward": 0.054}},
+    "previous_run_7924_8040": {"updates": 117, "fit": "seconds = -18.2 + 0.0214 * slots, R2 0.47", "note": "Before about 7992 a slower build ran (28-35 s per 1000 slots against 5-6 s after); the denoising clean target then took 70% of microbatch wall. Not used for the forecast."}
+  },
+  "opened_slot_counts": {
+    "law": "feature-free Re-DocRED NB fit of H047 (CompletionPrior::initial): log mu = 0.8338 + 0.4415 log T, alpha 0.2482; opened = smallest n with P(N <= n) >= q (call 1, no fact known), plus F free slots, capped at Q_d.",
+    "drift_cohort_q0.9": {"opened_mean": 25.1, "p50": 23, "p90": 30.8, "share_of_layout": 0.093},
+    "drift_cohort_q0.99": {"opened_mean": 38.7, "share_of_layout": 0.143},
+    "redocred_call1": {
+      "q0.9_free4": {"opened_mean": 52.2, "share_of_layout": 0.197, "facts_without_slot_share": 0.029, "documents_with_unplaced_fact_share": 0.066, "unplaced_per_affected_document_mean": 12.4},
+      "q0.99_free4": {"opened_mean": 77.3, "share_of_layout": 0.292, "facts_without_slot_share": 0.003, "documents_with_unplaced_fact_share": 0.006},
+      "q0.5_free4": {"opened_mean": 29.6, "share_of_layout": 0.112, "facts_without_slot_share": 0.184, "documents_with_unplaced_fact_share": 0.378},
+      "note": "Capacity only, in-sample for a three-number fit: a fact counts as placed when opened slots outnumber facts, not when the circuit puts it in a slot."
+    }
+  },
+  "forecast": {
+    "status": "INFERENCE from the linear fits; not a measured speedup. Withdrawn as a premise after the H048 critic review (2026-11-18): per-update slots correlate 0.998 with documents, and with tokens and microbatches in the fit the slot coefficient is 0.00214 s/slot, not 0.00543; speed is judged only by H048 test 0's paired extraction seconds.",
+    "training": "With q0.9 and F=4 a training document opens about 30-55 of about 260 slots (12-20%). If the slot-proportional 65% of update time scales with opened slots, an update goes from 147 s to about 147*(0.35+0.65*0.16) = 67 s (-55%); the graph's slot-pair edges shrink quadratically, so the slot part may shrink more. Self-sampled unknown slots per update fall from about 16,000 to about 2,000.",
+    "extraction": "4.0 s per document at 7992 (216.0 s document seconds for 54 documents, 289 slots each). With 13-20% of slots opened and a slot-proportional share between 0.65 and 0.82, about 1.1-1.7 s per document. H048 test 0 measures it."
+  }
+}

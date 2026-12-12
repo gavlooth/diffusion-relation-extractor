@@ -1,0 +1,25 @@
+{
+  "documents": 16,
+  "kind": "mention_widths",
+  "labelled": 331,
+  "labelled_wider": 0,
+  "mentions": 447,
+  "per_shard": [
+    {
+      "documents": 16,
+      "labelled": 331,
+      "labelled_wider": 0,
+      "labelled_wider_widths": [],
+      "mentions": 447,
+      "path": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+      "seconds": 2.472078771,
+      "wider": 0,
+      "widest": 18
+    }
+  ],
+  "shards": 1,
+  "tokenizer": "/home/christos/dre-scratch/experiments/h135/widths-roster/train/latest/tokenizer.json",
+  "wider": 0,
+  "widest": 18,
+  "width": 28
+}

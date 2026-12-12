@@ -1,0 +1,388 @@
+[
+  {
+    "id": "H063-count-node-training",
+    "test_index": 0,
+    "tier": 3,
+    "verdict": "KILLED",
+    "reasons": [
+      "guardrails[2] completion:log10_label_probability: adverse effect exceeds tolerance and 95% CI excludes zero"
+    ],
+    "cohort_sha256": "89d1052e930f212e3290ca9bc31cb9b53e892885096bac01e32c7ea7cb6ec2b7",
+    "n_documents": 24,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "completion:log10_label_probability_given_strict",
+        "sources": [
+          "redfm",
+          "sredfm"
+        ],
+        "direction": "up",
+        "control": -15.304555699396657,
+        "treatment": -13.430112951315474,
+        "point_estimate": 1.874442748081183,
+        "ci95": [
+          0.897308993485305,
+          3.071666097099793
+        ],
+        "n_documents": 24,
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "completion:log10_label_probability_given_strict",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_down",
+        "control": -17.55132445215616,
+        "treatment": -13.42571140383069,
+        "point_estimate": 4.125613048325469,
+        "ci95": [
+          1.021627367904995,
+          7.2940952785973785
+        ],
+        "n_documents": 6,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "completion:log10_label_probability_given_strict",
+        "sources": [
+          "sredfm"
+        ],
+        "direction": "not_down",
+        "control": -14.555632781810155,
+        "treatment": -13.4315801338104,
+        "point_estimate": 1.124052647999756,
+        "ci95": [
+          0.5780693973405258,
+          1.6801745434282895
+        ],
+        "n_documents": 18,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "completion:log10_label_probability",
+        "sources": [
+          "redfm",
+          "sredfm"
+        ],
+        "direction": "not_down",
+        "control": -4.862951010064525,
+        "treatment": -5.221850630405437,
+        "point_estimate": -0.35889962034091205,
+        "ci95": [
+          -0.5730896535963076,
+          -0.15355480923807216
+        ],
+        "n_documents": 24,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      }
+    ],
+    "diagnostics": [
+      {
+        "metric": "completion:log10_label_ratio_at_strict",
+        "sources": [],
+        "direction": "diagnostic_only",
+        "control": -10.44160468933213,
+        "treatment": -8.208262320910034,
+        "point_estimate": 2.2333423684220968,
+        "ci95": [
+          1.233798670633449,
+          3.4245686951978764
+        ],
+        "n_documents": 24
+      }
+    ],
+    "entry_commit": "8b2cc8093ab486539bbd6a545596c068ab83099b",
+    "entry_sha256": "e498c4323379e5d00cb08370c5957a9730f8dd6b4697497a7fc520575af82a3f",
+    "report_inventory": {
+      "control": {
+        "sha256": "c522ad3106710653f77174fff95e9dc0d61669369174db658492032634477525",
+        "evaluator_sha256": "58b9aceb5ed66cd556eaac912adaabee088f20ef98717714a3b2246bd8b45724",
+        "model_sha256": "6a3ca19efa56191d2c32b7cda7cff531ba9a724d0aeeb4cd83e1cf56798fe1cf",
+        "cohort_sha256": "89d1052e930f212e3290ca9bc31cb9b53e892885096bac01e32c7ea7cb6ec2b7"
+      },
+      "treatment": {
+        "sha256": "62510b94fe9e7a02a9e4efc65ab1bed60ae4c37c20eea5b74ed279de05735079",
+        "evaluator_sha256": "58b9aceb5ed66cd556eaac912adaabee088f20ef98717714a3b2246bd8b45724",
+        "model_sha256": "3fa73594e756d05574764206a76920f3c31ec687fd45cfbe13c38f1e5c213510",
+        "cohort_sha256": "89d1052e930f212e3290ca9bc31cb9b53e892885096bac01e32c7ea7cb6ec2b7"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/count-node-run-1/decision-input/previous-reading.json",
+      "treatment": "/home/christos/dre-scratch/experiments/count-node-run-1/decision-input/current-reading.json"
+    },
+    "decided_at": "2026-11-23T15:43:16.483Z"
+  },
+  {
+    "id": "H063-count-node-training",
+    "test_index": 0,
+    "tier": 3,
+    "verdict": "KILLED",
+    "reasons": [
+      "guardrails[2] completion:log10_label_probability: adverse effect exceeds tolerance and 95% CI excludes zero"
+    ],
+    "cohort_sha256": "89d1052e930f212e3290ca9bc31cb9b53e892885096bac01e32c7ea7cb6ec2b7",
+    "n_documents": 24,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "completion:log10_label_probability_given_strict",
+        "sources": [
+          "redfm",
+          "sredfm"
+        ],
+        "direction": "up",
+        "control": -15.304555699396657,
+        "treatment": -13.430112951315474,
+        "point_estimate": 1.874442748081183,
+        "ci95": [
+          0.897308993485305,
+          3.071666097099793
+        ],
+        "n_documents": 24,
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "completion:log10_label_probability_given_strict",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_down",
+        "control": -17.55132445215616,
+        "treatment": -13.42571140383069,
+        "point_estimate": 4.125613048325469,
+        "ci95": [
+          1.021627367904995,
+          7.2940952785973785
+        ],
+        "n_documents": 6,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "completion:log10_label_probability_given_strict",
+        "sources": [
+          "sredfm"
+        ],
+        "direction": "not_down",
+        "control": -14.555632781810155,
+        "treatment": -13.4315801338104,
+        "point_estimate": 1.124052647999756,
+        "ci95": [
+          0.5780693973405258,
+          1.6801745434282895
+        ],
+        "n_documents": 18,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "completion:log10_label_probability",
+        "sources": [
+          "redfm",
+          "sredfm"
+        ],
+        "direction": "not_down",
+        "control": -4.862951010064525,
+        "treatment": -5.221850630405437,
+        "point_estimate": -0.35889962034091205,
+        "ci95": [
+          -0.5730896535963076,
+          -0.15355480923807216
+        ],
+        "n_documents": 24,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      }
+    ],
+    "diagnostics": [
+      {
+        "metric": "completion:log10_label_ratio_at_strict",
+        "sources": [],
+        "direction": "diagnostic_only",
+        "control": -10.44160468933213,
+        "treatment": -8.208262320910034,
+        "point_estimate": 2.2333423684220968,
+        "ci95": [
+          1.233798670633449,
+          3.4245686951978764
+        ],
+        "n_documents": 24
+      }
+    ],
+    "entry_commit": "8b2cc8093ab486539bbd6a545596c068ab83099b",
+    "entry_sha256": "e498c4323379e5d00cb08370c5957a9730f8dd6b4697497a7fc520575af82a3f",
+    "report_inventory": {
+      "control": {
+        "sha256": "c522ad3106710653f77174fff95e9dc0d61669369174db658492032634477525",
+        "evaluator_sha256": "58b9aceb5ed66cd556eaac912adaabee088f20ef98717714a3b2246bd8b45724",
+        "model_sha256": "6a3ca19efa56191d2c32b7cda7cff531ba9a724d0aeeb4cd83e1cf56798fe1cf",
+        "cohort_sha256": "89d1052e930f212e3290ca9bc31cb9b53e892885096bac01e32c7ea7cb6ec2b7"
+      },
+      "treatment": {
+        "sha256": "62510b94fe9e7a02a9e4efc65ab1bed60ae4c37c20eea5b74ed279de05735079",
+        "evaluator_sha256": "58b9aceb5ed66cd556eaac912adaabee088f20ef98717714a3b2246bd8b45724",
+        "model_sha256": "3fa73594e756d05574764206a76920f3c31ec687fd45cfbe13c38f1e5c213510",
+        "cohort_sha256": "89d1052e930f212e3290ca9bc31cb9b53e892885096bac01e32c7ea7cb6ec2b7"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/count-node-run-1/readings/reading-8064.json",
+      "treatment": "/home/christos/dre-scratch/experiments/count-node-run-1/decision-input/current-reading.json"
+    },
+    "decided_at": "2026-11-23T15:43:16.719Z"
+  },
+  {
+    "id": "H063-count-node-training",
+    "test_index": 1,
+    "tier": 3,
+    "verdict": "KILLED",
+    "reasons": [
+      "guardrails[0] tp: adverse effect exceeds tolerance and 95% CI excludes zero",
+      "guardrails[1] tp: adverse effect exceeds tolerance and 95% CI excludes zero"
+    ],
+    "cohort_sha256": "5d1f8379d64a1f2a7a4a6c1ab64292c23cadf2a362d59aecc3b1c224c75762bc",
+    "n_documents": 4,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [],
+    "guardrails": [
+      {
+        "metric": "tp",
+        "sources": [],
+        "direction": "not_down",
+        "control": 12,
+        "treatment": 1,
+        "point_estimate": -11,
+        "ci95": [
+          -18,
+          -4
+        ],
+        "n_documents": 4,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      },
+      {
+        "metric": "tp",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 10,
+        "treatment": 1,
+        "point_estimate": -9,
+        "ci95": [
+          -10,
+          -8
+        ],
+        "n_documents": 2,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      },
+      {
+        "metric": "decoded_label_shortfall",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 7.25,
+        "point_estimate": 7.25,
+        "ci95": [
+          0,
+          21.75
+        ],
+        "n_documents": 4,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "decoded_label_shortfall",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_up",
+        "control": 0,
+        "treatment": 14.5,
+        "point_estimate": 14.5,
+        "ci95": [
+          0,
+          29
+        ],
+        "n_documents": 2,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "8b2cc8093ab486539bbd6a545596c068ab83099b",
+    "entry_sha256": "e498c4323379e5d00cb08370c5957a9730f8dd6b4697497a7fc520575af82a3f",
+    "report_inventory": {
+      "control": {
+        "sha256": "41291157ecc18e34b626bfaa58d9e197b3c5e38db3c21448c2558e6d94c07224",
+        "evaluator_sha256": "7af0bb2154318f833b615cd9d691fd7fb544c4d90e4f532821c8cf4f2cf3480e",
+        "model_sha256": "c03b7092e7b6ed8e8c928f94a419794e9ba8895ab0bbf87b5601c62fef6ec7b8",
+        "cohort_sha256": "5d1f8379d64a1f2a7a4a6c1ab64292c23cadf2a362d59aecc3b1c224c75762bc"
+      },
+      "treatment": {
+        "sha256": "cddfd7d7f8b8702b66947eb6ae01bfc09fd1220b65bc840e8e6003ca933c81ae",
+        "evaluator_sha256": "7af0bb2154318f833b615cd9d691fd7fb544c4d90e4f532821c8cf4f2cf3480e",
+        "model_sha256": "3fa73594e756d05574764206a76920f3c31ec687fd45cfbe13c38f1e5c213510",
+        "cohort_sha256": "5d1f8379d64a1f2a7a4a6c1ab64292c23cadf2a362d59aecc3b1c224c75762bc"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/count-node-run-1/decision-input/native-8064.json",
+      "treatment": "/home/christos/dre-scratch/experiments/count-node-run-1/decision-input/native-current.json"
+    },
+    "decided_at": "2026-11-23T16:45:47.407Z"
+  }
+]

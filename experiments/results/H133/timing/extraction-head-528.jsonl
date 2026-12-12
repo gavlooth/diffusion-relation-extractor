@@ -1,0 +1,1 @@
+{"index":6,"mode":"proposed","code":0,"wall_seconds":72,"device_peak_mib":5849,"cost":{"setup_seconds":15.845277705,"seconds":71.193165368,"measurements":[{"id":"Song of Freedom","tokens":528,"calls":15,"seconds":55.343534522,"mode":"ProposedEntities","last_metrics":[0.0,1.0,17.0,0.0,0.0,0.0,0.1935483870967742,0.38461538461538464]}]}}

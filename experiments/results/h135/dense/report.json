@@ -1,0 +1,824 @@
+{
+ "entry": "H135-start-first-soft-end",
+ "documents": 16,
+ "checks": {
+  "built_documents_missing": [],
+  "head_documents_missing": [],
+  "head_against_launch_a": []
+ },
+ "head_reproduces_launch_a": true,
+ "first_call": {
+  "head": {
+   "right": 4,
+   "wrong": 5,
+   "missed": 649,
+   "f1": 0.012084592145015106
+  },
+  "built": {
+   "right": 12,
+   "wrong": 3,
+   "missed": 641,
+   "f1": 0.03592814371257485
+  }
+ },
+ "last_call": {
+  "head": {
+   "right": 54,
+   "wrong": 25,
+   "missed": 599,
+   "f1": 0.14754098360655737
+  },
+  "built": {
+   "right": 50,
+   "wrong": 40,
+   "missed": 603,
+   "f1": 0.13458950201884254
+  }
+ },
+ "intervals": {
+  "last_call": [
+   {
+    "metric": "judged_f1_last_call",
+    "call": "last",
+    "head": 0.14754098360655737,
+    "built": 0.13458950201884254,
+    "point_estimate": -0.012951481587714836,
+    "ci95": [
+     -0.06113024834288182,
+     0.033621373436760464
+    ],
+    "n_documents": 16
+   },
+   {
+    "metric": "distinct_judged_right_facts_last_call_per_document",
+    "call": "last",
+    "head": 54,
+    "built": 50,
+    "point_estimate": -4,
+    "ci95": [
+     -22,
+     15
+    ],
+    "n_documents": 16
+   }
+  ],
+  "first_call": [
+   {
+    "metric": "judged_f1",
+    "call": "first",
+    "head": 0.012084592145015106,
+    "built": 0.03592814371257485,
+    "point_estimate": 0.023843551567559743,
+    "ci95": [
+     0.007708892217514778,
+     0.04250211504379588
+    ],
+    "n_documents": 16
+   }
+  ],
+  "guardrail": {
+   "metric": "distinct_judged_wrong_minus_right_facts_last_call_per_document",
+   "call": "last",
+   "head": -29,
+   "built": -10,
+   "point_estimate": 19,
+   "ci95": [
+    -3,
+    41.024999999999864
+   ],
+   "n_documents": 16,
+   "tolerance": 0,
+   "failed": false
+  }
+ },
+ "spans": {
+  "head": {
+   "sides": 434,
+   "exact": 339,
+   "cross_mention": 71,
+   "reversed": 0,
+   "inexact_on_mention": 22,
+   "other": 2,
+   "unlabelled_start": 11,
+   "unlabelled_start_exact_end": 9,
+   "unlabelled_start_exact_end_rate": 0.8181818181818182
+  },
+  "built": {
+   "sides": 422,
+   "exact": 375,
+   "cross_mention": 18,
+   "reversed": 0,
+   "inexact_on_mention": 26,
+   "other": 3,
+   "unlabelled_start": 10,
+   "unlabelled_start_exact_end": 7,
+   "unlabelled_start_exact_end_rate": 0.7
+  }
+ },
+ "slots": {
+  "head": {
+   "terminal_slots": 2470,
+   "empty_share": 0.17165991902834007,
+   "duplicate_share_of_positive": 0.45943304007820135
+  },
+  "built": {
+   "terminal_slots": 2445,
+   "empty_share": 0.1738241308793456,
+   "duplicate_share_of_positive": 0.5910891089108911
+  }
+ },
+ "left_out_end_evidence_per_call": [
+  {
+   "call": 0,
+   "endpoint_fields": 0,
+   "estimated_ends": 0
+  },
+  {
+   "call": 1,
+   "endpoint_fields": 248,
+   "estimated_ends": 0
+  },
+  {
+   "call": 2,
+   "endpoint_fields": 726,
+   "estimated_ends": 0
+  },
+  {
+   "call": 3,
+   "endpoint_fields": 1595,
+   "estimated_ends": 0
+  },
+  {
+   "call": 4,
+   "endpoint_fields": 3188,
+   "estimated_ends": 0
+  },
+  {
+   "call": 5,
+   "endpoint_fields": 5956,
+   "estimated_ends": 0
+  },
+  {
+   "call": 6,
+   "endpoint_fields": 6840,
+   "estimated_ends": 0
+  },
+  {
+   "call": 7,
+   "endpoint_fields": 6911,
+   "estimated_ends": 0
+  },
+  {
+   "call": 8,
+   "endpoint_fields": 6601,
+   "estimated_ends": 0
+  },
+  {
+   "call": 9,
+   "endpoint_fields": 6195,
+   "estimated_ends": 0
+  },
+  {
+   "call": 10,
+   "endpoint_fields": 5348,
+   "estimated_ends": 0
+  },
+  {
+   "call": 11,
+   "endpoint_fields": 4439,
+   "estimated_ends": 0
+  },
+  {
+   "call": 12,
+   "endpoint_fields": 3285,
+   "estimated_ends": 0
+  },
+  {
+   "call": 13,
+   "endpoint_fields": 2446,
+   "estimated_ends": 0
+  },
+  {
+   "call": 14,
+   "endpoint_fields": 1586,
+   "estimated_ends": 0
+  },
+  {
+   "call": 15,
+   "endpoint_fields": 768,
+   "estimated_ends": 0
+  },
+  {
+   "call": 16,
+   "endpoint_fields": 373,
+   "estimated_ends": 0
+  },
+  {
+   "call": 17,
+   "endpoint_fields": 277,
+   "estimated_ends": 0
+  },
+  {
+   "call": 18,
+   "endpoint_fields": 138,
+   "estimated_ends": 0
+  },
+  {
+   "call": 19,
+   "endpoint_fields": 34,
+   "estimated_ends": 0
+  },
+  {
+   "call": 20,
+   "endpoint_fields": 34,
+   "estimated_ends": 0
+  },
+  {
+   "call": 21,
+   "endpoint_fields": 34,
+   "estimated_ends": 0
+  },
+  {
+   "call": 22,
+   "endpoint_fields": 34,
+   "estimated_ends": 0
+  },
+  {
+   "call": 23,
+   "endpoint_fields": 34,
+   "estimated_ends": 0
+  }
+ ],
+ "calls_and_seconds": {
+  "head": {
+   "calls": 242,
+   "seconds": 583.974697159
+  },
+  "built": {
+   "calls": 249,
+   "seconds": 1249.661792109
+  }
+ },
+ "per_document": [
+  {
+   "id": "Willi Schneider (skeleton racer)",
+   "index": 2,
+   "tokens": 255,
+   "head": {
+    "calls": 16,
+    "first": [
+     1,
+     0,
+     50
+    ],
+    "last": [
+     5,
+     5,
+     46
+    ],
+    "seconds": 46.010716098,
+    "wrong_minus_right": 0
+   },
+   "built": {
+    "calls": 16,
+    "first": [
+     1,
+     0,
+     50
+    ],
+    "last": [
+     2,
+     8,
+     49
+    ],
+    "seconds": 108.778149102,
+    "wrong_minus_right": 6
+   }
+  },
+  {
+   "id": "Ross Alger",
+   "index": 3,
+   "tokens": 318,
+   "head": {
+    "calls": 17,
+    "first": [
+     0,
+     1,
+     51
+    ],
+    "last": [
+     8,
+     2,
+     43
+    ],
+    "seconds": 46.497239817,
+    "wrong_minus_right": -6
+   },
+   "built": {
+    "calls": 19,
+    "first": [
+     0,
+     1,
+     51
+    ],
+    "last": [
+     4,
+     5,
+     47
+    ],
+    "seconds": 128.262937101,
+    "wrong_minus_right": 1
+   }
+  },
+  {
+   "id": "Ramey Idriss",
+   "index": 4,
+   "tokens": 326,
+   "head": {
+    "calls": 13,
+    "first": [
+     0,
+     0,
+     41
+    ],
+    "last": [
+     1,
+     2,
+     40
+    ],
+    "seconds": 26.567251348,
+    "wrong_minus_right": 1
+   },
+   "built": {
+    "calls": 13,
+    "first": [
+     1,
+     0,
+     40
+    ],
+    "last": [
+     2,
+     3,
+     39
+    ],
+    "seconds": 56.596260999,
+    "wrong_minus_right": 1
+   }
+  },
+  {
+   "id": "Mess of Blues (Jeff Healey album)",
+   "index": 5,
+   "tokens": 192,
+   "head": {
+    "calls": 19,
+    "first": [
+     0,
+     1,
+     18
+    ],
+    "last": [
+     5,
+     2,
+     13
+    ],
+    "seconds": 37.885211904,
+    "wrong_minus_right": -3
+   },
+   "built": {
+    "calls": 15,
+    "first": [
+     0,
+     1,
+     18
+    ],
+    "last": [
+     2,
+     1,
+     16
+    ],
+    "seconds": 63.373636624,
+    "wrong_minus_right": -1
+   }
+  },
+  {
+   "id": "Song of Freedom",
+   "index": 6,
+   "tokens": 528,
+   "head": {
+    "calls": 15,
+    "first": [
+     0,
+     1,
+     17
+    ],
+    "last": [
+     0,
+     1,
+     17
+    ],
+    "seconds": 49.514254684,
+    "wrong_minus_right": 1
+   },
+   "built": {
+    "calls": 14,
+    "first": [
+     0,
+     0,
+     17
+    ],
+    "last": [
+     0,
+     0,
+     17
+    ],
+    "seconds": 83.84250494,
+    "wrong_minus_right": 0
+   }
+  },
+  {
+   "id": "ELAM (Latin American School of Medicine) Cuba",
+   "index": 7,
+   "tokens": 330,
+   "head": {
+    "calls": 14,
+    "first": [
+     0,
+     0,
+     33
+    ],
+    "last": [
+     0,
+     0,
+     33
+    ],
+    "seconds": 37.06705066,
+    "wrong_minus_right": 0
+   },
+   "built": {
+    "calls": 16,
+    "first": [
+     1,
+     0,
+     32
+    ],
+    "last": [
+     0,
+     0,
+     33
+    ],
+    "seconds": 86.340077967,
+    "wrong_minus_right": 0
+   }
+  },
+  {
+   "id": "ROKETSAN",
+   "index": 8,
+   "tokens": 320,
+   "head": {
+    "calls": 14,
+    "first": [
+     1,
+     0,
+     38
+    ],
+    "last": [
+     2,
+     2,
+     37
+    ],
+    "seconds": 26.430267459,
+    "wrong_minus_right": 0
+   },
+   "built": {
+    "calls": 12,
+    "first": [
+     1,
+     0,
+     38
+    ],
+    "last": [
+     4,
+     3,
+     35
+    ],
+    "seconds": 48.982927378,
+    "wrong_minus_right": -1
+   }
+  },
+  {
+   "id": "Soccer Academy",
+   "index": 9,
+   "tokens": 231,
+   "head": {
+    "calls": 12,
+    "first": [
+     0,
+     0,
+     15
+    ],
+    "last": [
+     1,
+     0,
+     14
+    ],
+    "seconds": 16.91602204,
+    "wrong_minus_right": -1
+   },
+   "built": {
+    "calls": 14,
+    "first": [
+     0,
+     0,
+     15
+    ],
+    "last": [
+     1,
+     4,
+     14
+    ],
+    "seconds": 40.847693462,
+    "wrong_minus_right": 3
+   }
+  },
+  {
+   "id": "The Sacramento Bee",
+   "index": 10,
+   "tokens": 206,
+   "head": {
+    "calls": 15,
+    "first": [
+     0,
+     1,
+     48
+    ],
+    "last": [
+     8,
+     0,
+     40
+    ],
+    "seconds": 42.153694982,
+    "wrong_minus_right": -8
+   },
+   "built": {
+    "calls": 18,
+    "first": [
+     1,
+     0,
+     47
+    ],
+    "last": [
+     7,
+     0,
+     41
+    ],
+    "seconds": 91.696465233,
+    "wrong_minus_right": -7
+   }
+  },
+  {
+   "id": "Cambodia–Vietnam Friendship Monument",
+   "index": 11,
+   "tokens": 279,
+   "head": {
+    "calls": 13,
+    "first": [
+     1,
+     0,
+     35
+    ],
+    "last": [
+     3,
+     4,
+     33
+    ],
+    "seconds": 31.113015182,
+    "wrong_minus_right": 1
+   },
+   "built": {
+    "calls": 17,
+    "first": [
+     1,
+     0,
+     35
+    ],
+    "last": [
+     4,
+     5,
+     32
+    ],
+    "seconds": 88.558802977,
+    "wrong_minus_right": 1
+   }
+  },
+  {
+   "id": "Mola di Bari",
+   "index": 12,
+   "tokens": 387,
+   "head": {
+    "calls": 14,
+    "first": [
+     0,
+     1,
+     52
+    ],
+    "last": [
+     2,
+     3,
+     50
+    ],
+    "seconds": 42.513170913,
+    "wrong_minus_right": 1
+   },
+   "built": {
+    "calls": 15,
+    "first": [
+     1,
+     0,
+     51
+    ],
+    "last": [
+     4,
+     3,
+     48
+    ],
+    "seconds": 95.06596572,
+    "wrong_minus_right": -1
+   }
+  },
+  {
+   "id": "Paul Desmarais Jr.",
+   "index": 13,
+   "tokens": 258,
+   "head": {
+    "calls": 13,
+    "first": [
+     0,
+     0,
+     70
+    ],
+    "last": [
+     3,
+     0,
+     67
+    ],
+    "seconds": 25.605876959,
+    "wrong_minus_right": -3
+   },
+   "built": {
+    "calls": 14,
+    "first": [
+     0,
+     1,
+     70
+    ],
+    "last": [
+     9,
+     2,
+     61
+    ],
+    "seconds": 59.020282803,
+    "wrong_minus_right": -7
+   }
+  },
+  {
+   "id": "Westmere, New York",
+   "index": 14,
+   "tokens": 214,
+   "head": {
+    "calls": 24,
+    "first": [
+     0,
+     0,
+     41
+    ],
+    "last": [
+     6,
+     0,
+     35
+    ],
+    "seconds": 42.922776747,
+    "wrong_minus_right": -6
+   },
+   "built": {
+    "calls": 24,
+    "first": [
+     2,
+     0,
+     39
+    ],
+    "last": [
+     3,
+     1,
+     38
+    ],
+    "seconds": 93.260303292,
+    "wrong_minus_right": -2
+   }
+  },
+  {
+   "id": "Edward Rowan Finnegan",
+   "index": 15,
+   "tokens": 349,
+   "head": {
+    "calls": 15,
+    "first": [
+     0,
+     0,
+     50
+    ],
+    "last": [
+     3,
+     2,
+     47
+    ],
+    "seconds": 46.048178291,
+    "wrong_minus_right": -1
+   },
+   "built": {
+    "calls": 13,
+    "first": [
+     0,
+     0,
+     50
+    ],
+    "last": [
+     2,
+     3,
+     48
+    ],
+    "seconds": 61.401386058,
+    "wrong_minus_right": 1
+   }
+  },
+  {
+   "id": "Eivind Bolle",
+   "index": 16,
+   "tokens": 261,
+   "head": {
+    "calls": 16,
+    "first": [
+     0,
+     0,
+     36
+    ],
+    "last": [
+     2,
+     1,
+     34
+    ],
+    "seconds": 43.080488316,
+    "wrong_minus_right": -1
+   },
+   "built": {
+    "calls": 15,
+    "first": [
+     2,
+     0,
+     34
+    ],
+    "last": [
+     0,
+     1,
+     36
+    ],
+    "seconds": 84.056415334,
+    "wrong_minus_right": 1
+   }
+  },
+  {
+   "id": "Foix (river)",
+   "index": 17,
+   "tokens": 254,
+   "head": {
+    "calls": 12,
+    "first": [
+     1,
+     0,
+     54
+    ],
+    "last": [
+     5,
+     1,
+     50
+    ],
+    "seconds": 23.649481759,
+    "wrong_minus_right": -4
+   },
+   "built": {
+    "calls": 14,
+    "first": [
+     1,
+     0,
+     54
+    ],
+    "last": [
+     6,
+     1,
+     49
+    ],
+    "seconds": 59.577983119,
+    "wrong_minus_right": -5
+   }
+  }
+ ]
+}

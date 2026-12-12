@@ -1,0 +1,116 @@
+{
+  "pin": {
+    "label": "h133",
+    "source": "/home/christos/dre-scratch/experiments/work/h133-v19-10458/bundle",
+    "source_manifest": "2f48229e563744b6e03c8fe8a4dc2b8ea261105006aa4cad16da7a3d05e3488b",
+    "prod_train": "/home/christos/dre-scratch/experiments/work/h133-pkg/bin/prod_train",
+    "prod_train_sha256": "a46d524e1ddeb8991c796bec585d6a37fbf582d32ea8640be197d0fd4b861a03",
+    "start_step": 10458,
+    "stop_step": 10464
+  },
+  "exit": 137,
+  "wall_seconds": 1138,
+  "device_peak_mib": 58173,
+  "last_phase_begun": {
+    "phase": "field_reference.host",
+    "step": 10459
+  },
+  "updates": [
+    {
+      "step": 10459,
+      "seconds": 676.187968923,
+      "loss": 44.89657545089722,
+      "documents": 50,
+      "peak_committed_gb": 60.361225728,
+      "peak_reserved_gb": 60.361225728,
+      "split": 3
+    }
+  ],
+  "batches": [
+    "3e5e8c23be2e",
+    "3e5e8c23be2e",
+    "3e5e8c23be2e",
+    "aa4258af0c17"
+  ],
+  "phases": [
+    {
+      "step": 1,
+      "phases": {
+        "data_setup": 159.12767412,
+        "load_bundle": 6.685976805,
+        "optimizer.load": 0.315527795
+      }
+    },
+    {
+      "step": 10459,
+      "phases": {
+        "checkpoint.latest": 7.947301306,
+        "denoiser.prepare": 0.064931567,
+        "denoising_pass": 642.8019249670001,
+        "encoder": 5.885890402,
+        "field_reference.host": 0.24046797900000003,
+        "gradient_norm_clip": 0.655565147,
+        "loader": 0.0227382,
+        "microbatch": 648.8440527199999,
+        "microbatch.finish_gradients": 0.10853502300000001,
+        "objective": 648.707367193,
+        "optimizer": 0.603624398,
+        "planning": 0.000644462,
+        "relation_encoder": 16.439566612,
+        "relation_encoder.backward": 8.20871686,
+        "relation_inventory": 0.02230177,
+        "step.backward": 64.741549662,
+        "update": 676.187600492
+      }
+    },
+    {
+      "step": 10460,
+      "phases": {
+        "denoiser.prepare": 0.007050878,
+        "encoder": 2.797274401,
+        "field_reference.host": 0.097273403,
+        "loader": 0.00006704,
+        "planning": 0.000038816,
+        "relation_encoder": 3.823176759,
+        "relation_inventory": 0.022879463
+      }
+    }
+  ],
+  "run3": [
+    {
+      "step": 10459,
+      "seconds": 917.155638977,
+      "peak_committed_gb": 78.43350528
+    },
+    {
+      "step": 10460,
+      "seconds": 576.75064364,
+      "peak_committed_gb": 62.917679104
+    },
+    {
+      "step": 10461,
+      "seconds": 649.471472368,
+      "peak_committed_gb": 57.601337344
+    },
+    {
+      "step": 10462,
+      "seconds": 1152.14912785,
+      "peak_committed_gb": 79.918979072
+    },
+    {
+      "step": 10463,
+      "seconds": 389.091717624,
+      "peak_committed_gb": 66.283374592
+    },
+    {
+      "step": 10464,
+      "seconds": 595.146885386,
+      "peak_committed_gb": 59.482566656
+    },
+    {
+      "step": 10465,
+      "seconds": 758.184938075,
+      "peak_committed_gb": 67.576404992
+    }
+  ]
+}

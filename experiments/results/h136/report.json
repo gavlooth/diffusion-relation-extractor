@@ -1,0 +1,1663 @@
+{
+ "entry": "H136-births-read-from-the-circuit",
+ "documents": 16,
+ "stops": 64,
+ "guardrail": {
+  "differences": [],
+  "holds": true
+ },
+ "primary": {
+  "sum": {
+   "within": -0.3467324546638735,
+   "law": -0.09976371082088364,
+   "difference": {
+    "point": -0.24696874384298984,
+    "ci95": [
+     -0.5327549524063131,
+     0.06638271478043073
+    ]
+   }
+  },
+  "kept": {
+   "within": 0.2594054213714545,
+   "law": -0.09976371082088364,
+   "difference": {
+    "point": 0.35916913219233815,
+    "ci95": [
+     0.06869807864896413,
+     0.6627567865467823
+    ]
+   }
+  },
+  "p1": {
+   "within": 0.20073239763419604,
+   "law": -0.09976371082088364,
+   "difference": {
+    "point": 0.3004961084550797,
+    "ci95": [
+     -0.0525776777023189,
+     0.6479968138940257
+    ]
+   }
+  }
+ },
+ "secondary_partial_correlation_given_n_hat": {
+  "sum": 0.42233321486855313,
+  "kept": 0.26190323378852015,
+  "p1": 0.520729664738898,
+  "mu": -0.12934331905839197
+ },
+ "gain_bound_right_facts": {
+  "point": 7.556521739130434,
+  "ci95": [
+   2.878118675878577,
+   15.037632156575816
+  ]
+ },
+ "candidate_pass_seconds": 134.48230946500001,
+ "stops_table": [
+  {
+   "id": "Willi Schneider (skeleton racer)",
+   "trajectory": 1,
+   "call": 13,
+   "sum": 29.07576110959053,
+   "kept": 43,
+   "p1": 0.683185338973999,
+   "mu": 0.03280887596554217,
+   "n_hat": 42,
+   "uncovered": 47,
+   "training_target": {
+    "labelled": 51,
+    "showing": 37,
+    "hidden": 6,
+    "kept": [
+     10,
+     10
+    ],
+    "target": [
+     35,
+     35
+    ]
+   }
+  },
+  {
+   "id": "Willi Schneider (skeleton racer)",
+   "trajectory": 0,
+   "call": 14,
+   "sum": 28.26063495874405,
+   "kept": 41,
+   "p1": 0.7298676073551178,
+   "mu": 0.013465848726371205,
+   "n_hat": 40,
+   "uncovered": 47,
+   "training_target": {
+    "labelled": 51,
+    "showing": 34,
+    "hidden": 7,
+    "kept": [
+     11,
+     11
+    ],
+    "target": [
+     33,
+     33
+    ]
+   }
+  },
+  {
+   "id": "Willi Schneider (skeleton racer)",
+   "trajectory": 2,
+   "call": 15,
+   "sum": 28.73653568327427,
+   "kept": 42,
+   "p1": 0.7157712876796722,
+   "mu": 0.00697630891879205,
+   "n_hat": 41,
+   "uncovered": 48,
+   "training_target": {
+    "labelled": 51,
+    "showing": 35,
+    "hidden": 9,
+    "kept": [
+     7,
+     7
+    ],
+    "target": [
+     35,
+     35
+    ]
+   }
+  },
+  {
+   "id": "Willi Schneider (skeleton racer)",
+   "trajectory": 3,
+   "call": 15,
+   "sum": 30.409760177135468,
+   "kept": 46,
+   "p1": 0.6356021761894226,
+   "mu": 0.0067394058656629055,
+   "n_hat": 45,
+   "uncovered": 47,
+   "training_target": {
+    "labelled": 51,
+    "showing": 38,
+    "hidden": 12,
+    "kept": [
+     10,
+     10
+    ],
+    "target": [
+     29,
+     29
+    ]
+   }
+  },
+  {
+   "id": "Ross Alger",
+   "trajectory": 3,
+   "call": 12,
+   "sum": 20.222520262002945,
+   "kept": 17,
+   "p1": 0.6124623417854309,
+   "mu": 0.042838856152852586,
+   "n_hat": 35,
+   "uncovered": 46,
+   "training_target": {
+    "labelled": 51,
+    "showing": 32,
+    "hidden": 16,
+    "kept": [
+     12,
+     12
+    ],
+    "target": [
+     23,
+     23
+    ]
+   }
+  },
+  {
+   "id": "Ross Alger",
+   "trajectory": 0,
+   "call": 14,
+   "sum": 21.42366498708725,
+   "kept": 16,
+   "p1": 0.5910937786102295,
+   "mu": 0.009846969511783857,
+   "n_hat": 37,
+   "uncovered": 42,
+   "training_target": {
+    "labelled": 51,
+    "showing": 35,
+    "hidden": 14,
+    "kept": [
+     13,
+     13
+    ],
+    "target": [
+     24,
+     24
+    ]
+   }
+  },
+  {
+   "id": "Ross Alger",
+   "trajectory": 1,
+   "call": 14,
+   "sum": 20.481977373361588,
+   "kept": 14,
+   "p1": 0.5039094984531403,
+   "mu": 0.006628814970754883,
+   "n_hat": 36,
+   "uncovered": 45,
+   "training_target": {
+    "labelled": 51,
+    "showing": 37,
+    "hidden": 14,
+    "kept": [
+     11,
+     11
+    ],
+    "target": [
+     26,
+     26
+    ]
+   }
+  },
+  {
+   "id": "Ross Alger",
+   "trajectory": 2,
+   "call": 16,
+   "sum": 23.588576585054398,
+   "kept": 14,
+   "p1": 0.5231404602527618,
+   "mu": 0.0032709277490593452,
+   "n_hat": 42,
+   "uncovered": 43,
+   "training_target": {
+    "labelled": 51,
+    "showing": 35,
+    "hidden": 16,
+    "kept": [
+     16,
+     16
+    ],
+    "target": [
+     19,
+     19
+    ]
+   }
+  },
+  {
+   "id": "Ramey Idriss",
+   "trajectory": 0,
+   "call": 10,
+   "sum": 29.138103283941746,
+   "kept": 36,
+   "p1": 0.836962878704071,
+   "mu": 0.09831690121608164,
+   "n_hat": 35,
+   "uncovered": 37,
+   "training_target": {
+    "labelled": 41,
+    "showing": 32,
+    "hidden": 3,
+    "kept": [
+     7,
+     7
+    ],
+    "target": [
+     31,
+     31
+    ]
+   }
+  },
+  {
+   "id": "Ramey Idriss",
+   "trajectory": 3,
+   "call": 10,
+   "sum": 27.33187536150217,
+   "kept": 33,
+   "p1": 0.8990252763032913,
+   "mu": 0.06053112661791927,
+   "n_hat": 32,
+   "uncovered": 40,
+   "training_target": {
+    "labelled": 41,
+    "showing": 31,
+    "hidden": 1,
+    "kept": [
+     5,
+     5
+    ],
+    "target": [
+     35,
+     35
+    ]
+   }
+  },
+  {
+   "id": "Ramey Idriss",
+   "trajectory": 1,
+   "call": 12,
+   "sum": 27.326418183743954,
+   "kept": 34,
+   "p1": 0.8556454628705978,
+   "mu": 0.020692344695648665,
+   "n_hat": 33,
+   "uncovered": 40,
+   "training_target": {
+    "labelled": 41,
+    "showing": 31,
+    "hidden": 2,
+    "kept": [
+     3,
+     3
+    ],
+    "target": [
+     36,
+     36
+    ]
+   }
+  },
+  {
+   "id": "Ramey Idriss",
+   "trajectory": 2,
+   "call": 12,
+   "sum": 28.283848583698273,
+   "kept": 35,
+   "p1": 0.8387254923582077,
+   "mu": 0.022353327272269297,
+   "n_hat": 34,
+   "uncovered": 40,
+   "training_target": {
+    "labelled": 41,
+    "showing": 30,
+    "hidden": 4,
+    "kept": [
+     7,
+     7
+    ],
+    "target": [
+     30,
+     30
+    ]
+   }
+  },
+  {
+   "id": "Mess of Blues (Jeff Healey album)",
+   "trajectory": 1,
+   "call": 7,
+   "sum": 10.755492001771927,
+   "kept": 8,
+   "p1": 0.6577311754226685,
+   "mu": 0.039835095857554764,
+   "n_hat": 22,
+   "uncovered": 17,
+   "training_target": {
+    "labelled": 18,
+    "showing": 15,
+    "hidden": 15,
+    "kept": [
+     5,
+     5
+    ],
+    "target": [
+     -2,
+     -2
+    ]
+   }
+  },
+  {
+   "id": "Mess of Blues (Jeff Healey album)",
+   "trajectory": 2,
+   "call": 11,
+   "sum": 14.054914683103561,
+   "kept": 0,
+   "p1": 0.46810436248779297,
+   "mu": 0.09436424468639668,
+   "n_hat": 30,
+   "uncovered": 14,
+   "training_target": {
+    "labelled": 18,
+    "showing": 26,
+    "hidden": 15,
+    "kept": [
+     6,
+     6
+    ],
+    "target": [
+     -3,
+     -3
+    ]
+   }
+  },
+  {
+   "id": "Mess of Blues (Jeff Healey album)",
+   "trajectory": 3,
+   "call": 11,
+   "sum": 10.857725024223328,
+   "kept": 0,
+   "p1": 0.4611266255378723,
+   "mu": 0.04732170843448149,
+   "n_hat": 24,
+   "uncovered": 15,
+   "training_target": {
+    "labelled": 18,
+    "showing": 24,
+    "hidden": 16,
+    "kept": [
+     4,
+     4
+    ],
+    "target": [
+     -2,
+     -2
+    ]
+   }
+  },
+  {
+   "id": "Mess of Blues (Jeff Healey album)",
+   "trajectory": 0,
+   "call": 18,
+   "sum": 11.947176694869995,
+   "kept": 0,
+   "p1": 0.45505112409591675,
+   "mu": 0.0004234225473308643,
+   "n_hat": 27,
+   "uncovered": 16,
+   "training_target": {
+    "labelled": 18,
+    "showing": 28,
+    "hidden": 11,
+    "kept": [
+     4,
+     4
+    ],
+    "target": [
+     3,
+     3
+    ]
+   }
+  },
+  {
+   "id": "Song of Freedom",
+   "trajectory": 1,
+   "call": 7,
+   "sum": 7.38216495513916,
+   "kept": 2,
+   "p1": 0.5967510640621185,
+   "mu": 0.09419915545203675,
+   "n_hat": 20,
+   "uncovered": 17,
+   "training_target": {
+    "labelled": 17,
+    "showing": 16,
+    "hidden": 14,
+    "kept": [
+     3,
+     3
+    ],
+    "target": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "id": "Song of Freedom",
+   "trajectory": 0,
+   "call": 9,
+   "sum": 8.436827301979065,
+   "kept": 0,
+   "p1": 0.32414549589157104,
+   "mu": 0.2901930130335232,
+   "n_hat": 26,
+   "uncovered": 16,
+   "training_target": {
+    "labelled": 17,
+    "showing": 21,
+    "hidden": 20,
+    "kept": [
+     2,
+     2
+    ],
+    "target": [
+     -5,
+     -5
+    ]
+   }
+  },
+  {
+   "id": "Song of Freedom",
+   "trajectory": 2,
+   "call": 11,
+   "sum": 8.671474605798721,
+   "kept": 0,
+   "p1": 0.3239808678627014,
+   "mu": 0.045150335380236765,
+   "n_hat": 25,
+   "uncovered": 17,
+   "training_target": {
+    "labelled": 17,
+    "showing": 24,
+    "hidden": 16,
+    "kept": [
+     0,
+     0
+    ],
+    "target": [
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "Song of Freedom",
+   "trajectory": 3,
+   "call": 14,
+   "sum": 6.967410236597061,
+   "kept": 0,
+   "p1": 0.3274801969528198,
+   "mu": 0.0071929329975755915,
+   "n_hat": 21,
+   "uncovered": 17,
+   "training_target": {
+    "labelled": 17,
+    "showing": 36,
+    "hidden": 8,
+    "kept": [
+     0,
+     0
+    ],
+    "target": [
+     9,
+     9
+    ]
+   }
+  },
+  {
+   "id": "ELAM (Latin American School of Medicine) Cuba",
+   "trajectory": 2,
+   "call": 7,
+   "sum": 11.985443323850632,
+   "kept": 12,
+   "p1": 0.7005148231983185,
+   "mu": 0.09450476574732351,
+   "n_hat": 23,
+   "uncovered": 33,
+   "training_target": {
+    "labelled": 33,
+    "showing": 14,
+    "hidden": 16,
+    "kept": [
+     5,
+     5
+    ],
+    "target": [
+     12,
+     12
+    ]
+   }
+  },
+  {
+   "id": "ELAM (Latin American School of Medicine) Cuba",
+   "trajectory": 1,
+   "call": 11,
+   "sum": 16.148229122161865,
+   "kept": 0,
+   "p1": 0.43206119537353516,
+   "mu": 0.15940876609163326,
+   "n_hat": 34,
+   "uncovered": 33,
+   "training_target": {
+    "labelled": 33,
+    "showing": 26,
+    "hidden": 19,
+    "kept": [
+     3,
+     3
+    ],
+    "target": [
+     11,
+     11
+    ]
+   }
+  },
+  {
+   "id": "ELAM (Latin American School of Medicine) Cuba",
+   "trajectory": 3,
+   "call": 12,
+   "sum": 14.806814521551132,
+   "kept": 0,
+   "p1": 0.4606618881225586,
+   "mu": 0.03662059436052821,
+   "n_hat": 32,
+   "uncovered": 33,
+   "training_target": {
+    "labelled": 33,
+    "showing": 26,
+    "hidden": 16,
+    "kept": [
+     4,
+     4
+    ],
+    "target": [
+     13,
+     13
+    ]
+   }
+  },
+  {
+   "id": "ELAM (Latin American School of Medicine) Cuba",
+   "trajectory": 0,
+   "call": 13,
+   "sum": 14.782201528549194,
+   "kept": 0,
+   "p1": 0.41670382022857666,
+   "mu": 0.019033525876458502,
+   "n_hat": 31,
+   "uncovered": 32,
+   "training_target": {
+    "labelled": 33,
+    "showing": 31,
+    "hidden": 13,
+    "kept": [
+     1,
+     1
+    ],
+    "target": [
+     19,
+     19
+    ]
+   }
+  },
+  {
+   "id": "ROKETSAN",
+   "trajectory": 0,
+   "call": 9,
+   "sum": 15.092823058366776,
+   "kept": 7,
+   "p1": 0.6801278591156006,
+   "mu": 0.05262551495296644,
+   "n_hat": 27,
+   "uncovered": 35,
+   "training_target": {
+    "labelled": 39,
+    "showing": 16,
+    "hidden": 15,
+    "kept": [
+     12,
+     12
+    ],
+    "target": [
+     12,
+     12
+    ]
+   }
+  },
+  {
+   "id": "ROKETSAN",
+   "trajectory": 1,
+   "call": 10,
+   "sum": 15.58949065208435,
+   "kept": 7,
+   "p1": 0.6814170181751251,
+   "mu": 0.016541781917094957,
+   "n_hat": 28,
+   "uncovered": 36,
+   "training_target": {
+    "labelled": 39,
+    "showing": 17,
+    "hidden": 14,
+    "kept": [
+     11,
+     11
+    ],
+    "target": [
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "id": "ROKETSAN",
+   "trajectory": 2,
+   "call": 10,
+   "sum": 15.824791371822357,
+   "kept": 14,
+   "p1": 0.7284402549266815,
+   "mu": 0.05090207889939035,
+   "n_hat": 27,
+   "uncovered": 37,
+   "training_target": {
+    "labelled": 39,
+    "showing": 19,
+    "hidden": 11,
+    "kept": [
+     13,
+     13
+    ],
+    "target": [
+     15,
+     15
+    ]
+   }
+  },
+  {
+   "id": "ROKETSAN",
+   "trajectory": 3,
+   "call": 13,
+   "sum": 14.906940191984177,
+   "kept": 7,
+   "p1": 0.6723444163799286,
+   "mu": 0.001772542440527985,
+   "n_hat": 27,
+   "uncovered": 36,
+   "training_target": {
+    "labelled": 39,
+    "showing": 22,
+    "hidden": 9,
+    "kept": [
+     10,
+     10
+    ],
+    "target": [
+     20,
+     20
+    ]
+   }
+  },
+  {
+   "id": "Soccer Academy",
+   "trajectory": 2,
+   "call": 8,
+   "sum": 7.410195231437683,
+   "kept": 2,
+   "p1": 0.6152063608169556,
+   "mu": 0.35265208118926233,
+   "n_hat": 15,
+   "uncovered": 13,
+   "training_target": {
+    "labelled": 15,
+    "showing": 12,
+    "hidden": 11,
+    "kept": [
+     3,
+     3
+    ],
+    "target": [
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "id": "Soccer Academy",
+   "trajectory": 1,
+   "call": 9,
+   "sum": 7.154019981622696,
+   "kept": 6,
+   "p1": 0.5385865867137909,
+   "mu": 0.10559202119298362,
+   "n_hat": 13,
+   "uncovered": 14,
+   "training_target": {
+    "labelled": 15,
+    "showing": 11,
+    "hidden": 8,
+    "kept": [
+     0,
+     0
+    ],
+    "target": [
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "id": "Soccer Academy",
+   "trajectory": 0,
+   "call": 10,
+   "sum": 6.735501974821091,
+   "kept": 2,
+   "p1": 0.5962854623794556,
+   "mu": 0.06744532894135892,
+   "n_hat": 14,
+   "uncovered": 14,
+   "training_target": {
+    "labelled": 15,
+    "showing": 16,
+    "hidden": 7,
+    "kept": [
+     4,
+     4
+    ],
+    "target": [
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "id": "Soccer Academy",
+   "trajectory": 3,
+   "call": 11,
+   "sum": 6.825318068265915,
+   "kept": 4,
+   "p1": 0.5564001202583313,
+   "mu": 0.032823918316989976,
+   "n_hat": 13,
+   "uncovered": 14,
+   "training_target": {
+    "labelled": 15,
+    "showing": 14,
+    "hidden": 7,
+    "kept": [
+     1,
+     1
+    ],
+    "target": [
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "id": "The Sacramento Bee",
+   "trajectory": 2,
+   "call": 11,
+   "sum": 28.834484830498695,
+   "kept": 41,
+   "p1": 0.7785830348730087,
+   "mu": 0.1289105591835639,
+   "n_hat": 40,
+   "uncovered": 42,
+   "training_target": {
+    "labelled": 48,
+    "showing": 36,
+    "hidden": 4,
+    "kept": [
+     13,
+     13
+    ],
+    "target": [
+     31,
+     31
+    ]
+   }
+  },
+  {
+   "id": "The Sacramento Bee",
+   "trajectory": 1,
+   "call": 12,
+   "sum": 31.3438580930233,
+   "kept": 44,
+   "p1": 0.7134502530097961,
+   "mu": 0.04693252449171192,
+   "n_hat": 43,
+   "uncovered": 42,
+   "training_target": {
+    "labelled": 48,
+    "showing": 42,
+    "hidden": 3,
+    "kept": [
+     16,
+     16
+    ],
+    "target": [
+     29,
+     29
+    ]
+   }
+  },
+  {
+   "id": "The Sacramento Bee",
+   "trajectory": 0,
+   "call": 13,
+   "sum": 30.548565596342087,
+   "kept": 43,
+   "p1": 0.6838095486164093,
+   "mu": 0.021093992237955345,
+   "n_hat": 42,
+   "uncovered": 40,
+   "training_target": {
+    "labelled": 48,
+    "showing": 41,
+    "hidden": 3,
+    "kept": [
+     18,
+     18
+    ],
+    "target": [
+     27,
+     27
+    ]
+   }
+  },
+  {
+   "id": "The Sacramento Bee",
+   "trajectory": 3,
+   "call": 14,
+   "sum": 31.254364401102066,
+   "kept": 46,
+   "p1": 0.6647098660469055,
+   "mu": 0.011119345016006634,
+   "n_hat": 45,
+   "uncovered": 42,
+   "training_target": {
+    "labelled": 48,
+    "showing": 40,
+    "hidden": 9,
+    "kept": [
+     12,
+     12
+    ],
+    "target": [
+     27,
+     27
+    ]
+   }
+  },
+  {
+   "id": "Cambodia–Vietnam Friendship Monument",
+   "trajectory": 2,
+   "call": 11,
+   "sum": 18.523409456014633,
+   "kept": 6,
+   "p1": 0.5259637236595154,
+   "mu": 0.08450195778828233,
+   "n_hat": 33,
+   "uncovered": 33,
+   "training_target": {
+    "labelled": 36,
+    "showing": 34,
+    "hidden": 10,
+    "kept": [
+     7,
+     7
+    ],
+    "target": [
+     19,
+     19
+    ]
+   }
+  },
+  {
+   "id": "Cambodia–Vietnam Friendship Monument",
+   "trajectory": 0,
+   "call": 12,
+   "sum": 16.80457365512848,
+   "kept": 14,
+   "p1": 0.6529029309749603,
+   "mu": 0.024174663202999356,
+   "n_hat": 30,
+   "uncovered": 33,
+   "training_target": {
+    "labelled": 36,
+    "showing": 24,
+    "hidden": 12,
+    "kept": [
+     7,
+     7
+    ],
+    "target": [
+     17,
+     17
+    ]
+   }
+  },
+  {
+   "id": "Cambodia–Vietnam Friendship Monument",
+   "trajectory": 1,
+   "call": 12,
+   "sum": 17.710129022598267,
+   "kept": 11,
+   "p1": 0.6008442342281342,
+   "mu": 0.024178570261589382,
+   "n_hat": 32,
+   "uncovered": 34,
+   "training_target": {
+    "labelled": 36,
+    "showing": 27,
+    "hidden": 12,
+    "kept": [
+     7,
+     7
+    ],
+    "target": [
+     17,
+     17
+    ]
+   }
+  },
+  {
+   "id": "Cambodia–Vietnam Friendship Monument",
+   "trajectory": 3,
+   "call": 12,
+   "sum": 19.096411764621735,
+   "kept": 11,
+   "p1": 0.6129758954048157,
+   "mu": 0.03423051452030437,
+   "n_hat": 34,
+   "uncovered": 33,
+   "training_target": {
+    "labelled": 36,
+    "showing": 26,
+    "hidden": 13,
+    "kept": [
+     7,
+     7
+    ],
+    "target": [
+     16,
+     16
+    ]
+   }
+  },
+  {
+   "id": "Mola di Bari",
+   "trajectory": 0,
+   "call": 11,
+   "sum": 19.46619287133217,
+   "kept": 4,
+   "p1": 0.6230505108833313,
+   "mu": 0.10547483824683752,
+   "n_hat": 33,
+   "uncovered": 50,
+   "training_target": {
+    "labelled": 52,
+    "showing": 32,
+    "hidden": 13,
+    "kept": [
+     2,
+     2
+    ],
+    "target": [
+     37,
+     37
+    ]
+   }
+  },
+  {
+   "id": "Mola di Bari",
+   "trajectory": 1,
+   "call": 12,
+   "sum": 21.56426376104355,
+   "kept": 4,
+   "p1": 0.6326615810394287,
+   "mu": 0.062391988338432694,
+   "n_hat": 37,
+   "uncovered": 49,
+   "training_target": {
+    "labelled": 52,
+    "showing": 33,
+    "hidden": 12,
+    "kept": [
+     2,
+     2
+    ],
+    "target": [
+     38,
+     38
+    ]
+   }
+  },
+  {
+   "id": "Mola di Bari",
+   "trajectory": 2,
+   "call": 13,
+   "sum": 20.318352162837982,
+   "kept": 0,
+   "p1": 0.4371662139892578,
+   "mu": 0.021292022666587706,
+   "n_hat": 36,
+   "uncovered": 50,
+   "training_target": {
+    "labelled": 52,
+    "showing": 36,
+    "hidden": 15,
+    "kept": [
+     4,
+     4
+    ],
+    "target": [
+     33,
+     33
+    ]
+   }
+  },
+  {
+   "id": "Mola di Bari",
+   "trajectory": 3,
+   "call": 13,
+   "sum": 22.596219390630722,
+   "kept": 6,
+   "p1": 0.5685408115386963,
+   "mu": 0.03260410394306591,
+   "n_hat": 41,
+   "uncovered": 50,
+   "training_target": {
+    "labelled": 52,
+    "showing": 38,
+    "hidden": 14,
+    "kept": [
+     4,
+     4
+    ],
+    "target": [
+     34,
+     34
+    ]
+   }
+  },
+  {
+   "id": "Paul Desmarais Jr.",
+   "trajectory": 1,
+   "call": 10,
+   "sum": 23.183530017733574,
+   "kept": 32,
+   "p1": 0.7901042252779007,
+   "mu": 0.06806740498848977,
+   "n_hat": 31,
+   "uncovered": 67,
+   "training_target": {
+    "labelled": 70,
+    "showing": 28,
+    "hidden": 4,
+    "kept": [
+     9,
+     9
+    ],
+    "target": [
+     57,
+     57
+    ]
+   }
+  },
+  {
+   "id": "Paul Desmarais Jr.",
+   "trajectory": 3,
+   "call": 11,
+   "sum": 23.184921830892563,
+   "kept": 33,
+   "p1": 0.7394455671310425,
+   "mu": 0.030974443203472157,
+   "n_hat": 32,
+   "uncovered": 68,
+   "training_target": {
+    "labelled": 70,
+    "showing": 29,
+    "hidden": 4,
+    "kept": [
+     10,
+     10
+    ],
+    "target": [
+     56,
+     56
+    ]
+   }
+  },
+  {
+   "id": "Paul Desmarais Jr.",
+   "trajectory": 0,
+   "call": 12,
+   "sum": 23.04970581829548,
+   "kept": 33,
+   "p1": 0.7478320002555847,
+   "mu": 0.019630937758467082,
+   "n_hat": 32,
+   "uncovered": 67,
+   "training_target": {
+    "labelled": 70,
+    "showing": 29,
+    "hidden": 4,
+    "kept": [
+     7,
+     7
+    ],
+    "target": [
+     59,
+     59
+    ]
+   }
+  },
+  {
+   "id": "Paul Desmarais Jr.",
+   "trajectory": 2,
+   "call": 12,
+   "sum": 23.759577110409737,
+   "kept": 33,
+   "p1": 0.7670775651931763,
+   "mu": 0.019834893085835862,
+   "n_hat": 32,
+   "uncovered": 67,
+   "training_target": {
+    "labelled": 70,
+    "showing": 30,
+    "hidden": 3,
+    "kept": [
+     9,
+     9
+    ],
+    "target": [
+     58,
+     58
+    ]
+   }
+  },
+  {
+   "id": "Westmere, New York",
+   "trajectory": 0,
+   "call": 11,
+   "sum": 14.904398947954178,
+   "kept": 13,
+   "p1": 0.7516060471534729,
+   "mu": 0.06900559323520701,
+   "n_hat": 26,
+   "uncovered": 38,
+   "training_target": {
+    "labelled": 41,
+    "showing": 20,
+    "hidden": 8,
+    "kept": [
+     6,
+     6
+    ],
+    "target": [
+     27,
+     27
+    ]
+   }
+  },
+  {
+   "id": "Westmere, New York",
+   "trajectory": 2,
+   "call": 13,
+   "sum": 14.298102959990501,
+   "kept": 6,
+   "p1": 0.7780369222164154,
+   "mu": 0.017085255226092753,
+   "n_hat": 26,
+   "uncovered": 37,
+   "training_target": {
+    "labelled": 41,
+    "showing": 27,
+    "hidden": 2,
+    "kept": [
+     11,
+     11
+    ],
+    "target": [
+     28,
+     28
+    ]
+   }
+  },
+  {
+   "id": "Westmere, New York",
+   "trajectory": 3,
+   "call": 13,
+   "sum": 13.809549108147621,
+   "kept": 4,
+   "p1": 0.7849678546190262,
+   "mu": 0.013754631400841903,
+   "n_hat": 26,
+   "uncovered": 35,
+   "training_target": {
+    "labelled": 41,
+    "showing": 26,
+    "hidden": 5,
+    "kept": [
+     9,
+     9
+    ],
+    "target": [
+     27,
+     27
+    ]
+   }
+  },
+  {
+   "id": "Westmere, New York",
+   "trajectory": 1,
+   "call": 23,
+   "sum": 14.305577009916306,
+   "kept": 10,
+   "p1": 0.7936233282089233,
+   "mu": 0.000014708927681836116,
+   "n_hat": 27,
+   "uncovered": 35,
+   "training_target": {
+    "labelled": 41,
+    "showing": 25,
+    "hidden": 6,
+    "kept": [
+     9,
+     9
+    ],
+    "target": [
+     26,
+     26
+    ]
+   }
+  },
+  {
+   "id": "Edward Rowan Finnegan",
+   "trajectory": 2,
+   "call": 8,
+   "sum": 17.575380817055702,
+   "kept": 11,
+   "p1": 0.8227976709604263,
+   "mu": 0.10026316510178676,
+   "n_hat": 29,
+   "uncovered": 48,
+   "training_target": {
+    "labelled": 50,
+    "showing": 20,
+    "hidden": 11,
+    "kept": [
+     8,
+     8
+    ],
+    "target": [
+     31,
+     31
+    ]
+   }
+  },
+  {
+   "id": "Edward Rowan Finnegan",
+   "trajectory": 1,
+   "call": 11,
+   "sum": 17.294053852558136,
+   "kept": 11,
+   "p1": 0.7954861521720886,
+   "mu": 0.018898718993927584,
+   "n_hat": 29,
+   "uncovered": 48,
+   "training_target": {
+    "labelled": 50,
+    "showing": 21,
+    "hidden": 10,
+    "kept": [
+     9,
+     9
+    ],
+    "target": [
+     31,
+     31
+    ]
+   }
+  },
+  {
+   "id": "Edward Rowan Finnegan",
+   "trajectory": 3,
+   "call": 13,
+   "sum": 23.51547372341156,
+   "kept": 5,
+   "p1": 0.7560995072126389,
+   "mu": 0.027075410884186597,
+   "n_hat": 42,
+   "uncovered": 46,
+   "training_target": {
+    "labelled": 50,
+    "showing": 34,
+    "hidden": 20,
+    "kept": [
+     11,
+     11
+    ],
+    "target": [
+     19,
+     19
+    ]
+   }
+  },
+  {
+   "id": "Edward Rowan Finnegan",
+   "trajectory": 0,
+   "call": 14,
+   "sum": 23.30660356581211,
+   "kept": 0,
+   "p1": 0.4967060685157776,
+   "mu": 0.009890006559330259,
+   "n_hat": 41,
+   "uncovered": 47,
+   "training_target": {
+    "labelled": 50,
+    "showing": 35,
+    "hidden": 17,
+    "kept": [
+     12,
+     12
+    ],
+    "target": [
+     21,
+     21
+    ]
+   }
+  },
+  {
+   "id": "Eivind Bolle",
+   "trajectory": 3,
+   "call": 13,
+   "sum": 26.587836027145386,
+   "kept": 42,
+   "p1": 0.7571374922990799,
+   "mu": 0.02589789373580068,
+   "n_hat": 41,
+   "uncovered": 34,
+   "training_target": {
+    "labelled": 36,
+    "showing": 36,
+    "hidden": 17,
+    "kept": [
+     4,
+     4
+    ],
+    "target": [
+     15,
+     15
+    ]
+   }
+  },
+  {
+   "id": "Eivind Bolle",
+   "trajectory": 0,
+   "call": 14,
+   "sum": 26.97467914223671,
+   "kept": 30,
+   "p1": 0.8230794817209244,
+   "mu": 0.012756491633125887,
+   "n_hat": 42,
+   "uncovered": 35,
+   "training_target": {
+    "labelled": 36,
+    "showing": 36,
+    "hidden": 18,
+    "kept": [
+     3,
+     3
+    ],
+    "target": [
+     15,
+     15
+    ]
+   }
+  },
+  {
+   "id": "Eivind Bolle",
+   "trajectory": 2,
+   "call": 14,
+   "sum": 25.810065865516663,
+   "kept": 15,
+   "p1": 0.5657806992530823,
+   "mu": 0.011811841882594236,
+   "n_hat": 41,
+   "uncovered": 34,
+   "training_target": {
+    "labelled": 36,
+    "showing": 34,
+    "hidden": 17,
+    "kept": [
+     6,
+     6
+    ],
+    "target": [
+     13,
+     13
+    ]
+   }
+  },
+  {
+   "id": "Eivind Bolle",
+   "trajectory": 1,
+   "call": 15,
+   "sum": 26.00882476568222,
+   "kept": 20,
+   "p1": 0.6532222330570221,
+   "mu": 0.006325306397386178,
+   "n_hat": 40,
+   "uncovered": 33,
+   "training_target": {
+    "labelled": 36,
+    "showing": 34,
+    "hidden": 12,
+    "kept": [
+     3,
+     3
+    ],
+    "target": [
+     21,
+     21
+    ]
+   }
+  },
+  {
+   "id": "Foix (river)",
+   "trajectory": 0,
+   "call": 10,
+   "sum": 27.27668733149767,
+   "kept": 35,
+   "p1": 0.8376795798540115,
+   "mu": 0.11393029876307183,
+   "n_hat": 34,
+   "uncovered": 51,
+   "training_target": {
+    "labelled": 55,
+    "showing": 32,
+    "hidden": 2,
+    "kept": [
+     13,
+     13
+    ],
+    "target": [
+     40,
+     40
+    ]
+   }
+  },
+  {
+   "id": "Foix (river)",
+   "trajectory": 3,
+   "call": 10,
+   "sum": 26.594992145895958,
+   "kept": 34,
+   "p1": 0.829806849360466,
+   "mu": 0.13424559637888725,
+   "n_hat": 33,
+   "uncovered": 50,
+   "training_target": {
+    "labelled": 55,
+    "showing": 33,
+    "hidden": 0,
+    "kept": [
+     13,
+     13
+    ],
+    "target": [
+     42,
+     42
+    ]
+   }
+  },
+  {
+   "id": "Foix (river)",
+   "trajectory": 1,
+   "call": 11,
+   "sum": 26.05462111532688,
+   "kept": 33,
+   "p1": 0.8488958925008774,
+   "mu": 0.04899639527123888,
+   "n_hat": 32,
+   "uncovered": 51,
+   "training_target": {
+    "labelled": 55,
+    "showing": 31,
+    "hidden": 1,
+    "kept": [
+     13,
+     13
+    ],
+    "target": [
+     41,
+     41
+    ]
+   }
+  },
+  {
+   "id": "Foix (river)",
+   "trajectory": 2,
+   "call": 11,
+   "sum": 26.338366217911243,
+   "kept": 34,
+   "p1": 0.8493767976760864,
+   "mu": 0.039907992198771114,
+   "n_hat": 33,
+   "uncovered": 49,
+   "training_target": {
+    "labelled": 55,
+    "showing": 34,
+    "hidden": 0,
+    "kept": [
+     13,
+     13
+    ],
+    "target": [
+     42,
+     42
+    ]
+   }
+  }
+ ],
+ "verdict": "ABOVE_ZERO: write the adoption entry",
+ "tests1": {
+  "documents": 16,
+  "duplicate_share": {
+   "point": -0.0038406797695471687,
+   "ci95": [
+    -0.031770254346669226,
+    0.024180016738957946
+   ]
+  },
+  "duplicates_per_distinct": {
+   "point": -0.01950300597932602,
+   "ci95": [
+    -0.16565527213492234,
+    0.10302767068548961
+   ]
+  },
+  "distinct_per_trajectory": {
+   "point": 0.609375,
+   "ci95": [
+    -0.3125,
+    1.6410156249999979
+   ]
+  },
+  "slots_born": {
+   "point": -1.1875,
+   "ci95": [
+    -3.6875,
+    1
+   ]
+  },
+  "first_call": {
+   "on": [
+    4,
+    5,
+    649
+   ],
+   "off": [
+    4,
+    5,
+    649
+   ]
+  },
+  "last_call": {
+   "on": [
+    54,
+    25,
+    599
+   ],
+   "off": [
+    45,
+    17,
+    608
+   ]
+  },
+  "f1": {
+   "first": {
+    "on": 0.012084592145015106,
+    "off": 0.012084592145015106
+   },
+   "last": {
+    "on": 0.14754098360655737,
+    "off": 0.1258741258741259
+   }
+  },
+  "reading": "the duplicate work is not in the graph layer; next: the chain/exclusion (candidate C or exclusion at a last hidden field)"
+ }
+}

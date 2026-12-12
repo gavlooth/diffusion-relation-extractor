@@ -1,0 +1,61 @@
+{
+  "id": "H116-exact-missing-law-fstar",
+  "created": "2026-11-28T18:18:17Z",
+  "status": "killed",
+  "pipeline": "dedicated",
+  "requested_by": "Owner, 2026-11-28: register and run the H115 CPU replay; no GPU; one independent critic before runner execution.",
+  "claim": "GUESS: integrating expected F1 exactly over the saved missing-count law, instead of estimating F* from the production four draws, changes the selected tail cut on matched saved states and improves the law's expected F1 for that hypothetical selected list size.",
+  "mechanism": "Production opening_decision estimates F* = max_j mean_{four draws} F1(n_hat,j,m). H115 saved pre-opening traces contain the complete normalized trained law q(m), its exact four production draws, and the state needed for the cut/open/stop transition. Replay exact F* = max_j sum_m q(m) F1(n_hat,j,m) and the existing four-draw estimate on each identical saved state, then apply the unchanged tail-cut/opening/level/call-cap rule. The H070 prior law is paired as a diagnostic, not a current-line verdict.",
+  "confounders": [
+    "The replay is fixed-state and one-step. Counterfactual exact decisions would change later states, so aggregating saved-state openings is not a multi-call path or slot-call cost.",
+    "The saved-q expected F1 at c* is a hypothetical selected-list-size objective. Production may open n_hat+1 slots when the mean branch applies, or the call cap may override births; those actual one-step outputs are reported separately and are not treated as this utility.",
+    "H115 covers 12 canonical validation documents at snapshots 8094-8166 (44 document tables, 2,011 pre-opening states); bootstrap uncertainty covers document choice only, not checkpoint, seed, or run variation.",
+    "The exact integration requires O(K^2) arithmetic per state versus O(4K) for the four draws. The timed Bun arithmetic replay is not production Rust per-call latency; report both timings and operation support, and do not infer end-to-end inference or multi-call cost.",
+    "H115 validation records have partial gold and all 12 documents are non-exhaustive. No count gold or label-derived outcome is used here."
+  ],
+  "signature": [
+    {
+      "metric": "trained_law_selected_cut_q_expected_f1_exact_minus_four_draw_paired_document_bootstrap",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "decision_rule": {
+    "command": "env CUDA_VISIBLE_DEVICES= BURN_DEVICE=cpu bun experiments/tools/r08/exact-law-replay.mjs ENTRY TEST /home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/saved-validation",
+    "note": "Dedicated CPU-only replay. The committed executable verifies the H115 copy inventory and state inventory hashes, verifies that four saved draws are exactly sampled from each saved law/uniform set, and refuses unless recomputed four-draw F*, tail cut, opening count, level, kind, executed births, and executed level reproduce the saved production traces. It then computes exact and original four-draw F* on both saved trained and H070 prior laws, applies the production tail-cut/opening/level/call-cap rule to each identical state, computes paired equal-canonical-document 95% bootstrap intervals for F* difference and for the hypothetical q-expected F1 at the selected list-size cut, and reports actual one-step opening/stop changes. SURVIVES only if trained-law exact c* changes at least one saved state and the lower 95% document-bootstrap bound for this selected-cut objective gain is above zero; otherwise KILLED. This law-objective mechanism gate is not gold F1, actual transition F1, or deployment admission. The Bun timings are arithmetic-only plus total replay wall time, not production Rust latency.",
+    "input_inventory_sha256": "1689885f222c3dab7c042f5cea69d622b9f4d1f383317e8f432a4b24500e7f7d",
+    "state_inventory_sha256": "8c5b6eb0b789316e7d89d0cefe582ddc9333bcdf75c06c4069034e7d9f79bd4b"
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 5,
+      "command": "env CUDA_VISIBLE_DEVICES= BURN_DEVICE=cpu bun experiments/tools/r08/exact-law-replay.mjs ENTRY TEST /home/christos/dre-scratch/experiments/H115-count-residual-fitted-offline-not-in-joint-updates/saved-validation",
+      "purpose": "No model forward, GPU, fitting, labels, or live trainer. Use only the frozen H115 saved-validation logs. For trained q(m) and matched H070 prior q(m), compute exact law-integrated F* against the original four keyed draws, first proving that the sampled replay reproduces every saved production decision. Compare c*, raw openings, executed openings, next level, and natural/cap/capacity stop category at each fixed state. Bootstrap paired trained-law F* and hypothetical selected-cut q-expected F1 differences by canonical document. Measure total CPU replay wall time plus three arithmetic-only Bun passes for both estimators and report operation support. Statewise openings/stops are descriptive only; do not infer a rerun trajectory or multi-call costs.",
+      "signature": [
+        {
+          "metric": "trained_law_selected_cut_q_expected_f1_exact_minus_four_draw_paired_document_bootstrap",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": []
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent reviewer OpenAI ChatGPT (different model from author) approved the production-parity replay at commit 8a4c17728a10c7ef110b3ec3a3d1711cc18abbfc, then approved exact sha256sum './' path normalization at commit 294183d52aa1dac466df946e9158bc4c5ae465a6. Both approvals were static; the successful runner additionally verified pinned input hashes and reproduced saved four-draw decisions. H116 was KILLED by its preregistered selected-cut objective interval. Review did not claim production latency or gold-F1 efficacy."
+  },
+  "decision": {
+    "test": 0,
+    "verdict": "KILLED",
+    "result": "experiments/results/H116-exact-missing-law-fstar.json",
+    "result_sha256": "40d1577a270d5cdc4468e7659634bcf46213c876eca325847dda865b2486e758",
+    "runner_output": "/home/christos/dre-scratch/private/r08-exact-run-20261128-h116-retry/H116-exact-missing-law-fstar/test-0/decision.json",
+    "reason": "The selected-cut q-expected F1 paired 95% document interval includes zero [-0.0007074, 0.0000122] with a negative equal-document point estimate (-0.0003464). Exact F* differs on every state and c* on 403/2011, but actual one-step executed openings change on only 25/2011 and no stop category changes. Exact F* arithmetic costs about 49.52x the measured four-draw time in this Bun replay and evaluates about 60.15x as many F1 candidates. This does not survive the preregistered gate and is not worth implementing as R08 from these results.",
+    "implementation_admitted": false,
+    "no_gold_f1_or_multicall_cost_inference": true
+  }
+}

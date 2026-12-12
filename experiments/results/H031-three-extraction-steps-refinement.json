@@ -1,0 +1,55 @@
+{
+  "id": "H031-three-extraction-steps",
+  "kind": "within_arm_refinement_diagnostic",
+  "optimizer_step": 6768,
+  "bootstrap": {
+    "helper": "experiments/tools/decide.mjs::decide",
+    "helper_source": "05d833a59d431ed1f037ac264c9bfcd471baa4ff",
+    "resamples": 2000,
+    "seed": 20261106,
+    "unit": "canonical source/language/id/record_sha256 document; repeated exposures resampled together",
+    "exposures": 54
+  },
+  "arms": {
+    "control_k4": {
+      "first_step": 1,
+      "last_step": 4,
+      "canonical_documents": 53,
+      "f1": {
+        "first": 0.5255474452554745,
+        "last": 0.5303370786516854,
+        "delta": 0.004789633396210968,
+        "ci95": [-0.025534766882765635, 0.037596074145017436]
+      },
+      "fixed_target_gold_log_p": {
+        "first": -5.030114229729574,
+        "last": -5.545785141424909,
+        "delta": -0.5156709116953344,
+        "ci95": [-0.8078639155874904, -0.22588949889541962]
+      }
+    },
+    "treatment_k3": {
+      "first_step": 1,
+      "last_step": 3,
+      "canonical_documents": 53,
+      "f1": {
+        "first": 0.5255474452554745,
+        "last": 0.5339366515837104,
+        "delta": 0.00838920632823592,
+        "ci95": [-0.017997392641101194, 0.03831518569873524]
+      },
+      "fixed_target_gold_log_p": {
+        "first": -5.030120673534243,
+        "last": -5.2217585918986815,
+        "delta": -0.19163791836443878,
+        "ci95": [-0.40842925195557955, 0.023624401643913218]
+      }
+    }
+  },
+  "limitations": [
+    "Derived offline from retained rows; no new model/GPU/service call or quality probe.",
+    "Numeric helper queried in memory only; original registered H031 criteria and KILLED verdict unchanged.",
+    "Gold intervals are conditional on archived fixed-target counts/logP sums, not proof of target/slot assignment identity.",
+    "Document sampling uncertainty does not cover checkpoint/seed uncertainty."
+  ]
+}

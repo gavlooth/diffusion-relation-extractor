@@ -1,0 +1,82 @@
+test chain_queries::tests::end_row_is_the_drawn_end_law_against_the_oracle_cpu ... ok
+test chain_queries::tests::alias_set_leaves_and_derivatives_equal_each_entry_alone_cpu ... ok
+test chain_queries::tests::posterior_sweep_keeps_the_full_sweep_derivatives_as_logs_cpu ... ok
+test chain_queries::tests::replacement_partitions_equal_the_whole_chain_with_one_slot_replaced_cpu ... ok
+test chain_queries::tests::scores_and_dependence_equal_whole_chain_references_cpu ... ok
+test chain_queries::tests::inputs_rebuilt_at_one_field_equal_inputs_built_whole_cpu ... ok
+test chain_queries::tests::pass_posterior_and_messages_equal_their_own_sweeps_cpu ... ok
+test chain_queries::tests::held_rows_swept_together_equal_one_row_at_a_time_cpu ... ok
+test chain_queries::tests::messages_keep_states_far_below_a_tempered_leaf_cpu ... ok
+test chain_queries::tests::leaf_normalisers_keep_terms_far_below_both_shifts_cpu ... ok
+test chain_queries::tests::alias_leaves_equal_alias_programs_cpu ... ok
+test chain_queries::tests::held_rows_of_many_copies_and_mixed_slot_counts_cpu ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 140 filtered out; finished in 4.82s
+test extract::decision::tests::dependent_facts_match_brute_force ... ok
+test extract::decision::tests::empty_output_wins_when_most_samples_are_empty ... ok
+test extract::live_tests::growth_free_anchor_is_the_first_call_of_the_last_run_without_births_cpu ... ok
+test extract::live_tests::schedule_stop_is_the_natural_stop_and_capacity_and_cap_come_first_cpu ... ok
+test extract::decision::tests::gfm_matches_brute_force_on_random_sample_sets ... ok
+test extract::selection::tests::fallback_components_share_the_total_assignment_budget ... ok
+test extract::selection::tests::constrained_choice_matches_brute_force_over_subsets_of_the_decision ... ok
+test extract::live_tests::live_extraction_cap_records_executed_batches_not_natural_stop_cpu ... ok
+test extract::live_tests::live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu ... ok
+test extract::live_tests::count_state_features_cost_at_256_slots_cpu ... ok
+test extract::live_tests::detached_attached_and_extraction_decisions_agree_on_identical_clocks_cpu ... ok
+test extract::live_tests::live_extraction_full_slots_with_prior_mass_beyond_end_for_capacity_cpu ... ok
+test extract::tests::terminal_output_keeps_exact_bytes_and_refuses_invalid_facts_cpu ... ok
+test extract::live_tests::live_extraction_openings_and_later_batch_keep_logical_ids_cpu ... ok
+test extract::live_tests::live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu ... ok
+test extract::decision::tests::sample_expected_f1_converges_to_the_exact_law ... ok
+test extract::tests::production_tokenizer_covers_are_monotone_and_can_overlap_cpu ... ok
+test extract::tests::batched_documents_equal_each_document_alone_cpu has been running for over 60 seconds
+test extract::tests::extraction_count_context_follows_the_trainer_rule_cpu has been running for over 60 seconds
+test extract::tests::gold_likelihood_off_changes_only_the_gold_block_cpu has been running for over 60 seconds
+test extract::tests::gold_measurement_equals_one_query_at_a_time_cpu has been running for over 60 seconds
+test extract::tests::listed_documents_extraction_equals_the_whole_call_cpu has been running for over 60 seconds
+test extract::tests::gold_likelihood_off_changes_only_the_gold_block_cpu ... FAILED
+test extract::tests::gold_measurement_equals_one_query_at_a_time_cpu ... FAILED
+test extract::tests::extraction_count_context_follows_the_trainer_rule_cpu ... FAILED
+test extract::tests::listed_documents_extraction_equals_the_whole_call_cpu ... FAILED
+test extract::tests::batched_documents_equal_each_document_alone_cpu ... FAILED
+test result: FAILED. 17 passed; 5 failed; 1 ignored; 0 measured; 223 filtered out; finished in 144.61s
+test last_call_redraw::tests::null_arm_is_the_heads_token_then_byte_law_cpu ... ok
+test last_call_redraw::tests::empty_legal_set_and_none_start_cpu ... ok
+test last_call_redraw::tests::span_cover_matches_coherent_span_cpu ... ok
+test last_call_redraw::tests::every_arm_law_equals_the_enumerated_definition_cpu ... ok
+test last_call_redraw::tests::inverse_cdf_draws_follow_the_law_with_common_uniforms_cpu ... ok
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 146 filtered out; finished in 0.08s
+test extract::decision::tests::dependent_facts_match_brute_force ... ok
+test extract::decision::tests::empty_output_wins_when_most_samples_are_empty ... ok
+test extract::live_tests::growth_free_anchor_is_the_first_call_of_the_last_run_without_births_cpu ... ok
+test extract::live_tests::live_extraction_cap_records_executed_batches_not_natural_stop_cpu ... ok
+test extract::live_tests::schedule_stop_is_the_natural_stop_and_capacity_and_cap_come_first_cpu ... ok
+test extract::selection::tests::fallback_components_share_the_total_assignment_budget ... ok
+test extract::live_tests::live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu ... ok
+test extract::decision::tests::gfm_matches_brute_force_on_random_sample_sets ... ok
+test extract::selection::tests::constrained_choice_matches_brute_force_over_subsets_of_the_decision ... ok
+test extract::live_tests::count_state_features_cost_at_256_slots_cpu ... ok
+test extract::live_tests::detached_attached_and_extraction_decisions_agree_on_identical_clocks_cpu ... ok
+test extract::live_tests::live_extraction_full_slots_with_prior_mass_beyond_end_for_capacity_cpu ... ok
+test extract::tests::terminal_output_keeps_exact_bytes_and_refuses_invalid_facts_cpu ... ok
+test extract::live_tests::live_extraction_openings_and_later_batch_keep_logical_ids_cpu ... ok
+test extract::live_tests::live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu ... ok
+test extract::decision::tests::sample_expected_f1_converges_to_the_exact_law ... ok
+test extract::tests::production_tokenizer_covers_are_monotone_and_can_overlap_cpu ... ok
+test extract::tests::batched_documents_equal_each_document_alone_cpu has been running for over 60 seconds
+test extract::tests::extraction_count_context_follows_the_trainer_rule_cpu has been running for over 60 seconds
+test extract::tests::gold_likelihood_off_changes_only_the_gold_block_cpu has been running for over 60 seconds
+test extract::tests::gold_measurement_equals_one_query_at_a_time_cpu has been running for over 60 seconds
+test extract::tests::listed_documents_extraction_equals_the_whole_call_cpu has been running for over 60 seconds
+test extract::tests::extraction_count_context_follows_the_trainer_rule_cpu ... ok
+test extract::tests::batched_documents_equal_each_document_alone_cpu has been running for over 60 seconds
+test extract::tests::gold_likelihood_off_changes_only_the_gold_block_cpu has been running for over 60 seconds
+test extract::tests::gold_measurement_equals_one_query_at_a_time_cpu has been running for over 60 seconds
+test extract::tests::listed_documents_extraction_equals_the_whole_call_cpu has been running for over 60 seconds
+test extract::tests::listed_documents_extraction_equals_the_whole_call_cpu ... ok
+test extract::tests::batched_documents_equal_each_document_alone_cpu ... ok
+test extract::tests::gold_likelihood_off_changes_only_the_gold_block_cpu ... ok
+{"start":"2026-12-04T12:19:26Z","end":"2026-12-04T12:32:10Z","minutes":12.733333333333333,"entries":[{"entry":"H133-span-as-one-soft-state","test":0,"operation":"extraction timing: h133"}],"note":"H133 timing extraction launch wall time"}
+{"start":"2026-12-04T12:37:30Z","end":"2026-12-04T12:56:32Z","minutes":19.033333333333335,"entries":[{"entry":"H133-span-as-one-soft-state","test":0,"operation":"shape timings: h133"}],"note":"h133_shape_timings_gpu"}
+{"start":"2026-12-04T14:22:59Z","end":"2026-12-04T14:26:51Z","minutes":3.8666666666666667,"entries":[{"entry":"H134-end-given-drawn-start-at-the-last-call","test":0,"operation":"host micro-timing and extraction switch off/on: h134-switch-78fa6db2+wip"}],"note":"H134 tests[0] launch wall time"}
+{"start":"2026-12-04T14:27:09Z","end":"2026-12-04T14:38:12Z","minutes":11.05,"entries":[{"entry":"H134-end-given-drawn-start-at-the-last-call","test":2,"operation":"paired roster, switch on (a1 a2 a3 a4): h134-switch-749e90a3"}],"note":"GPU part 663 s"}
+{"start":"2026-12-04T14:38:17Z","end":"2026-12-04T14:49:24Z","minutes":11.116666666666667,"entries":[{"entry":"H134-end-given-drawn-start-at-the-last-call","test":2,"operation":"paired roster, switch off (a1 a2 a3 a4): h134-switch-749e90a3"}],"note":"GPU part 667 s"}

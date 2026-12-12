@@ -1,0 +1,67 @@
+[
+  {
+    "id": "H056-labelling-recovery",
+    "test_index": 0,
+    "tier": 2,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] completion:posterior_count_rps_strict: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+    ],
+    "cohort_sha256": "bfbf954f6903a18d7f6cc16c118948c4c551e3581ea595e8074c2c9f23db4e23",
+    "n_documents": 89,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "completion:posterior_count_rps_strict",
+        "sources": [
+          "redfm",
+          "sredfm"
+        ],
+        "direction": "down",
+        "control": 10.016147563705978,
+        "treatment": 10.028029785526918,
+        "point_estimate": 0.01188222182094023,
+        "ci95": [
+          -0.6486855491601017,
+          0.4386410419297818
+        ],
+        "n_documents": 89,
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect"
+        ]
+      }
+    ],
+    "guardrails": [],
+    "entry_commit": "efd73688d53cc7fc4d7574d45a163470c5ed968a",
+    "entry_sha256": "b295e6deeaae4e85b181d9d3ebbaa3ded2bc288dbbe7f0c79c49940974dc9cf1",
+    "report_inventory": {
+      "control": {
+        "sha256": "2e32508db58df940529c124e23466191c3cc0c4cb6d4511e8c643ea480efd426",
+        "evaluator_sha256": "f01161a32da2d3d6981e05c29af4f70d7a7f5be8510331c5b5da480e023d78fa",
+        "model_sha256": "536c13e59bb389994f7d38c6bf778e205b2c3cebe7eb8c156954d8f2d27c3e5d",
+        "cohort_sha256": "bfbf954f6903a18d7f6cc16c118948c4c551e3581ea595e8074c2c9f23db4e23"
+      },
+      "treatment": {
+        "sha256": "532e3bd8af8a34c85dd4c0ee84f66a2915edf030183de0806b0a1ed12cfd293a",
+        "evaluator_sha256": "f01161a32da2d3d6981e05c29af4f70d7a7f5be8510331c5b5da480e023d78fa",
+        "model_sha256": "536c13e59bb389994f7d38c6bf778e205b2c3cebe7eb8c156954d8f2d27c3e5d",
+        "cohort_sha256": "bfbf954f6903a18d7f6cc16c118948c4c551e3581ea595e8074c2c9f23db4e23"
+      }
+    },
+    "reports": {
+      "control": "/home/heefoo/Documents/code/dre-labelling-model/experiments/results/H056-posterior-control.json",
+      "treatment": "/home/heefoo/Documents/code/dre-labelling-model/experiments/results/H056-posterior-treatment.json"
+    },
+    "decided_at": "2026-11-22T07:26:56.722Z"
+  }
+]

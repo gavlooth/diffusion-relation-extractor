@@ -1,0 +1,64 @@
+{
+  "id": "H051-observed-direct-target",
+  "created": "2026-11-19T05:55:33Z",
+  "status": "implemented-by-owner-direction",
+  "owner_request": {
+    "date": "2026-11-19",
+    "owner_words": [
+      "restore it to the diffusion, and dont kill it fix it. moreover find why F1 doesnt improve and fix it too",
+      "stop trainin the old production line, it doesnt help, focus on fixing the diffusion both the count and the F1",
+      "No cheap cheap checks for that implement directly the obvious problems and we can iteratevly fix them since are closer to the objective of true diffusion. Proceed with the fixies, especially the train proposed fix"
+    ],
+    "sentence_shown": "On partially labelled documents, the model would still see noisy versions of its guessed fields, but direct training would no longer teach it to recover those fields from the noise.",
+    "meaning": "Owner-directed implementation of the F1Diagnosis fix 1, given after the owner was shown the sentence above and the H051 critic's objections. The owner declined cheap pre-tests and a registered probe: implement, train, read the validation, fix what shows up. This entry records the change; it is not a decide.mjs admission and no verdict is computed. The weakening of D4 on partial documents is recorded under 'Approved deviations' in docs/references/soft_diffusion.md."
+  },
+  "claim": "GUESS: on partial documents, replacing the complete direct target with its observed event may improve gold-event likelihood and gold retrieval at the same emitted volume. Loss shares do not establish gradient interference (H051 critic, finding 2).",
+  "mechanism": "Partial documents only: use 2K times observed-event NLL and its corresponding intrinsic event flows on the direct branch. This marginalises alternatives inside the observed event as well as unlabelled slots. Retain the H047 detached count-tilted draw for corruption, the complete direct loss and flows on exhaustive documents, the own branch, auxiliaries, optimizer and extraction law. This is an observed-event surrogate, not the section 6 bound. In the diffused-count code line (H049/H050) the H047 draw is the count-node completion, the observed event includes the count lower limit C >= L, and the per-document direct loss becomes: exhaustive (2K/N)[J(shared, sg(count); X) + O(sg(shared), count; B) - sg(O)] + (2/N) log r (unchanged); partial (2K/N) O(shared, sg(count); B), so log r leaves the partial-document loss and the count-specific parameters still take gradient only from exhaustive documents (H050). Design: docs/true_soft_diffusion_design.md section 6.6.",
+  "approved_deviation": {
+    "property": "D4 (training denoises corrupted states), partially labelled documents only",
+    "what_the_model_stops_doing": "On partially labelled documents, the model would still see noisy versions of its guessed fields, but direct training would no longer teach it to recover those fields from the noise.",
+    "unchanged": "D1-D3 and D5-D10. The corrupted states still come from the sampled completion on both branches; the own branch, the count node and extraction are unchanged."
+  },
+  "what_this_is_not": "Not the section 6.3 bound and not, in general, an upper bound on -log p(B): two completions in B can have different bridges. At a fixed state the old gradient averaged the score under Q_r(x | B, s) proportional to r(x) q_j(s | x); the new one averages it under P_theta(x | B, s). K corrects time sampling, not this change of measure (H051 critic, finding 1).",
+  "evidence": "F1Diagnosis report (experiments/results/f1-stall-diagnosis-20261119.json, commit 3a792e4); H051 critic review (verdict revise, relayed by Main 2026-11-19). The critic's quantitative objections stand: the gold share of the trained objective is a loss ratio, not an update share, and experiments/results/completion-loop-20261117.json measured unknown-slot and labelled-slot gradient norms of the same order at 7992.",
+  "watched_in_training": [
+    "re-matched gold log-probability (rematched_gold_log_p) at the first and the last step, beside the fixed-slot number (D9)",
+    "recall at matched emitted volume against the last H047/H050 reports, with the min-of-arms volume rule of the H051 critic",
+    "distinct raw facts per document at the first and the last step (spraying guard: unscored outputs on partial sources cost nothing in F1)",
+    "judged precision on Re-DocRED, both documents shown separately; passing it is not evidence of population precision",
+    "per update: direct_observed_loss (partial direct documents), direct_complete_loss (exhaustive direct documents), own_observed_loss, completion_entropy, count partial/exhaustive observed NLL means"
+  ],
+  "confounders": [
+    "Emitted volume: without unlabelled-slot targets slots may fill (K4 emitted about 245 facts per document); the count node (H050) is the intended volume control but is not credited for it here. Recall and F1 must be read with facts per document and Re-DocRED judged precision.",
+    "The count repair (H050) lands on the same code line; an effect cannot be attributed to H051 alone without a paired arm.",
+    "Unscored outputs are not counted even on Re-DocRED; moving outputs off annotated pairs can raise judged precision without better decisions.",
+    "completion:gold_ce scores a sampled labelled-slot completion on the direct branch, not the observed-event CE; use the gold-union probability and matched-volume recall instead.",
+    "Single-checkpoint and single-trajectory readings are one sample (experiments/README.md, rules 1 and 2)."
+  ],
+  "signature": [],
+  "guardrails": [],
+  "tests": [],
+  "tests_note": "No registered probe, by owner direction (2026-11-19). The critic's tier-2 fixed-checkpoint interference test and tier-3 72-update probe are not run.",
+  "implementation": {
+    "branch": "h051-observed-direct-target, from h050-count-repair 0a7bc1a, merged with h050-count-repair 2b52edf; worktree ../dre-h051-observed-direct",
+    "commits": ["c267c4e Train the direct branch on the observed gold event on partial documents (H051)", "9c94bed Merge h050-count-repair 2b52edf into h051-observed-direct-target"],
+    "files": ["src/train/production_count.rs", "src/train/production_triplet.rs", "src/train/production_query.rs", "src/train/production_triplet_tests.rs", "docs/true_soft_diffusion_design.md", "docs/references/soft_diffusion.md"],
+    "cpu_tests": {
+      "commit": "9c94bed",
+      "command": "cargo test --release --lib -p diffusion-relation-extractor -- count_objective_ count_network:: dynamic_noise_metrics",
+      "result": "10 passed, 0 failed (local CPU, 3078 s under heavy host load)",
+      "covers": [
+        "count_objective_partial_direct_observed_event_gradient_matches_finite_difference_cube_cpu: partial direct document with two canonical alternatives in its gold slot; observed NLL equals the enumeration over counts and canonical alternatives, direct loss equals 2K times it, shared pointer-query gradient matches a finite difference, intrinsic flows match per-channel autodiff",
+        "count_objective_exhaustive_direct_complete_gradient_matches_finite_difference_cube_cpu: exhaustive direct document keeps 2(KJ + log r) with J re-scored from single-alternative events, count-network gradient equals the enumerated observed-event gradient with weight K, shared gradient matches a finite difference, flows match",
+        "count_objective_ignores_packing_and_padded_rows_cube_cpu: both cases identical between packed and separate rows",
+        "count_objective_partial_documents_leave_count_network_untouched_cube_cpu",
+        "count_network:: (6 tests from H050) and dynamic_noise_metrics_preserve_additive_document_counts_cpu"
+      ]
+    }
+  },
+  "review": {
+    "status": "revise",
+    "notes": "H051Critic: revise; do not register or run the 72-update probe as drafted. Finding 1 (loss of the direct bound, exhaustive documents keep their loss explicitly, flows change with the loss) is applied in the implementation and documents; its replacement mechanism field is used above. Findings 2-5 concern the causal diagnosis and the probe design; the owner directed implementation without the probe."
+  },
+  "decision": null
+}

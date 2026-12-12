@@ -1,0 +1,3 @@
+
+running 1 test
+timeout: sending signal TERM to command ‘taskset’

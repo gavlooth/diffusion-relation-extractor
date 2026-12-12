@@ -1,0 +1,2505 @@
+{
+  "id": "H024-belief-paths",
+  "generated": "2026-11-14T14:44:49.338Z",
+  "comparisons": [
+    {
+      "index": 0,
+      "cohort": "native",
+      "arm": "Q",
+      "control": {
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json",
+        "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "device_seed_decimal": "17585588893490979452"
+      },
+      "treatment": {
+        "path": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-0/treatment/report.json",
+        "sha256": "1f1c55e0dffb95716dc0ac9805c8a446dfa1c40b6b75e19e01ff4ac5ed4a4b68",
+        "evaluator_sha256": "93bec5503af3bba276286bedd3057a7617ba9df627542bf181d91e5dbca92ec5",
+        "device_seed_decimal": "17585588893490979452"
+      },
+      "step3_descriptive_decide_signature": {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -5.062883108397556,
+        "treatment": -5.138838946985613,
+        "point_estimate": -0.07595583858805721,
+        "ci95": [
+          -0.1948233519451864,
+          0.06530672046048495
+        ],
+        "n_documents": 51,
+        "step": 3,
+        "treatment_step": 3,
+        "aggregation": "sum training_joint_log_p / fixed gold targets",
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect"
+        ]
+      },
+      "baseline": [
+        {
+          "step": 1,
+          "documents": 54,
+          "right": 93,
+          "wrong": 13,
+          "missed": 194,
+          "emitted_slots": 11050,
+          "unjudged_slots": 10942,
+          "distinct_raw_facts": 11050,
+          "gold_log_p_sum": -1440.197667768225,
+          "gold_targets": 287,
+          "f1": 0.4732824427480916,
+          "gold_log_p": -5.018110340655836
+        },
+        {
+          "step": 2,
+          "documents": 54,
+          "right": 91,
+          "wrong": 27,
+          "missed": 196,
+          "emitted_slots": 12741,
+          "unjudged_slots": 12615,
+          "distinct_raw_facts": 12741,
+          "gold_log_p_sum": -1412.1648024441674,
+          "gold_targets": 287,
+          "f1": 0.44938271604938274,
+          "gold_log_p": -4.920434851721838
+        },
+        {
+          "step": 3,
+          "documents": 54,
+          "right": 100,
+          "wrong": 35,
+          "missed": 187,
+          "emitted_slots": 13422,
+          "unjudged_slots": 13280,
+          "distinct_raw_facts": 13422,
+          "gold_log_p_sum": -1453.0474521100987,
+          "gold_targets": 287,
+          "f1": 0.47393364928909953,
+          "gold_log_p": -5.062883108397556
+        },
+        {
+          "step": 4,
+          "documents": 54,
+          "right": 107,
+          "wrong": 44,
+          "missed": 180,
+          "emitted_slots": 13820,
+          "unjudged_slots": 13660,
+          "distinct_raw_facts": 13820,
+          "gold_log_p_sum": -1522.8468065706547,
+          "gold_targets": 287,
+          "f1": 0.4885844748858447,
+          "gold_log_p": -5.306086434044093
+        }
+      ],
+      "treatment_steps": [
+        {
+          "step": 1,
+          "documents": 54,
+          "right": 93,
+          "wrong": 13,
+          "missed": 194,
+          "emitted_slots": 11050,
+          "unjudged_slots": 10942,
+          "distinct_raw_facts": 11050,
+          "gold_log_p_sum": -1440.1974086351693,
+          "gold_targets": 287,
+          "f1": 0.4732824427480916,
+          "gold_log_p": -5.018109437753203
+        },
+        {
+          "step": 2,
+          "documents": 54,
+          "right": 91,
+          "wrong": 27,
+          "missed": 196,
+          "emitted_slots": 12741,
+          "unjudged_slots": 12615,
+          "distinct_raw_facts": 12741,
+          "gold_log_p_sum": -1412.1644240966998,
+          "gold_targets": 287,
+          "f1": 0.44938271604938274,
+          "gold_log_p": -4.920433533437978
+        },
+        {
+          "step": 3,
+          "documents": 54,
+          "right": 98,
+          "wrong": 41,
+          "missed": 189,
+          "emitted_slots": 14226,
+          "unjudged_slots": 14078,
+          "distinct_raw_facts": 14226,
+          "gold_log_p_sum": -1474.846777784871,
+          "gold_targets": 287,
+          "f1": 0.460093896713615,
+          "gold_log_p": -5.138838946985613
+        },
+        {
+          "step": 4,
+          "documents": 54,
+          "right": 105,
+          "wrong": 61,
+          "missed": 182,
+          "emitted_slots": 14548,
+          "unjudged_slots": 14372,
+          "distinct_raw_facts": 14548,
+          "gold_log_p_sum": -1538.0495578525588,
+          "gold_targets": 287,
+          "f1": 0.46357615894039733,
+          "gold_log_p": -5.359057692866059
+        }
+      ],
+      "by_source": {
+        "klue": {
+          "baseline": [
+            {
+              "step": 1,
+              "documents": 2,
+              "right": 0,
+              "wrong": 0,
+              "missed": 0,
+              "emitted_slots": 66,
+              "unjudged_slots": 66,
+              "distinct_raw_facts": 66,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            },
+            {
+              "step": 2,
+              "documents": 2,
+              "right": 0,
+              "wrong": 0,
+              "missed": 0,
+              "emitted_slots": 106,
+              "unjudged_slots": 106,
+              "distinct_raw_facts": 106,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            },
+            {
+              "step": 3,
+              "documents": 2,
+              "right": 0,
+              "wrong": 0,
+              "missed": 0,
+              "emitted_slots": 141,
+              "unjudged_slots": 141,
+              "distinct_raw_facts": 141,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            },
+            {
+              "step": 4,
+              "documents": 2,
+              "right": 0,
+              "wrong": 1,
+              "missed": 0,
+              "emitted_slots": 163,
+              "unjudged_slots": 162,
+              "distinct_raw_facts": 163,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            }
+          ],
+          "treatment": [
+            {
+              "step": 1,
+              "documents": 2,
+              "right": 0,
+              "wrong": 0,
+              "missed": 0,
+              "emitted_slots": 66,
+              "unjudged_slots": 66,
+              "distinct_raw_facts": 66,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            },
+            {
+              "step": 2,
+              "documents": 2,
+              "right": 0,
+              "wrong": 0,
+              "missed": 0,
+              "emitted_slots": 106,
+              "unjudged_slots": 106,
+              "distinct_raw_facts": 106,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            },
+            {
+              "step": 3,
+              "documents": 2,
+              "right": 0,
+              "wrong": 0,
+              "missed": 0,
+              "emitted_slots": 137,
+              "unjudged_slots": 137,
+              "distinct_raw_facts": 137,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            },
+            {
+              "step": 4,
+              "documents": 2,
+              "right": 0,
+              "wrong": 0,
+              "missed": 0,
+              "emitted_slots": 158,
+              "unjudged_slots": 158,
+              "distinct_raw_facts": 158,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            }
+          ]
+        },
+        "redfm": {
+          "baseline": [
+            {
+              "step": 1,
+              "documents": 14,
+              "right": 21,
+              "wrong": 0,
+              "missed": 11,
+              "emitted_slots": 2756,
+              "unjudged_slots": 2735,
+              "distinct_raw_facts": 2756,
+              "gold_log_p_sum": -70.87016893178225,
+              "gold_targets": 32,
+              "f1": 0.7924528301886793,
+              "gold_log_p": -2.214692779118195
+            },
+            {
+              "step": 2,
+              "documents": 14,
+              "right": 20,
+              "wrong": 0,
+              "missed": 12,
+              "emitted_slots": 3256,
+              "unjudged_slots": 3236,
+              "distinct_raw_facts": 3256,
+              "gold_log_p_sum": -68.11352505441755,
+              "gold_targets": 32,
+              "f1": 0.7692307692307693,
+              "gold_log_p": -2.1285476579505485
+            },
+            {
+              "step": 3,
+              "documents": 14,
+              "right": 22,
+              "wrong": 0,
+              "missed": 10,
+              "emitted_slots": 3424,
+              "unjudged_slots": 3402,
+              "distinct_raw_facts": 3424,
+              "gold_log_p_sum": -73.46400681324303,
+              "gold_targets": 32,
+              "f1": 0.8148148148148148,
+              "gold_log_p": -2.2957502129138447
+            },
+            {
+              "step": 4,
+              "documents": 14,
+              "right": 23,
+              "wrong": 0,
+              "missed": 9,
+              "emitted_slots": 3486,
+              "unjudged_slots": 3463,
+              "distinct_raw_facts": 3486,
+              "gold_log_p_sum": -84.05996734043583,
+              "gold_targets": 32,
+              "f1": 0.8363636363636363,
+              "gold_log_p": -2.6268739793886198
+            }
+          ],
+          "treatment": [
+            {
+              "step": 1,
+              "documents": 14,
+              "right": 21,
+              "wrong": 0,
+              "missed": 11,
+              "emitted_slots": 2756,
+              "unjudged_slots": 2735,
+              "distinct_raw_facts": 2756,
+              "gold_log_p_sum": -70.87022513709962,
+              "gold_targets": 32,
+              "f1": 0.7924528301886793,
+              "gold_log_p": -2.2146945355343632
+            },
+            {
+              "step": 2,
+              "documents": 14,
+              "right": 20,
+              "wrong": 0,
+              "missed": 12,
+              "emitted_slots": 3256,
+              "unjudged_slots": 3236,
+              "distinct_raw_facts": 3256,
+              "gold_log_p_sum": -68.11352452356368,
+              "gold_targets": 32,
+              "f1": 0.7692307692307693,
+              "gold_log_p": -2.128547641361365
+            },
+            {
+              "step": 3,
+              "documents": 14,
+              "right": 20,
+              "wrong": 0,
+              "missed": 12,
+              "emitted_slots": 3508,
+              "unjudged_slots": 3488,
+              "distinct_raw_facts": 3508,
+              "gold_log_p_sum": -76.45223343418911,
+              "gold_targets": 32,
+              "f1": 0.7692307692307693,
+              "gold_log_p": -2.3891322948184097
+            },
+            {
+              "step": 4,
+              "documents": 14,
+              "right": 21,
+              "wrong": 0,
+              "missed": 11,
+              "emitted_slots": 3525,
+              "unjudged_slots": 3504,
+              "distinct_raw_facts": 3525,
+              "gold_log_p_sum": -86.85513695701957,
+              "gold_targets": 32,
+              "f1": 0.7924528301886793,
+              "gold_log_p": -2.7142230299068615
+            }
+          ]
+        },
+        "redocred": {
+          "baseline": [
+            {
+              "step": 1,
+              "documents": 2,
+              "right": 5,
+              "wrong": 13,
+              "missed": 53,
+              "emitted_slots": 26,
+              "unjudged_slots": 6,
+              "distinct_raw_facts": 26,
+              "gold_log_p_sum": -335.65167143940926,
+              "gold_targets": 58,
+              "f1": 0.13157894736842105,
+              "gold_log_p": -5.787097783438091
+            },
+            {
+              "step": 2,
+              "documents": 2,
+              "right": 9,
+              "wrong": 27,
+              "missed": 49,
+              "emitted_slots": 53,
+              "unjudged_slots": 9,
+              "distinct_raw_facts": 53,
+              "gold_log_p_sum": -314.4403738975525,
+              "gold_targets": 58,
+              "f1": 0.19148936170212766,
+              "gold_log_p": -5.421385756854353
+            },
+            {
+              "step": 3,
+              "documents": 2,
+              "right": 14,
+              "wrong": 35,
+              "missed": 44,
+              "emitted_slots": 73,
+              "unjudged_slots": 17,
+              "distinct_raw_facts": 73,
+              "gold_log_p_sum": -318.838970258832,
+              "gold_targets": 58,
+              "f1": 0.2616822429906542,
+              "gold_log_p": -5.497223625152276
+            },
+            {
+              "step": 4,
+              "documents": 2,
+              "right": 16,
+              "wrong": 43,
+              "missed": 42,
+              "emitted_slots": 90,
+              "unjudged_slots": 22,
+              "distinct_raw_facts": 90,
+              "gold_log_p_sum": -331.30756202340126,
+              "gold_targets": 58,
+              "f1": 0.27350427350427353,
+              "gold_log_p": -5.712199345231056
+            }
+          ],
+          "treatment": [
+            {
+              "step": 1,
+              "documents": 2,
+              "right": 5,
+              "wrong": 13,
+              "missed": 53,
+              "emitted_slots": 26,
+              "unjudged_slots": 6,
+              "distinct_raw_facts": 26,
+              "gold_log_p_sum": -335.65170380473137,
+              "gold_targets": 58,
+              "f1": 0.13157894736842105,
+              "gold_log_p": -5.787098341460886
+            },
+            {
+              "step": 2,
+              "documents": 2,
+              "right": 9,
+              "wrong": 27,
+              "missed": 49,
+              "emitted_slots": 53,
+              "unjudged_slots": 9,
+              "distinct_raw_facts": 53,
+              "gold_log_p_sum": -314.4401943832636,
+              "gold_targets": 58,
+              "f1": 0.19148936170212766,
+              "gold_log_p": -5.421382661780407
+            },
+            {
+              "step": 3,
+              "documents": 2,
+              "right": 13,
+              "wrong": 41,
+              "missed": 45,
+              "emitted_slots": 93,
+              "unjudged_slots": 30,
+              "distinct_raw_facts": 93,
+              "gold_log_p_sum": -337.5818116366863,
+              "gold_targets": 58,
+              "f1": 0.23214285714285715,
+              "gold_log_p": -5.820376062701488
+            },
+            {
+              "step": 4,
+              "documents": 2,
+              "right": 16,
+              "wrong": 61,
+              "missed": 42,
+              "emitted_slots": 131,
+              "unjudged_slots": 44,
+              "distinct_raw_facts": 131,
+              "gold_log_p_sum": -346.40700847655535,
+              "gold_targets": 58,
+              "f1": 0.23703703703703705,
+              "gold_log_p": -5.972534628906127
+            }
+          ]
+        },
+        "sredfm": {
+          "baseline": [
+            {
+              "step": 1,
+              "documents": 36,
+              "right": 67,
+              "wrong": 0,
+              "missed": 130,
+              "emitted_slots": 8202,
+              "unjudged_slots": 8135,
+              "distinct_raw_facts": 8202,
+              "gold_log_p_sum": -1033.6758273970336,
+              "gold_targets": 197,
+              "f1": 0.5075757575757576,
+              "gold_log_p": -5.247085418259053
+            },
+            {
+              "step": 2,
+              "documents": 36,
+              "right": 62,
+              "wrong": 0,
+              "missed": 135,
+              "emitted_slots": 9326,
+              "unjudged_slots": 9264,
+              "distinct_raw_facts": 9326,
+              "gold_log_p_sum": -1029.6109034921974,
+              "gold_targets": 197,
+              "f1": 0.47876447876447875,
+              "gold_log_p": -5.2264512867624235
+            },
+            {
+              "step": 3,
+              "documents": 36,
+              "right": 64,
+              "wrong": 0,
+              "missed": 133,
+              "emitted_slots": 9784,
+              "unjudged_slots": 9720,
+              "distinct_raw_facts": 9784,
+              "gold_log_p_sum": -1060.7444750380237,
+              "gold_targets": 197,
+              "f1": 0.4904214559386973,
+              "gold_log_p": -5.384489721005196
+            },
+            {
+              "step": 4,
+              "documents": 36,
+              "right": 68,
+              "wrong": 0,
+              "missed": 129,
+              "emitted_slots": 10081,
+              "unjudged_slots": 10013,
+              "distinct_raw_facts": 10081,
+              "gold_log_p_sum": -1107.4792772068176,
+              "gold_targets": 197,
+              "f1": 0.5132075471698113,
+              "gold_log_p": -5.6217222193239476
+            }
+          ],
+          "treatment": [
+            {
+              "step": 1,
+              "documents": 36,
+              "right": 67,
+              "wrong": 0,
+              "missed": 130,
+              "emitted_slots": 8202,
+              "unjudged_slots": 8135,
+              "distinct_raw_facts": 8202,
+              "gold_log_p_sum": -1033.6754796933383,
+              "gold_targets": 197,
+              "f1": 0.5075757575757576,
+              "gold_log_p": -5.247083653265676
+            },
+            {
+              "step": 2,
+              "documents": 36,
+              "right": 62,
+              "wrong": 0,
+              "missed": 135,
+              "emitted_slots": 9326,
+              "unjudged_slots": 9264,
+              "distinct_raw_facts": 9326,
+              "gold_log_p_sum": -1029.6107051898725,
+              "gold_targets": 197,
+              "f1": 0.47876447876447875,
+              "gold_log_p": -5.226450280151637
+            },
+            {
+              "step": 3,
+              "documents": 36,
+              "right": 65,
+              "wrong": 0,
+              "missed": 132,
+              "emitted_slots": 10488,
+              "unjudged_slots": 10423,
+              "distinct_raw_facts": 10488,
+              "gold_log_p_sum": -1060.8127327139955,
+              "gold_targets": 197,
+              "f1": 0.4961832061068702,
+              "gold_log_p": -5.384836206670028
+            },
+            {
+              "step": 4,
+              "documents": 36,
+              "right": 68,
+              "wrong": 0,
+              "missed": 129,
+              "emitted_slots": 10734,
+              "unjudged_slots": 10666,
+              "distinct_raw_facts": 10734,
+              "gold_log_p_sum": -1104.7874124189839,
+              "gold_targets": 197,
+              "f1": 0.5132075471698113,
+              "gold_log_p": -5.608057931060832
+            }
+          ]
+        }
+      },
+      "prefix": {
+        "immutable_inputs_checked": true,
+        "step_one_training_slots_checked": true,
+        "derived_prefix_exact": false,
+        "difference_entries": 499,
+        "changed_fields": {
+          "diffusion.rows": 54,
+          "diffusion.steps": 52,
+          "joint_nll": 52,
+          "positive_nll": 52,
+          "per_target.steps": 287,
+          "conditional_empty_nll": 2
+        },
+        "numeric_target_drift": {
+          "changed_numeric_values": 5930,
+          "max_absolute_difference": 0.00006580352783203125,
+          "field_maxima": {
+            "factor_log_p": 0.0000591278076171875,
+            "joint_log_p": 0.00006580352783203125,
+            "training_factor_log_p": 0.00006103515625,
+            "training_joint_log_p": 0.00006580352783203125
+          }
+        },
+        "step_differences": [
+          {
+            "step": 1,
+            "f1": 0,
+            "right": 0,
+            "wrong": 0,
+            "missed": 0,
+            "gold_log_p": 9.029026326601297e-7,
+            "emitted_slots": 0,
+            "unjudged_slots": 0
+          },
+          {
+            "step": 2,
+            "f1": 0,
+            "right": 0,
+            "wrong": 0,
+            "missed": 0,
+            "gold_log_p": 0.0000013182838598524427,
+            "emitted_slots": 0,
+            "unjudged_slots": 0
+          }
+        ],
+        "selected_rows": {
+          "actual_rows": 23791,
+          "reference_rows": 23791,
+          "only_actual": 0,
+          "only_reference": 0,
+          "changed_fact_identities": 4,
+          "same_fact_rows": 23787,
+          "changed_same_fact_probabilities": 23775,
+          "max_same_fact_probability_difference": 0.000014027925643533834,
+          "max_same_fact_log_probability_difference": 0.00010251998901367188,
+          "changed_documents": [
+            "klue-re-v1_dev_05754",
+            "110379",
+            "1169039-0",
+            "6140030-0",
+            "8954314-0",
+            "8993179-0",
+            "282573-0",
+            "1090572-0",
+            "6391274",
+            "6768798",
+            "1169482-0",
+            "13820463-0",
+            "987366",
+            "1697887",
+            "1796779",
+            "5466118",
+            "8367051",
+            "klue-re-v1_dev_01713",
+            "689985-0",
+            "1767632-1",
+            "76346-1",
+            "106950-1",
+            "8345689",
+            "6558596",
+            "4418337",
+            "194717-0",
+            "1180293",
+            "44756",
+            "579219",
+            "644779-0",
+            "9209753",
+            "4570897",
+            "2492957",
+            "Association of Australian Artistes",
+            "729606",
+            "39508",
+            "Nicky Ladanowski",
+            "3101527",
+            "7232169",
+            "7503",
+            "4919053",
+            "380743",
+            "848134",
+            "268162",
+            "13486213",
+            "4603449",
+            "7192424",
+            "1071550",
+            "6249262",
+            "888506",
+            "273072",
+            "58016323",
+            "58016323",
+            "2461151"
+          ]
+        },
+        "same_target_log_p_drift": [
+          {
+            "step": 1,
+            "target_exposures": 287,
+            "differing_target_exposures": 278,
+            "max_absolute_same_target_log_p_drift": 0.00006580352783203125,
+            "mean_absolute_same_target_log_p_drift": 0.000007664797769190958,
+            "mean_signed_same_target_log_p_drift": 9.029026334709407e-7
+          },
+          {
+            "step": 2,
+            "target_exposures": 287,
+            "differing_target_exposures": 282,
+            "max_absolute_same_target_log_p_drift": 0.00006103515625,
+            "mean_absolute_same_target_log_p_drift": 0.000008090563079517477,
+            "mean_signed_same_target_log_p_drift": 0.0000013182838593418175
+          }
+        ]
+      },
+      "report_wall_seconds": 333.58953212
+    },
+    {
+      "index": 1,
+      "cohort": "redocred",
+      "arm": "Q",
+      "control": {
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json",
+        "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "device_seed_decimal": null
+      },
+      "treatment": {
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/recovered-q-redocred.json",
+        "sha256": "7be175416ee08cbe7c0a6831c7361949c700b03536ad7a993b992816f9cabc7b",
+        "evaluator_sha256": "93bec5503af3bba276286bedd3057a7617ba9df627542bf181d91e5dbca92ec5",
+        "device_seed_decimal": null
+      },
+      "step3_descriptive_decide_signature": {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -4.72032329709421,
+        "treatment": -4.942738461379629,
+        "point_estimate": -0.22241516428541885,
+        "ci95": [
+          -0.2891838475194771,
+          -0.15450013820201575
+        ],
+        "n_documents": 39,
+        "step": 3,
+        "treatment_step": 3,
+        "aggregation": "sum training_joint_log_p / fixed gold targets",
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect"
+        ]
+      },
+      "baseline": [
+        {
+          "step": 1,
+          "documents": 40,
+          "right": 272,
+          "wrong": 191,
+          "missed": 1126,
+          "emitted_slots": 625,
+          "unjudged_slots": 107,
+          "distinct_raw_facts": 625,
+          "gold_log_p_sum": -6841.434169722721,
+          "gold_targets": 1398,
+          "f1": 0.292315959161741,
+          "gold_log_p": -4.893729735137855
+        },
+        {
+          "step": 2,
+          "documents": 40,
+          "right": 348,
+          "wrong": 397,
+          "missed": 1050,
+          "emitted_slots": 1105,
+          "unjudged_slots": 259,
+          "distinct_raw_facts": 1105,
+          "gold_log_p_sum": -6397.605098659638,
+          "gold_targets": 1398,
+          "f1": 0.324778348110126,
+          "gold_log_p": -4.5762554353788545
+        },
+        {
+          "step": 3,
+          "documents": 40,
+          "right": 395,
+          "wrong": 653,
+          "missed": 1003,
+          "emitted_slots": 1613,
+          "unjudged_slots": 436,
+          "distinct_raw_facts": 1613,
+          "gold_log_p_sum": -6599.0119693377055,
+          "gold_targets": 1398,
+          "f1": 0.32297628781684384,
+          "gold_log_p": -4.72032329709421
+        },
+        {
+          "step": 4,
+          "documents": 40,
+          "right": 427,
+          "wrong": 837,
+          "missed": 971,
+          "emitted_slots": 2053,
+          "unjudged_slots": 620,
+          "distinct_raw_facts": 2053,
+          "gold_log_p_sum": -6936.53982174769,
+          "gold_targets": 1398,
+          "f1": 0.3208114199849737,
+          "gold_log_p": -4.961759529147132
+        }
+      ],
+      "treatment_steps": [
+        {
+          "step": 1,
+          "documents": 40,
+          "right": 272,
+          "wrong": 191,
+          "missed": 1126,
+          "emitted_slots": 625,
+          "unjudged_slots": 107,
+          "distinct_raw_facts": 625,
+          "gold_log_p_sum": -6841.4388605207205,
+          "gold_targets": 1398,
+          "f1": 0.292315959161741,
+          "gold_log_p": -4.893733090501231
+        },
+        {
+          "step": 2,
+          "documents": 40,
+          "right": 348,
+          "wrong": 397,
+          "missed": 1050,
+          "emitted_slots": 1105,
+          "unjudged_slots": 259,
+          "distinct_raw_facts": 1105,
+          "gold_log_p_sum": -6397.609549055342,
+          "gold_targets": 1398,
+          "f1": 0.324778348110126,
+          "gold_log_p": -4.576258618780645
+        },
+        {
+          "step": 3,
+          "documents": 40,
+          "right": 398,
+          "wrong": 755,
+          "missed": 1000,
+          "emitted_slots": 1931,
+          "unjudged_slots": 645,
+          "distinct_raw_facts": 1931,
+          "gold_log_p_sum": -6909.948369008722,
+          "gold_targets": 1398,
+          "f1": 0.3120344962759702,
+          "gold_log_p": -4.942738461379629
+        },
+        {
+          "step": 4,
+          "documents": 40,
+          "right": 445,
+          "wrong": 1109,
+          "missed": 953,
+          "emitted_slots": 2742,
+          "unjudged_slots": 1003,
+          "distinct_raw_facts": 2742,
+          "gold_log_p_sum": -7157.584662852925,
+          "gold_targets": 1398,
+          "f1": 0.30149051490514905,
+          "gold_log_p": -5.119874580009245
+        }
+      ],
+      "by_source": {
+        "redocred": {
+          "baseline": [
+            {
+              "step": 1,
+              "documents": 40,
+              "right": 272,
+              "wrong": 191,
+              "missed": 1126,
+              "emitted_slots": 625,
+              "unjudged_slots": 107,
+              "distinct_raw_facts": 625,
+              "gold_log_p_sum": -6841.434169722721,
+              "gold_targets": 1398,
+              "f1": 0.292315959161741,
+              "gold_log_p": -4.893729735137855
+            },
+            {
+              "step": 2,
+              "documents": 40,
+              "right": 348,
+              "wrong": 397,
+              "missed": 1050,
+              "emitted_slots": 1105,
+              "unjudged_slots": 259,
+              "distinct_raw_facts": 1105,
+              "gold_log_p_sum": -6397.605098659638,
+              "gold_targets": 1398,
+              "f1": 0.324778348110126,
+              "gold_log_p": -4.5762554353788545
+            },
+            {
+              "step": 3,
+              "documents": 40,
+              "right": 395,
+              "wrong": 653,
+              "missed": 1003,
+              "emitted_slots": 1613,
+              "unjudged_slots": 436,
+              "distinct_raw_facts": 1613,
+              "gold_log_p_sum": -6599.0119693377055,
+              "gold_targets": 1398,
+              "f1": 0.32297628781684384,
+              "gold_log_p": -4.72032329709421
+            },
+            {
+              "step": 4,
+              "documents": 40,
+              "right": 427,
+              "wrong": 837,
+              "missed": 971,
+              "emitted_slots": 2053,
+              "unjudged_slots": 620,
+              "distinct_raw_facts": 2053,
+              "gold_log_p_sum": -6936.53982174769,
+              "gold_targets": 1398,
+              "f1": 0.3208114199849737,
+              "gold_log_p": -4.961759529147132
+            }
+          ],
+          "treatment": [
+            {
+              "step": 1,
+              "documents": 40,
+              "right": 272,
+              "wrong": 191,
+              "missed": 1126,
+              "emitted_slots": 625,
+              "unjudged_slots": 107,
+              "distinct_raw_facts": 625,
+              "gold_log_p_sum": -6841.4388605207205,
+              "gold_targets": 1398,
+              "f1": 0.292315959161741,
+              "gold_log_p": -4.893733090501231
+            },
+            {
+              "step": 2,
+              "documents": 40,
+              "right": 348,
+              "wrong": 397,
+              "missed": 1050,
+              "emitted_slots": 1105,
+              "unjudged_slots": 259,
+              "distinct_raw_facts": 1105,
+              "gold_log_p_sum": -6397.609549055342,
+              "gold_targets": 1398,
+              "f1": 0.324778348110126,
+              "gold_log_p": -4.576258618780645
+            },
+            {
+              "step": 3,
+              "documents": 40,
+              "right": 398,
+              "wrong": 755,
+              "missed": 1000,
+              "emitted_slots": 1931,
+              "unjudged_slots": 645,
+              "distinct_raw_facts": 1931,
+              "gold_log_p_sum": -6909.948369008722,
+              "gold_targets": 1398,
+              "f1": 0.3120344962759702,
+              "gold_log_p": -4.942738461379629
+            },
+            {
+              "step": 4,
+              "documents": 40,
+              "right": 445,
+              "wrong": 1109,
+              "missed": 953,
+              "emitted_slots": 2742,
+              "unjudged_slots": 1003,
+              "distinct_raw_facts": 2742,
+              "gold_log_p_sum": -7157.584662852925,
+              "gold_targets": 1398,
+              "f1": 0.30149051490514905,
+              "gold_log_p": -5.119874580009245
+            }
+          ]
+        }
+      },
+      "prefix": {
+        "immutable_inputs_checked": true,
+        "step_one_training_slots_checked": true,
+        "derived_prefix_exact": false,
+        "difference_entries": 1596,
+        "changed_fields": {
+          "diffusion.steps": 39,
+          "diffusion.rows": 40,
+          "joint_nll": 40,
+          "positive_nll": 39,
+          "conditional_empty_nll": 40,
+          "per_target.steps": 1398
+        },
+        "numeric_target_drift": {
+          "changed_numeric_values": 29487,
+          "max_absolute_difference": 0.005290031433105469,
+          "field_maxima": {
+            "factor_log_p": 0.0034093856811523438,
+            "joint_log_p": 0.005290031433105469,
+            "training_factor_log_p": 0.0034093856811523438,
+            "training_joint_log_p": 0.005290031433105469
+          }
+        },
+        "step_differences": [
+          {
+            "step": 1,
+            "f1": 0,
+            "right": 0,
+            "wrong": 0,
+            "missed": 0,
+            "gold_log_p": -0.000003355363375590059,
+            "emitted_slots": 0,
+            "unjudged_slots": 0
+          },
+          {
+            "step": 2,
+            "f1": 0,
+            "right": 0,
+            "wrong": 0,
+            "missed": 0,
+            "gold_log_p": -0.0000031834017901744005,
+            "emitted_slots": 0,
+            "unjudged_slots": 0
+          }
+        ],
+        "selected_rows": {
+          "actual_rows": 1730,
+          "reference_rows": 1730,
+          "only_actual": 0,
+          "only_reference": 0,
+          "changed_fact_identities": 0,
+          "same_fact_rows": 1730,
+          "changed_same_fact_probabilities": 1730,
+          "max_same_fact_probability_difference": 0.0003462939337800508,
+          "max_same_fact_log_probability_difference": 0.0013337135314941406,
+          "changed_documents": [
+            "Tartu",
+            "Carey Business School",
+            "Ocean Waves (film)",
+            "Wayne Gretzky Drive",
+            "Siberia Governorate",
+            "Clear and Present Danger (film)",
+            "Glandularia",
+            "Carl Dix",
+            "Guarenas Cathedral",
+            "Scimitar oryx",
+            "Ernesto D'Alessio",
+            "Link River",
+            "San Pablito, Puebla",
+            "I Knew You Were Trouble",
+            "Metropolitan statistical area",
+            "Raimundo Fernández-Villaverde, Marquis of Pozo Rubio",
+            "Admission to the Union",
+            "L'Oblat",
+            "Ali Abdullah Ahmed",
+            "The Christian Manifesto",
+            "Association of Australian Artistes",
+            "Fyllingen Fotball",
+            "University College London Hospitals NHS Foundation Trust",
+            "Nicky Ladanowski",
+            "Surreal (song)",
+            "Two Doors Down",
+            "Lehmann Bernheimer",
+            "ROKETSAN",
+            "WUIS",
+            "ABBA Live",
+            "Lookin Ass",
+            "Tropic of Cancer (film)",
+            "Rockefeller Brothers Fund",
+            "ELAM (Latin American School of Medicine) Cuba",
+            "Fingerpori",
+            "Between Five and Seven",
+            "Cassin's finch",
+            "Scott Porter",
+            "Cinema Verity",
+            "Bill DeMott"
+          ]
+        },
+        "same_target_log_p_drift": [
+          {
+            "step": 1,
+            "target_exposures": 1398,
+            "differing_target_exposures": 1384,
+            "max_absolute_same_target_log_p_drift": 0.004222869873046875,
+            "mean_absolute_same_target_log_p_drift": 0.00002552221032213926,
+            "mean_signed_same_target_log_p_drift": -0.000003355363375895013
+          },
+          {
+            "step": 2,
+            "target_exposures": 1398,
+            "differing_target_exposures": 1382,
+            "max_absolute_same_target_log_p_drift": 0.005290031433105469,
+            "mean_absolute_same_target_log_p_drift": 0.00002705705124293274,
+            "mean_signed_same_target_log_p_drift": -0.000003183401790640726
+          }
+        ]
+      },
+      "report_wall_seconds": 642.485809778
+    },
+    {
+      "index": 2,
+      "cohort": "native",
+      "arm": "G",
+      "control": {
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json",
+        "sha256": "09b6d31ca2314a08eee69283d3a5b6d76ff4f3cb633ec5514baf6c2fe4593760",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "device_seed_decimal": "17585588893490979452"
+      },
+      "treatment": {
+        "path": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/treatment/report.json",
+        "sha256": "c4f7515618657c854815ef6e5a84e848f898153cc6e447d9dff2fb5bc7766623",
+        "evaluator_sha256": "728eb26f52f4e5a39f765af4a4f5e9f61d11112d21230ad123518302ede7e331",
+        "device_seed_decimal": "17585588893490979452"
+      },
+      "step3_descriptive_decide_signature": {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -5.062883108397556,
+        "treatment": -5.064348526917177,
+        "point_estimate": -0.001465418519621231,
+        "ci95": [
+          -0.012688724579770261,
+          0.010170347946618525
+        ],
+        "n_documents": 51,
+        "step": 3,
+        "treatment_step": 3,
+        "aggregation": "sum training_joint_log_p / fixed gold targets",
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect"
+        ]
+      },
+      "baseline": [
+        {
+          "step": 1,
+          "documents": 54,
+          "right": 93,
+          "wrong": 13,
+          "missed": 194,
+          "emitted_slots": 11050,
+          "unjudged_slots": 10942,
+          "distinct_raw_facts": 11050,
+          "gold_log_p_sum": -1440.197667768225,
+          "gold_targets": 287,
+          "f1": 0.4732824427480916,
+          "gold_log_p": -5.018110340655836
+        },
+        {
+          "step": 2,
+          "documents": 54,
+          "right": 91,
+          "wrong": 27,
+          "missed": 196,
+          "emitted_slots": 12741,
+          "unjudged_slots": 12615,
+          "distinct_raw_facts": 12741,
+          "gold_log_p_sum": -1412.1648024441674,
+          "gold_targets": 287,
+          "f1": 0.44938271604938274,
+          "gold_log_p": -4.920434851721838
+        },
+        {
+          "step": 3,
+          "documents": 54,
+          "right": 100,
+          "wrong": 35,
+          "missed": 187,
+          "emitted_slots": 13422,
+          "unjudged_slots": 13280,
+          "distinct_raw_facts": 13422,
+          "gold_log_p_sum": -1453.0474521100987,
+          "gold_targets": 287,
+          "f1": 0.47393364928909953,
+          "gold_log_p": -5.062883108397556
+        },
+        {
+          "step": 4,
+          "documents": 54,
+          "right": 107,
+          "wrong": 44,
+          "missed": 180,
+          "emitted_slots": 13820,
+          "unjudged_slots": 13660,
+          "distinct_raw_facts": 13820,
+          "gold_log_p_sum": -1522.8468065706547,
+          "gold_targets": 287,
+          "f1": 0.4885844748858447,
+          "gold_log_p": -5.306086434044093
+        }
+      ],
+      "treatment_steps": [
+        {
+          "step": 1,
+          "documents": 54,
+          "right": 93,
+          "wrong": 13,
+          "missed": 194,
+          "emitted_slots": 11050,
+          "unjudged_slots": 10942,
+          "distinct_raw_facts": 11050,
+          "gold_log_p_sum": -1440.1976511105895,
+          "gold_targets": 287,
+          "f1": 0.4732824427480916,
+          "gold_log_p": -5.018110282615295
+        },
+        {
+          "step": 2,
+          "documents": 54,
+          "right": 91,
+          "wrong": 27,
+          "missed": 196,
+          "emitted_slots": 12741,
+          "unjudged_slots": 12615,
+          "distinct_raw_facts": 12741,
+          "gold_log_p_sum": -1412.1649982226081,
+          "gold_targets": 287,
+          "f1": 0.44938271604938274,
+          "gold_log_p": -4.920435533876684
+        },
+        {
+          "step": 3,
+          "documents": 54,
+          "right": 105,
+          "wrong": 37,
+          "missed": 182,
+          "emitted_slots": 13468,
+          "unjudged_slots": 13318,
+          "distinct_raw_facts": 13468,
+          "gold_log_p_sum": -1453.46802722523,
+          "gold_targets": 287,
+          "f1": 0.48951048951048953,
+          "gold_log_p": -5.064348526917177
+        },
+        {
+          "step": 4,
+          "documents": 54,
+          "right": 106,
+          "wrong": 46,
+          "missed": 181,
+          "emitted_slots": 13873,
+          "unjudged_slots": 13711,
+          "distinct_raw_facts": 13873,
+          "gold_log_p_sum": -1522.042773685418,
+          "gold_targets": 287,
+          "f1": 0.48291571753986334,
+          "gold_log_p": -5.303284925733164
+        }
+      ],
+      "by_source": {
+        "klue": {
+          "baseline": [
+            {
+              "step": 1,
+              "documents": 2,
+              "right": 0,
+              "wrong": 0,
+              "missed": 0,
+              "emitted_slots": 66,
+              "unjudged_slots": 66,
+              "distinct_raw_facts": 66,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            },
+            {
+              "step": 2,
+              "documents": 2,
+              "right": 0,
+              "wrong": 0,
+              "missed": 0,
+              "emitted_slots": 106,
+              "unjudged_slots": 106,
+              "distinct_raw_facts": 106,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            },
+            {
+              "step": 3,
+              "documents": 2,
+              "right": 0,
+              "wrong": 0,
+              "missed": 0,
+              "emitted_slots": 141,
+              "unjudged_slots": 141,
+              "distinct_raw_facts": 141,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            },
+            {
+              "step": 4,
+              "documents": 2,
+              "right": 0,
+              "wrong": 1,
+              "missed": 0,
+              "emitted_slots": 163,
+              "unjudged_slots": 162,
+              "distinct_raw_facts": 163,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            }
+          ],
+          "treatment": [
+            {
+              "step": 1,
+              "documents": 2,
+              "right": 0,
+              "wrong": 0,
+              "missed": 0,
+              "emitted_slots": 66,
+              "unjudged_slots": 66,
+              "distinct_raw_facts": 66,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            },
+            {
+              "step": 2,
+              "documents": 2,
+              "right": 0,
+              "wrong": 0,
+              "missed": 0,
+              "emitted_slots": 106,
+              "unjudged_slots": 106,
+              "distinct_raw_facts": 106,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            },
+            {
+              "step": 3,
+              "documents": 2,
+              "right": 0,
+              "wrong": 0,
+              "missed": 0,
+              "emitted_slots": 138,
+              "unjudged_slots": 138,
+              "distinct_raw_facts": 138,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            },
+            {
+              "step": 4,
+              "documents": 2,
+              "right": 0,
+              "wrong": 1,
+              "missed": 0,
+              "emitted_slots": 162,
+              "unjudged_slots": 161,
+              "distinct_raw_facts": 162,
+              "gold_log_p_sum": 0,
+              "gold_targets": 0,
+              "f1": 0,
+              "gold_log_p": null
+            }
+          ]
+        },
+        "redfm": {
+          "baseline": [
+            {
+              "step": 1,
+              "documents": 14,
+              "right": 21,
+              "wrong": 0,
+              "missed": 11,
+              "emitted_slots": 2756,
+              "unjudged_slots": 2735,
+              "distinct_raw_facts": 2756,
+              "gold_log_p_sum": -70.87016893178225,
+              "gold_targets": 32,
+              "f1": 0.7924528301886793,
+              "gold_log_p": -2.214692779118195
+            },
+            {
+              "step": 2,
+              "documents": 14,
+              "right": 20,
+              "wrong": 0,
+              "missed": 12,
+              "emitted_slots": 3256,
+              "unjudged_slots": 3236,
+              "distinct_raw_facts": 3256,
+              "gold_log_p_sum": -68.11352505441755,
+              "gold_targets": 32,
+              "f1": 0.7692307692307693,
+              "gold_log_p": -2.1285476579505485
+            },
+            {
+              "step": 3,
+              "documents": 14,
+              "right": 22,
+              "wrong": 0,
+              "missed": 10,
+              "emitted_slots": 3424,
+              "unjudged_slots": 3402,
+              "distinct_raw_facts": 3424,
+              "gold_log_p_sum": -73.46400681324303,
+              "gold_targets": 32,
+              "f1": 0.8148148148148148,
+              "gold_log_p": -2.2957502129138447
+            },
+            {
+              "step": 4,
+              "documents": 14,
+              "right": 23,
+              "wrong": 0,
+              "missed": 9,
+              "emitted_slots": 3486,
+              "unjudged_slots": 3463,
+              "distinct_raw_facts": 3486,
+              "gold_log_p_sum": -84.05996734043583,
+              "gold_targets": 32,
+              "f1": 0.8363636363636363,
+              "gold_log_p": -2.6268739793886198
+            }
+          ],
+          "treatment": [
+            {
+              "step": 1,
+              "documents": 14,
+              "right": 21,
+              "wrong": 0,
+              "missed": 11,
+              "emitted_slots": 2756,
+              "unjudged_slots": 2735,
+              "distinct_raw_facts": 2756,
+              "gold_log_p_sum": -70.87020745314658,
+              "gold_targets": 32,
+              "f1": 0.7924528301886793,
+              "gold_log_p": -2.2146939829108305
+            },
+            {
+              "step": 2,
+              "documents": 14,
+              "right": 20,
+              "wrong": 0,
+              "missed": 12,
+              "emitted_slots": 3256,
+              "unjudged_slots": 3236,
+              "distinct_raw_facts": 3256,
+              "gold_log_p_sum": -68.11348439566791,
+              "gold_targets": 32,
+              "f1": 0.7692307692307693,
+              "gold_log_p": -2.128546387364622
+            },
+            {
+              "step": 3,
+              "documents": 14,
+              "right": 22,
+              "wrong": 0,
+              "missed": 10,
+              "emitted_slots": 3425,
+              "unjudged_slots": 3403,
+              "distinct_raw_facts": 3425,
+              "gold_log_p_sum": -73.53802266158164,
+              "gold_targets": 32,
+              "f1": 0.8148148148148148,
+              "gold_log_p": -2.298063208174426
+            },
+            {
+              "step": 4,
+              "documents": 14,
+              "right": 22,
+              "wrong": 0,
+              "missed": 10,
+              "emitted_slots": 3488,
+              "unjudged_slots": 3466,
+              "distinct_raw_facts": 3488,
+              "gold_log_p_sum": -84.1220577149652,
+              "gold_targets": 32,
+              "f1": 0.8148148148148148,
+              "gold_log_p": -2.6288143035926623
+            }
+          ]
+        },
+        "redocred": {
+          "baseline": [
+            {
+              "step": 1,
+              "documents": 2,
+              "right": 5,
+              "wrong": 13,
+              "missed": 53,
+              "emitted_slots": 26,
+              "unjudged_slots": 6,
+              "distinct_raw_facts": 26,
+              "gold_log_p_sum": -335.65167143940926,
+              "gold_targets": 58,
+              "f1": 0.13157894736842105,
+              "gold_log_p": -5.787097783438091
+            },
+            {
+              "step": 2,
+              "documents": 2,
+              "right": 9,
+              "wrong": 27,
+              "missed": 49,
+              "emitted_slots": 53,
+              "unjudged_slots": 9,
+              "distinct_raw_facts": 53,
+              "gold_log_p_sum": -314.4403738975525,
+              "gold_targets": 58,
+              "f1": 0.19148936170212766,
+              "gold_log_p": -5.421385756854353
+            },
+            {
+              "step": 3,
+              "documents": 2,
+              "right": 14,
+              "wrong": 35,
+              "missed": 44,
+              "emitted_slots": 73,
+              "unjudged_slots": 17,
+              "distinct_raw_facts": 73,
+              "gold_log_p_sum": -318.838970258832,
+              "gold_targets": 58,
+              "f1": 0.2616822429906542,
+              "gold_log_p": -5.497223625152276
+            },
+            {
+              "step": 4,
+              "documents": 2,
+              "right": 16,
+              "wrong": 43,
+              "missed": 42,
+              "emitted_slots": 90,
+              "unjudged_slots": 22,
+              "distinct_raw_facts": 90,
+              "gold_log_p_sum": -331.30756202340126,
+              "gold_targets": 58,
+              "f1": 0.27350427350427353,
+              "gold_log_p": -5.712199345231056
+            }
+          ],
+          "treatment": [
+            {
+              "step": 1,
+              "documents": 2,
+              "right": 5,
+              "wrong": 13,
+              "missed": 53,
+              "emitted_slots": 26,
+              "unjudged_slots": 6,
+              "distinct_raw_facts": 26,
+              "gold_log_p_sum": -335.65171870589256,
+              "gold_targets": 58,
+              "f1": 0.13157894736842105,
+              "gold_log_p": -5.787098598377458
+            },
+            {
+              "step": 2,
+              "documents": 2,
+              "right": 9,
+              "wrong": 27,
+              "missed": 49,
+              "emitted_slots": 53,
+              "unjudged_slots": 9,
+              "distinct_raw_facts": 53,
+              "gold_log_p_sum": -314.44038385152817,
+              "gold_targets": 58,
+              "f1": 0.19148936170212766,
+              "gold_log_p": -5.421385928474623
+            },
+            {
+              "step": 3,
+              "documents": 2,
+              "right": 15,
+              "wrong": 37,
+              "missed": 43,
+              "emitted_slots": 80,
+              "unjudged_slots": 20,
+              "distinct_raw_facts": 80,
+              "gold_log_p_sum": -318.9868290871382,
+              "gold_targets": 58,
+              "f1": 0.2727272727272727,
+              "gold_log_p": -5.499772915295486
+            },
+            {
+              "step": 4,
+              "documents": 2,
+              "right": 16,
+              "wrong": 45,
+              "missed": 42,
+              "emitted_slots": 101,
+              "unjudged_slots": 30,
+              "distinct_raw_facts": 101,
+              "gold_log_p_sum": -330.0700604394078,
+              "gold_targets": 58,
+              "f1": 0.2689075630252101,
+              "gold_log_p": -5.690863111024273
+            }
+          ]
+        },
+        "sredfm": {
+          "baseline": [
+            {
+              "step": 1,
+              "documents": 36,
+              "right": 67,
+              "wrong": 0,
+              "missed": 130,
+              "emitted_slots": 8202,
+              "unjudged_slots": 8135,
+              "distinct_raw_facts": 8202,
+              "gold_log_p_sum": -1033.6758273970336,
+              "gold_targets": 197,
+              "f1": 0.5075757575757576,
+              "gold_log_p": -5.247085418259053
+            },
+            {
+              "step": 2,
+              "documents": 36,
+              "right": 62,
+              "wrong": 0,
+              "missed": 135,
+              "emitted_slots": 9326,
+              "unjudged_slots": 9264,
+              "distinct_raw_facts": 9326,
+              "gold_log_p_sum": -1029.6109034921974,
+              "gold_targets": 197,
+              "f1": 0.47876447876447875,
+              "gold_log_p": -5.2264512867624235
+            },
+            {
+              "step": 3,
+              "documents": 36,
+              "right": 64,
+              "wrong": 0,
+              "missed": 133,
+              "emitted_slots": 9784,
+              "unjudged_slots": 9720,
+              "distinct_raw_facts": 9784,
+              "gold_log_p_sum": -1060.7444750380237,
+              "gold_targets": 197,
+              "f1": 0.4904214559386973,
+              "gold_log_p": -5.384489721005196
+            },
+            {
+              "step": 4,
+              "documents": 36,
+              "right": 68,
+              "wrong": 0,
+              "missed": 129,
+              "emitted_slots": 10081,
+              "unjudged_slots": 10013,
+              "distinct_raw_facts": 10081,
+              "gold_log_p_sum": -1107.4792772068176,
+              "gold_targets": 197,
+              "f1": 0.5132075471698113,
+              "gold_log_p": -5.6217222193239476
+            }
+          ],
+          "treatment": [
+            {
+              "step": 1,
+              "documents": 36,
+              "right": 67,
+              "wrong": 0,
+              "missed": 130,
+              "emitted_slots": 8202,
+              "unjudged_slots": 8135,
+              "distinct_raw_facts": 8202,
+              "gold_log_p_sum": -1033.6757249515504,
+              "gold_targets": 197,
+              "f1": 0.5075757575757576,
+              "gold_log_p": -5.24708489823122
+            },
+            {
+              "step": 2,
+              "documents": 36,
+              "right": 62,
+              "wrong": 0,
+              "missed": 135,
+              "emitted_slots": 9326,
+              "unjudged_slots": 9264,
+              "distinct_raw_facts": 9326,
+              "gold_log_p_sum": -1029.611129975412,
+              "gold_targets": 197,
+              "f1": 0.47876447876447875,
+              "gold_log_p": -5.226452436423411
+            },
+            {
+              "step": 3,
+              "documents": 36,
+              "right": 68,
+              "wrong": 0,
+              "missed": 129,
+              "emitted_slots": 9825,
+              "unjudged_slots": 9757,
+              "distinct_raw_facts": 9825,
+              "gold_log_p_sum": -1060.94317547651,
+              "gold_targets": 197,
+              "f1": 0.5132075471698113,
+              "gold_log_p": -5.38549835267264
+            },
+            {
+              "step": 4,
+              "documents": 36,
+              "right": 68,
+              "wrong": 0,
+              "missed": 129,
+              "emitted_slots": 10122,
+              "unjudged_slots": 10054,
+              "distinct_raw_facts": 10122,
+              "gold_log_p_sum": -1107.850655531045,
+              "gold_targets": 197,
+              "f1": 0.5132075471698113,
+              "gold_log_p": -5.623607388482462
+            }
+          ]
+        }
+      },
+      "prefix": {
+        "immutable_inputs_checked": true,
+        "step_one_training_slots_checked": true,
+        "derived_prefix_exact": false,
+        "difference_entries": 499,
+        "changed_fields": {
+          "diffusion.rows": 54,
+          "diffusion.steps": 52,
+          "joint_nll": 52,
+          "positive_nll": 52,
+          "per_target.steps": 287,
+          "conditional_empty_nll": 2
+        },
+        "numeric_target_drift": {
+          "changed_numeric_values": 6024,
+          "max_absolute_difference": 1,
+          "field_maxima": {
+            "factor_log_p": 0.00005137920379638672,
+            "joint_log_p": 0.00005555152893066406,
+            "training_factor_log_p": 0.00005137920379638672,
+            "training_joint_log_p": 0.00005555152893066406,
+            "factor_rank": 1
+          }
+        },
+        "step_differences": [
+          {
+            "step": 1,
+            "f1": 0,
+            "right": 0,
+            "wrong": 0,
+            "missed": 0,
+            "gold_log_p": 5.804054126201663e-8,
+            "emitted_slots": 0,
+            "unjudged_slots": 0
+          },
+          {
+            "step": 2,
+            "f1": 0,
+            "right": 0,
+            "wrong": 0,
+            "missed": 0,
+            "gold_log_p": -6.821548454993831e-7,
+            "emitted_slots": 0,
+            "unjudged_slots": 0
+          }
+        ],
+        "selected_rows": {
+          "actual_rows": 23791,
+          "reference_rows": 23791,
+          "only_actual": 0,
+          "only_reference": 0,
+          "changed_fact_identities": 4,
+          "same_fact_rows": 23787,
+          "changed_same_fact_probabilities": 23778,
+          "max_same_fact_probability_difference": 0.000013477184818477816,
+          "max_same_fact_log_probability_difference": 0.0001049041748046875,
+          "changed_documents": [
+            "klue-re-v1_dev_05754",
+            "110379",
+            "1169039-0",
+            "6140030-0",
+            "8954314-0",
+            "8993179-0",
+            "282573-0",
+            "1090572-0",
+            "6391274",
+            "6768798",
+            "1169482-0",
+            "13820463-0",
+            "987366",
+            "1697887",
+            "1796779",
+            "5466118",
+            "8367051",
+            "klue-re-v1_dev_01713",
+            "689985-0",
+            "1767632-1",
+            "76346-1",
+            "106950-1",
+            "8345689",
+            "6558596",
+            "4418337",
+            "194717-0",
+            "1180293",
+            "44756",
+            "579219",
+            "644779-0",
+            "9209753",
+            "4570897",
+            "2492957",
+            "Association of Australian Artistes",
+            "729606",
+            "39508",
+            "Nicky Ladanowski",
+            "3101527",
+            "7232169",
+            "7503",
+            "4919053",
+            "380743",
+            "848134",
+            "268162",
+            "13486213",
+            "4603449",
+            "7192424",
+            "1071550",
+            "6249262",
+            "888506",
+            "273072",
+            "58016323",
+            "58016323",
+            "2461151"
+          ]
+        },
+        "same_target_log_p_drift": [
+          {
+            "step": 1,
+            "target_exposures": 287,
+            "differing_target_exposures": 280,
+            "max_absolute_same_target_log_p_drift": 0.00005555152893066406,
+            "mean_absolute_same_target_log_p_drift": 0.000008316386088676984,
+            "mean_signed_same_target_log_p_drift": 5.8040542054259405e-8
+          },
+          {
+            "step": 2,
+            "target_exposures": 287,
+            "differing_target_exposures": 280,
+            "max_absolute_same_target_log_p_drift": 0.000049591064453125,
+            "mean_absolute_same_target_log_p_drift": 0.00000863166149536907,
+            "mean_signed_same_target_log_p_drift": -6.821548455891293e-7
+          }
+        ]
+      },
+      "report_wall_seconds": 334.356348419
+    },
+    {
+      "index": 3,
+      "cohort": "redocred",
+      "arm": "G",
+      "control": {
+        "path": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json",
+        "sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228",
+        "evaluator_sha256": "dc614909511bc87f07406867df8bd1e91db36d6389f02955af7225b397b26ebd",
+        "device_seed_decimal": null
+      },
+      "treatment": {
+        "path": "/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/treatment/report.json",
+        "sha256": "8e5fa3001162d3f9018630ade7c7cd00cec62975043e70a71a933b33d6021b3f",
+        "evaluator_sha256": "728eb26f52f4e5a39f765af4a4f5e9f61d11112d21230ad123518302ede7e331",
+        "device_seed_decimal": null
+      },
+      "step3_descriptive_decide_signature": {
+        "metric": "fixed_target_gold_log_p",
+        "sources": [],
+        "direction": "up",
+        "control": -4.72032329709421,
+        "treatment": -4.645155435929992,
+        "point_estimate": 0.07516786116421859,
+        "ci95": [
+          0.057984305116812004,
+          0.09211366012062125
+        ],
+        "n_documents": 39,
+        "step": 3,
+        "treatment_step": 3,
+        "aggregation": "sum training_joint_log_p / fixed gold targets",
+        "bootstrap_population": "target-bearing canonical documents; repeated exposures stay in one cluster",
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      },
+      "baseline": [
+        {
+          "step": 1,
+          "documents": 40,
+          "right": 272,
+          "wrong": 191,
+          "missed": 1126,
+          "emitted_slots": 625,
+          "unjudged_slots": 107,
+          "distinct_raw_facts": 625,
+          "gold_log_p_sum": -6841.434169722721,
+          "gold_targets": 1398,
+          "f1": 0.292315959161741,
+          "gold_log_p": -4.893729735137855
+        },
+        {
+          "step": 2,
+          "documents": 40,
+          "right": 348,
+          "wrong": 397,
+          "missed": 1050,
+          "emitted_slots": 1105,
+          "unjudged_slots": 259,
+          "distinct_raw_facts": 1105,
+          "gold_log_p_sum": -6397.605098659638,
+          "gold_targets": 1398,
+          "f1": 0.324778348110126,
+          "gold_log_p": -4.5762554353788545
+        },
+        {
+          "step": 3,
+          "documents": 40,
+          "right": 395,
+          "wrong": 653,
+          "missed": 1003,
+          "emitted_slots": 1613,
+          "unjudged_slots": 436,
+          "distinct_raw_facts": 1613,
+          "gold_log_p_sum": -6599.0119693377055,
+          "gold_targets": 1398,
+          "f1": 0.32297628781684384,
+          "gold_log_p": -4.72032329709421
+        },
+        {
+          "step": 4,
+          "documents": 40,
+          "right": 427,
+          "wrong": 837,
+          "missed": 971,
+          "emitted_slots": 2053,
+          "unjudged_slots": 620,
+          "distinct_raw_facts": 2053,
+          "gold_log_p_sum": -6936.53982174769,
+          "gold_targets": 1398,
+          "f1": 0.3208114199849737,
+          "gold_log_p": -4.961759529147132
+        }
+      ],
+      "treatment_steps": [
+        {
+          "step": 1,
+          "documents": 40,
+          "right": 272,
+          "wrong": 191,
+          "missed": 1126,
+          "emitted_slots": 625,
+          "unjudged_slots": 107,
+          "distinct_raw_facts": 625,
+          "gold_log_p_sum": -6841.438765021041,
+          "gold_targets": 1398,
+          "f1": 0.292315959161741,
+          "gold_log_p": -4.893733022189586
+        },
+        {
+          "step": 2,
+          "documents": 40,
+          "right": 348,
+          "wrong": 397,
+          "missed": 1050,
+          "emitted_slots": 1105,
+          "unjudged_slots": 259,
+          "distinct_raw_facts": 1105,
+          "gold_log_p_sum": -6397.609614617657,
+          "gold_targets": 1398,
+          "f1": 0.324778348110126,
+          "gold_log_p": -4.576258665677866
+        },
+        {
+          "step": 3,
+          "documents": 40,
+          "right": 411,
+          "wrong": 711,
+          "missed": 987,
+          "emitted_slots": 1734,
+          "unjudged_slots": 468,
+          "distinct_raw_facts": 1734,
+          "gold_log_p_sum": -6493.927299430128,
+          "gold_targets": 1398,
+          "f1": 0.3261904761904762,
+          "gold_log_p": -4.645155435929992
+        },
+        {
+          "step": 4,
+          "documents": 40,
+          "right": 447,
+          "wrong": 968,
+          "missed": 951,
+          "emitted_slots": 2296,
+          "unjudged_slots": 690,
+          "distinct_raw_facts": 2296,
+          "gold_log_p_sum": -6757.674829025753,
+          "gold_targets": 1398,
+          "f1": 0.31781016708140775,
+          "gold_log_p": -4.833816043652184
+        }
+      ],
+      "by_source": {
+        "redocred": {
+          "baseline": [
+            {
+              "step": 1,
+              "documents": 40,
+              "right": 272,
+              "wrong": 191,
+              "missed": 1126,
+              "emitted_slots": 625,
+              "unjudged_slots": 107,
+              "distinct_raw_facts": 625,
+              "gold_log_p_sum": -6841.434169722721,
+              "gold_targets": 1398,
+              "f1": 0.292315959161741,
+              "gold_log_p": -4.893729735137855
+            },
+            {
+              "step": 2,
+              "documents": 40,
+              "right": 348,
+              "wrong": 397,
+              "missed": 1050,
+              "emitted_slots": 1105,
+              "unjudged_slots": 259,
+              "distinct_raw_facts": 1105,
+              "gold_log_p_sum": -6397.605098659638,
+              "gold_targets": 1398,
+              "f1": 0.324778348110126,
+              "gold_log_p": -4.5762554353788545
+            },
+            {
+              "step": 3,
+              "documents": 40,
+              "right": 395,
+              "wrong": 653,
+              "missed": 1003,
+              "emitted_slots": 1613,
+              "unjudged_slots": 436,
+              "distinct_raw_facts": 1613,
+              "gold_log_p_sum": -6599.0119693377055,
+              "gold_targets": 1398,
+              "f1": 0.32297628781684384,
+              "gold_log_p": -4.72032329709421
+            },
+            {
+              "step": 4,
+              "documents": 40,
+              "right": 427,
+              "wrong": 837,
+              "missed": 971,
+              "emitted_slots": 2053,
+              "unjudged_slots": 620,
+              "distinct_raw_facts": 2053,
+              "gold_log_p_sum": -6936.53982174769,
+              "gold_targets": 1398,
+              "f1": 0.3208114199849737,
+              "gold_log_p": -4.961759529147132
+            }
+          ],
+          "treatment": [
+            {
+              "step": 1,
+              "documents": 40,
+              "right": 272,
+              "wrong": 191,
+              "missed": 1126,
+              "emitted_slots": 625,
+              "unjudged_slots": 107,
+              "distinct_raw_facts": 625,
+              "gold_log_p_sum": -6841.438765021041,
+              "gold_targets": 1398,
+              "f1": 0.292315959161741,
+              "gold_log_p": -4.893733022189586
+            },
+            {
+              "step": 2,
+              "documents": 40,
+              "right": 348,
+              "wrong": 397,
+              "missed": 1050,
+              "emitted_slots": 1105,
+              "unjudged_slots": 259,
+              "distinct_raw_facts": 1105,
+              "gold_log_p_sum": -6397.609614617657,
+              "gold_targets": 1398,
+              "f1": 0.324778348110126,
+              "gold_log_p": -4.576258665677866
+            },
+            {
+              "step": 3,
+              "documents": 40,
+              "right": 411,
+              "wrong": 711,
+              "missed": 987,
+              "emitted_slots": 1734,
+              "unjudged_slots": 468,
+              "distinct_raw_facts": 1734,
+              "gold_log_p_sum": -6493.927299430128,
+              "gold_targets": 1398,
+              "f1": 0.3261904761904762,
+              "gold_log_p": -4.645155435929992
+            },
+            {
+              "step": 4,
+              "documents": 40,
+              "right": 447,
+              "wrong": 968,
+              "missed": 951,
+              "emitted_slots": 2296,
+              "unjudged_slots": 690,
+              "distinct_raw_facts": 2296,
+              "gold_log_p_sum": -6757.674829025753,
+              "gold_targets": 1398,
+              "f1": 0.31781016708140775,
+              "gold_log_p": -4.833816043652184
+            }
+          ]
+        }
+      },
+      "prefix": {
+        "immutable_inputs_checked": true,
+        "step_one_training_slots_checked": true,
+        "derived_prefix_exact": false,
+        "difference_entries": 1596,
+        "changed_fields": {
+          "diffusion.steps": 39,
+          "diffusion.rows": 40,
+          "joint_nll": 40,
+          "positive_nll": 39,
+          "conditional_empty_nll": 40,
+          "per_target.steps": 1398
+        },
+        "numeric_target_drift": {
+          "changed_numeric_values": 29471,
+          "max_absolute_difference": 0.005290031433105469,
+          "field_maxima": {
+            "factor_log_p": 0.0034093856811523438,
+            "joint_log_p": 0.005290031433105469,
+            "training_factor_log_p": 0.0034093856811523438,
+            "training_joint_log_p": 0.005290031433105469
+          }
+        },
+        "step_differences": [
+          {
+            "step": 1,
+            "f1": 0,
+            "right": 0,
+            "wrong": 0,
+            "missed": 0,
+            "gold_log_p": -0.00000328705173124888,
+            "emitted_slots": 0,
+            "unjudged_slots": 0
+          },
+          {
+            "step": 2,
+            "f1": 0,
+            "right": 0,
+            "wrong": 0,
+            "missed": 0,
+            "gold_log_p": -0.000003230299011391935,
+            "emitted_slots": 0,
+            "unjudged_slots": 0
+          }
+        ],
+        "selected_rows": {
+          "actual_rows": 1730,
+          "reference_rows": 1730,
+          "only_actual": 0,
+          "only_reference": 0,
+          "changed_fact_identities": 0,
+          "same_fact_rows": 1730,
+          "changed_same_fact_probabilities": 1730,
+          "max_same_fact_probability_difference": 0.0003462939337800508,
+          "max_same_fact_log_probability_difference": 0.0013337135314941406,
+          "changed_documents": [
+            "Tartu",
+            "Carey Business School",
+            "Ocean Waves (film)",
+            "Wayne Gretzky Drive",
+            "Siberia Governorate",
+            "Clear and Present Danger (film)",
+            "Glandularia",
+            "Carl Dix",
+            "Guarenas Cathedral",
+            "Scimitar oryx",
+            "Ernesto D'Alessio",
+            "Link River",
+            "San Pablito, Puebla",
+            "I Knew You Were Trouble",
+            "Metropolitan statistical area",
+            "Raimundo Fernández-Villaverde, Marquis of Pozo Rubio",
+            "Admission to the Union",
+            "L'Oblat",
+            "Ali Abdullah Ahmed",
+            "The Christian Manifesto",
+            "Association of Australian Artistes",
+            "Fyllingen Fotball",
+            "University College London Hospitals NHS Foundation Trust",
+            "Nicky Ladanowski",
+            "Surreal (song)",
+            "Two Doors Down",
+            "Lehmann Bernheimer",
+            "ROKETSAN",
+            "WUIS",
+            "ABBA Live",
+            "Lookin Ass",
+            "Tropic of Cancer (film)",
+            "Rockefeller Brothers Fund",
+            "ELAM (Latin American School of Medicine) Cuba",
+            "Fingerpori",
+            "Between Five and Seven",
+            "Cassin's finch",
+            "Scott Porter",
+            "Cinema Verity",
+            "Bill DeMott"
+          ]
+        },
+        "same_target_log_p_drift": [
+          {
+            "step": 1,
+            "target_exposures": 1398,
+            "differing_target_exposures": 1376,
+            "max_absolute_same_target_log_p_drift": 0.004222869873046875,
+            "mean_absolute_same_target_log_p_drift": 0.000025442797418827663,
+            "mean_signed_same_target_log_p_drift": -0.0000032870517310836968
+          },
+          {
+            "step": 2,
+            "target_exposures": 1398,
+            "differing_target_exposures": 1378,
+            "max_absolute_same_target_log_p_drift": 0.005290031433105469,
+            "mean_absolute_same_target_log_p_drift": 0.00002716680940704284,
+            "mean_signed_same_target_log_p_drift": -0.000003230299011874779
+          }
+        ]
+      },
+      "report_wall_seconds": 627.511331405
+    }
+  ],
+  "held_result": {
+    "owner_words": "do not resume production prioritize the experiment",
+    "started": "2026-11-14T14:28:30.193Z",
+    "finished": "2026-11-14T14:44:40.960Z",
+    "wall_seconds": 970.767,
+    "runner_exit_code": 0,
+    "service_before": "MainPID=0\nActiveState=inactive\nSubState=dead\n",
+    "service_after": "MainPID=0\nActiveState=inactive\nSubState=dead\n",
+    "held_stopped": true,
+    "automatic_resume": false
+  },
+  "notes": [
+    "Step4 decisions are the original registered runner/decide.mjs outputs. Step3 values are descriptive same-tool signed metric estimates on these reports, not additional registered verdicts or inference.",
+    "Full-width device seed retained as raw decimal text, never JavaScript-number serialized into a reference.",
+    "Raw report diagnostic_parity contains complete per-document prefix differences; baseline files are untouched."
+  ],
+  "provenance": {
+    "registration_commit": "d9a71b310d1c25eb9ead9dad118fdb0fbf35777a",
+    "entry_sha256": "6b6bd256afc6eb72240d93f2023fa5083ff88d021eccea97ceeb27f6031c5b81",
+    "execution_pins": {
+      "source_commit": "1995ce2f",
+      "evaluator_sha256": "93bec5503af3bba276286bedd3057a7617ba9df627542bf181d91e5dbca92ec5",
+      "build_command": "CARGO_TARGET_DIR=/tmp/dre-h016-source/target CARGO_BUILD_JOBS=10 CARGO_TERM_COLOR=never taskset -c 0-4,10-14 /bin/bash -c 'ulimit -s 16384; exec cargo build --release --features cuda --locked --bin eval_modes'",
+      "evaluator_working_directory": "/home/christos",
+      "active_depth_evidence": "FieldState::hidden initializes all input depths0; FieldState::advance(eta0.5) adds1 to whole tensor after each nonterminal extraction pass. Existing graph scalar path is sufficient; wrappers reject mixed active depths and ignore padding."
+    },
+    "build_started": "2026-11-14T13:57:55Z",
+    "build_finished": "2026-11-14T14:02:49Z",
+    "exact_wrapper": "const root='/home/christos/dre-scratch/self-evidence-test-20261114';\nconst service='dre-shared-scorer-20261101.service';\nconst state=()=>{const r=Bun.spawnSync(['systemctl','--user','show',service,'-p','ActiveState','-p','SubState','-p','MainPID'],{stdout:'pipe'});if(r.exitCode)throw Error('service inspection failed');return new TextDecoder().decode(r.stdout);};\nconst inactive=s=>s.includes('ActiveState=inactive')&&s.includes('SubState=dead')&&s.includes('MainPID=0');\nconst before=state();if(!inactive(before))throw Error('production is not owner-held inactive/dead PID0');\nconst started=new Date().toISOString();\nconst child=Bun.spawn(['flock','-n','/tmp/dre-gpu.lock','/home/christos/.bun/bin/bun',root+'/source/experiments/tools/runner.mjs','--batch',root+'/belief-paths/batch.json','--service-owned-by-caller'],{cwd:'/home/christos',stdout:'inherit',stderr:'inherit',env:{...process.env,DRE_VALIDATION_DOCUMENT_WORKERS:'1'}});\nconst code=await child.exited;const after=state();const finished=new Date().toISOString();\nconst record={owner_words:'do not resume production prioritize the experiment',started,finished,wall_seconds:(Date.parse(finished)-Date.parse(started))/1000,runner_exit_code:code,service_before:before,service_after:after,held_stopped:inactive(after),automatic_resume:false};\nawait Bun.write(root+'/belief-paths/held-result.json',JSON.stringify(record,null,2)+'\\n');console.log(JSON.stringify(record));if(!record.held_stopped)throw Error('production held-stop changed');if(code)process.exitCode=code;\n",
+    "exact_batch": {
+      "entries": [
+        {
+          "entry": "/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json",
+          "test": 0
+        },
+        {
+          "entry": "/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json",
+          "test": 1
+        },
+        {
+          "entry": "/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json",
+          "test": 2
+        },
+        {
+          "entry": "/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json",
+          "test": 3
+        }
+      ],
+      "budget": {
+        "daily_pause_minutes": 240
+      }
+    },
+    "exact_runner_plan": "43.329 min used + 32.000 min requested = 75.329 min <= 240.000 min cap (last 24 h)\nRequire dre-shared-scorer-20261101.service inactive; never stop or start it; record no pause\nH024-belief-paths test 0, tier 2, cost 6 min -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-0\n  control: reuse /home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-0/control/report.json\n  treatment: action SHA256 5657896677ae7030068e5a24125e999b2599adf40ce21c127b34166059231749\n  BURN_DEVICE=cuda DRE_CUDA_MEMORY_LIMIT_BYTES=80000000000 DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000 CUDA_CACHE_MAXSIZE=8589934592 CUDA_CACHE_PATH=/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5 CUBECL_ENVIRONMENT=triplet-exact-output-20261031-radius24 \"/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes\" \"--bundle\" \"/home/christos/dre-scratch/self-evidence-test-20261114/input\" \"--output\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-0/treatment/report.json\" \"--documents\" \"54\" \"--modes\" \"proposed\" \"--bootstrap\" \"200\" \"--threads\" \"1\" \"--production-validation\" \"true\" \"--experiment-entry\" \"H024-belief-paths\" \"--belief-path\" \"hidden-query\" \"--first-step-reference\" \"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json\"\n  \"/home/christos/.bun/bin/bun\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/tools/decide.mjs\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-0/control/report.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-0/treatment/report.json\" \"--test-index\" \"0\" > /home/christos/dre-scratch/experiments/H024-belief-paths/test-0/decision.json\nH024-belief-paths test 1, tier 2, cost 10 min -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-1\n  control: reuse /home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-1/control/report.json\n  treatment: action SHA256 916b15f8155996b56f488ffa1f4ee85806314d28f45f9ebbd7c79d0072b4a384\n  BURN_DEVICE=cuda DRE_CUDA_MEMORY_LIMIT_BYTES=80000000000 DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000 CUDA_CACHE_MAXSIZE=8589934592 CUDA_CACHE_PATH=/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5 CUBECL_ENVIRONMENT=triplet-exact-output-20261031-radius24 \"/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes\" \"--bundle\" \"/home/christos/dre-scratch/self-evidence-test-20261114/input\" \"--output\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-1/treatment/report.json\" \"--documents\" \"40\" \"--modes\" \"proposed\" \"--bootstrap\" \"200\" \"--threads\" \"1\" \"--cohort\" \"/home/christos/dre-scratch/improvement-eval-20261112/cohort.json\" \"--experiment-entry\" \"H024-belief-paths\" \"--belief-path\" \"hidden-query\" \"--first-step-reference\" \"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json\"\n  \"/home/christos/.bun/bin/bun\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/tools/decide.mjs\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-1/control/report.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-1/treatment/report.json\" \"--test-index\" \"1\" > /home/christos/dre-scratch/experiments/H024-belief-paths/test-1/decision.json\nH024-belief-paths test 2, tier 2, cost 6 min -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-2\n  control: reuse /home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-2/control/report.json\n  treatment: action SHA256 88c6bbef1c38588951c6a2a2ce3543f95872fb228a6a66b44c36fb9426b2384a\n  BURN_DEVICE=cuda DRE_CUDA_MEMORY_LIMIT_BYTES=80000000000 DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000 CUDA_CACHE_MAXSIZE=8589934592 CUDA_CACHE_PATH=/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5 CUBECL_ENVIRONMENT=triplet-exact-output-20261031-radius24 \"/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes\" \"--bundle\" \"/home/christos/dre-scratch/self-evidence-test-20261114/input\" \"--output\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/treatment/report.json\" \"--documents\" \"54\" \"--modes\" \"proposed\" \"--bootstrap\" \"200\" \"--threads\" \"1\" \"--production-validation\" \"true\" \"--experiment-entry\" \"H024-belief-paths\" \"--belief-path\" \"self-graph\" \"--first-step-reference\" \"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json\"\n  \"/home/christos/.bun/bin/bun\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/tools/decide.mjs\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/control/report.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/treatment/report.json\" \"--test-index\" \"2\" > /home/christos/dre-scratch/experiments/H024-belief-paths/test-2/decision.json\nH024-belief-paths test 3, tier 2, cost 10 min -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-3\n  control: reuse /home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-3/control/report.json\n  treatment: action SHA256 cbb8102e931c2faf2a20b17c3951fe5d104011fd247f7562c24418c2269a525c\n  BURN_DEVICE=cuda DRE_CUDA_MEMORY_LIMIT_BYTES=80000000000 DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000 CUDA_CACHE_MAXSIZE=8589934592 CUDA_CACHE_PATH=/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5 CUBECL_ENVIRONMENT=triplet-exact-output-20261031-radius24 \"/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes\" \"--bundle\" \"/home/christos/dre-scratch/self-evidence-test-20261114/input\" \"--output\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/treatment/report.json\" \"--documents\" \"40\" \"--modes\" \"proposed\" \"--bootstrap\" \"200\" \"--threads\" \"1\" \"--cohort\" \"/home/christos/dre-scratch/improvement-eval-20261112/cohort.json\" \"--experiment-entry\" \"H024-belief-paths\" \"--belief-path\" \"self-graph\" \"--first-step-reference\" \"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json\"\n  \"/home/christos/.bun/bin/bun\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/tools/decide.mjs\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/control/report.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/treatment/report.json\" \"--test-index\" \"3\" > /home/christos/dre-scratch/experiments/H024-belief-paths/test-3/decision.json\n",
+    "runner_stdout": "43.329 min used + 32.000 min requested = 75.329 min <= 240.000 min cap (last 24 h)\nRequire dre-shared-scorer-20261101.service inactive; never stop or start it; record no pause\nH024-belief-paths test 0, tier 2, cost 6 min -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-0\n  control: reuse /home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-0/control/report.json\n  treatment: action SHA256 5657896677ae7030068e5a24125e999b2599adf40ce21c127b34166059231749\n  BURN_DEVICE=cuda DRE_CUDA_MEMORY_LIMIT_BYTES=80000000000 DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000 CUDA_CACHE_MAXSIZE=8589934592 CUDA_CACHE_PATH=/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5 CUBECL_ENVIRONMENT=triplet-exact-output-20261031-radius24 \"/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes\" \"--bundle\" \"/home/christos/dre-scratch/self-evidence-test-20261114/input\" \"--output\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-0/treatment/report.json\" \"--documents\" \"54\" \"--modes\" \"proposed\" \"--bootstrap\" \"200\" \"--threads\" \"1\" \"--production-validation\" \"true\" \"--experiment-entry\" \"H024-belief-paths\" \"--belief-path\" \"hidden-query\" \"--first-step-reference\" \"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json\"\n  \"/home/christos/.bun/bin/bun\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/tools/decide.mjs\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-0/control/report.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-0/treatment/report.json\" \"--test-index\" \"0\" > /home/christos/dre-scratch/experiments/H024-belief-paths/test-0/decision.json\nH024-belief-paths test 1, tier 2, cost 10 min -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-1\n  control: reuse /home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-1/control/report.json\n  treatment: action SHA256 916b15f8155996b56f488ffa1f4ee85806314d28f45f9ebbd7c79d0072b4a384\n  BURN_DEVICE=cuda DRE_CUDA_MEMORY_LIMIT_BYTES=80000000000 DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000 CUDA_CACHE_MAXSIZE=8589934592 CUDA_CACHE_PATH=/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5 CUBECL_ENVIRONMENT=triplet-exact-output-20261031-radius24 \"/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes\" \"--bundle\" \"/home/christos/dre-scratch/self-evidence-test-20261114/input\" \"--output\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-1/treatment/report.json\" \"--documents\" \"40\" \"--modes\" \"proposed\" \"--bootstrap\" \"200\" \"--threads\" \"1\" \"--cohort\" \"/home/christos/dre-scratch/improvement-eval-20261112/cohort.json\" \"--experiment-entry\" \"H024-belief-paths\" \"--belief-path\" \"hidden-query\" \"--first-step-reference\" \"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json\"\n  \"/home/christos/.bun/bin/bun\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/tools/decide.mjs\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-1/control/report.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-1/treatment/report.json\" \"--test-index\" \"1\" > /home/christos/dre-scratch/experiments/H024-belief-paths/test-1/decision.json\nH024-belief-paths test 2, tier 2, cost 6 min -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-2\n  control: reuse /home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-2/control/report.json\n  treatment: action SHA256 88c6bbef1c38588951c6a2a2ce3543f95872fb228a6a66b44c36fb9426b2384a\n  BURN_DEVICE=cuda DRE_CUDA_MEMORY_LIMIT_BYTES=80000000000 DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000 CUDA_CACHE_MAXSIZE=8589934592 CUDA_CACHE_PATH=/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5 CUBECL_ENVIRONMENT=triplet-exact-output-20261031-radius24 \"/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes\" \"--bundle\" \"/home/christos/dre-scratch/self-evidence-test-20261114/input\" \"--output\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/treatment/report.json\" \"--documents\" \"54\" \"--modes\" \"proposed\" \"--bootstrap\" \"200\" \"--threads\" \"1\" \"--production-validation\" \"true\" \"--experiment-entry\" \"H024-belief-paths\" \"--belief-path\" \"self-graph\" \"--first-step-reference\" \"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json\"\n  \"/home/christos/.bun/bin/bun\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/tools/decide.mjs\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/control/report.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/treatment/report.json\" \"--test-index\" \"2\" > /home/christos/dre-scratch/experiments/H024-belief-paths/test-2/decision.json\nH024-belief-paths test 3, tier 2, cost 10 min -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-3\n  control: reuse /home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-3/control/report.json\n  treatment: action SHA256 cbb8102e931c2faf2a20b17c3951fe5d104011fd247f7562c24418c2269a525c\n  BURN_DEVICE=cuda DRE_CUDA_MEMORY_LIMIT_BYTES=80000000000 DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000 CUDA_CACHE_MAXSIZE=8589934592 CUDA_CACHE_PATH=/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5 CUBECL_ENVIRONMENT=triplet-exact-output-20261031-radius24 \"/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes\" \"--bundle\" \"/home/christos/dre-scratch/self-evidence-test-20261114/input\" \"--output\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/treatment/report.json\" \"--documents\" \"40\" \"--modes\" \"proposed\" \"--bootstrap\" \"200\" \"--threads\" \"1\" \"--cohort\" \"/home/christos/dre-scratch/improvement-eval-20261112/cohort.json\" \"--experiment-entry\" \"H024-belief-paths\" \"--belief-path\" \"self-graph\" \"--first-step-reference\" \"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json\"\n  \"/home/christos/.bun/bin/bun\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/tools/decide.mjs\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/control/report.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/treatment/report.json\" \"--test-index\" \"3\" > /home/christos/dre-scratch/experiments/H024-belief-paths/test-3/decision.json\nH024-belief-paths test 0: KILLED -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-0/decision.json\n{\"owner_words\":\"do not resume production prioritize the experiment\",\"started\":\"2026-11-14T14:04:14.022Z\",\"finished\":\"2026-11-14T14:20:50.802Z\",\"wall_seconds\":996.78,\"runner_exit_code\":1,\"service_before\":\"MainPID=0\\nActiveState=inactive\\nSubState=dead\\n\",\"service_after\":\"MainPID=0\\nActiveState=inactive\\nSubState=dead\\n\",\"held_stopped\":true,\"automatic_resume\":false}\n",
+    "runner_stderr": "runner: eval failed: exit=1, signal=null\n",
+    "collector_command": "/home/christos/.bun/bin/bun /home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/collect.mjs INDEX (one completed index at a time); omit INDEX to assemble the four retained compact results",
+    "registration_commits": [
+      {
+        "test_index": 0,
+        "entry_commit": "d9a71b310d1c25eb9ead9dad118fdb0fbf35777a",
+        "entry_sha256": "6b6bd256afc6eb72240d93f2023fa5083ff88d021eccea97ceeb27f6031c5b81"
+      },
+      {
+        "test_index": 1,
+        "entry_commit": "9f419fa1c47082cd5dfc2efddecdd59dd9652a55",
+        "entry_sha256": "6bff73dba6a0737a2542dd5c8d487542ddda9f3c8e26e0b3b810536776b8a30f"
+      },
+      {
+        "test_index": 2,
+        "entry_commit": "9f419fa1c47082cd5dfc2efddecdd59dd9652a55",
+        "entry_sha256": "6bff73dba6a0737a2542dd5c8d487542ddda9f3c8e26e0b3b810536776b8a30f"
+      },
+      {
+        "test_index": 3,
+        "entry_commit": "9f419fa1c47082cd5dfc2efddecdd59dd9652a55",
+        "entry_sha256": "6bff73dba6a0737a2542dd5c8d487542ddda9f3c8e26e0b3b810536776b8a30f"
+      }
+    ],
+    "recovery_plan": {
+      "recorded_before_cpu_validation_and_G_continuation": true,
+      "failure": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json.failed-evaluation-parity-1794666037-820977799-2919514-0.json",
+      "failure_sha256": "d4369d8afea0e18a952d3eea187ada0191e6ad90f7e9a9892291779c47152daf",
+      "failure_status": "Original envelope remains admitted:false and eligible_for_experiment_decision:false; original bytes are never changed.",
+      "defect": "The evaluator guard accidentally used 52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228, omitting the leading d from the already registered baseline SHA256 d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228. All40 Q/ReDocRED inference rows completed before this post-evaluation metadata check refused publication.",
+      "repair": "Correct only the guard constant; no model, numerical path, criteria or reference bytes change. A CPU-only evaluator action replays the corrected immutable checks on the pinned retained actual report without model/device loading or inference. Preserve raw embedded actual-report bytes in a separate immutable file; admit a new report only after every check passes and verified original report values are unchanged except added diagnostic metadata.",
+      "hard_checks": [
+        "pinned failure and original evaluator hashes",
+        "checkpoint model, manifest and every bundle member byte hash",
+        "saved full-width sampling seed",
+        "frozen cohort manifest and complete source bytes",
+        "every exact source line and canonical Record hash,40 ordered record identities",
+        "corrected baseline bytes and evaluator identity",
+        "full-width seeds and registered settings",
+        "complete gold target inventory and first-step assigned slots"
+      ],
+      "original_evaluator_sha256": "93bec5503af3bba276286bedd3057a7617ba9df627542bf181d91e5dbca92ec5",
+      "recovered_report": "/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/recovered-q-redocred.json",
+      "cpu_validation": {
+        "source_commit": "30d359ad",
+        "validator_sha256": "728eb26f52f4e5a39f765af4a4f5e9f61d11112d21230ad123518302ede7e331",
+        "all_registered_immutable_checks_passed": true,
+        "original_failure_unchanged_and_inadmissible": true,
+        "original_raw_actual_sha256": "b17ea6b3cd0d80929a72a15dedae080ce13da664f867a7399f6cce0dc38dede6",
+        "recovered_report_sha256": "7be175416ee08cbe7c0a6831c7361949c700b03536ad7a993b992816f9cabc7b",
+        "output_values_unchanged_except_added_diagnostic_metadata": true,
+        "inference_repeated": false,
+        "report_evaluator_header_preserved": "93bec5503af3bba276286bedd3057a7617ba9df627542bf181d91e5dbca92ec5",
+        "raw_actual": "/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/recovered-q-redocred.raw-actual.json",
+        "record": "/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/recovered-q-redocred.recovery.json"
+      },
+      "remaining_G_evaluator_sha256": "728eb26f52f4e5a39f765af4a4f5e9f61d11112d21230ad123518302ede7e331",
+      "decision": "Use decide.mjs test-index1 on the recovered report, preserving its original evaluator header. Test0 remains the valid existing decision. Run only missing G native/ReDocRED inference arms tests2,3 using the corrected evaluator; no repeated Q or baseline inference.",
+      "first_window": {
+        "started": "2026-11-14T14:04:14.022Z",
+        "finished": "2026-11-14T14:20:50.802Z",
+        "wall_seconds": 996.78,
+        "runner_exit_code": 1,
+        "service_before": "inactive/dead MainPID0",
+        "service_after": "inactive/dead MainPID0"
+      }
+    },
+    "recovery": {
+      "checks": {
+        "baseline_bytes_and_evaluator": true,
+        "checkpoint_model_and_all_bundle_member_bytes": true,
+        "complete_gold_target_identities": true,
+        "complete_ordered_record_and_line_hashes": true,
+        "frozen_cohort_and_source_bytes": true,
+        "full_width_seeds_and_settings": true,
+        "step_one_assigned_slots": true
+      },
+      "corrected_reference_sha256": "d52ffb4f2d7ec37e5e370208f5bd0fda9e653719a63cb5eb969f62229e050228",
+      "cpu_only": true,
+      "inference_repeated": false,
+      "original_actual_report_sha256": "b17ea6b3cd0d80929a72a15dedae080ce13da664f867a7399f6cce0dc38dede6",
+      "original_evaluator_sha256": "93bec5503af3bba276286bedd3057a7617ba9df627542bf181d91e5dbca92ec5",
+      "original_failure": "/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json.failed-evaluation-parity-1794666037-820977799-2919514-0.json",
+      "original_failure_remains_inadmissible": true,
+      "original_failure_sha256": "d4369d8afea0e18a952d3eea187ada0191e6ad90f7e9a9892291779c47152daf",
+      "validator_sha256": "728eb26f52f4e5a39f765af4a4f5e9f61d11112d21230ad123518302ede7e331"
+    },
+    "recovery_build_started": "2026-11-14T14:25:52Z",
+    "recovery_build_finished": "2026-11-14T14:26:18Z",
+    "exact_g_wrapper": "const root='/home/christos/dre-scratch/self-evidence-test-20261114';\nconst service='dre-shared-scorer-20261101.service';\nconst state=()=>{const r=Bun.spawnSync(['systemctl','--user','show',service,'-p','ActiveState','-p','SubState','-p','MainPID'],{stdout:'pipe'});if(r.exitCode)throw Error('service inspection failed');return new TextDecoder().decode(r.stdout);};\nconst inactive=s=>s.includes('ActiveState=inactive')&&s.includes('SubState=dead')&&s.includes('MainPID=0');\nconst before=state();if(!inactive(before))throw Error('production is not owner-held inactive/dead PID0');const started=new Date().toISOString();\nconst child=Bun.spawn(['flock','-n','/tmp/dre-gpu.lock','/home/christos/.bun/bin/bun',root+'/source/experiments/tools/runner.mjs','--batch',root+'/belief-paths/batch-g.json','--service-owned-by-caller'],{cwd:'/home/christos',stdout:'inherit',stderr:'inherit',env:{...process.env,DRE_VALIDATION_DOCUMENT_WORKERS:'1'}});\nconst code=await child.exited;const after=state();const finished=new Date().toISOString();const record={owner_words:'do not resume production prioritize the experiment',started,finished,wall_seconds:(Date.parse(finished)-Date.parse(started))/1000,runner_exit_code:code,service_before:before,service_after:after,held_stopped:inactive(after),automatic_resume:false};\nawait Bun.write(root+'/belief-paths/held-g-result.json',JSON.stringify(record,null,2)+'\\n');console.log(JSON.stringify(record));if(!record.held_stopped)throw Error('production held-stop changed');if(code)process.exitCode=code;\n",
+    "exact_g_batch": {
+      "entries": [
+        {
+          "entry": "/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json",
+          "test": 2
+        },
+        {
+          "entry": "/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json",
+          "test": 3
+        }
+      ],
+      "budget": {
+        "daily_pause_minutes": 240
+      }
+    },
+    "exact_g_runner_plan": "43.329 min used + 16.000 min requested = 59.329 min <= 240.000 min cap (last 24 h)\nRequire dre-shared-scorer-20261101.service inactive; never stop or start it; record no pause\nH024-belief-paths test 2, tier 2, cost 6 min -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-2\n  control: reuse /home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-2/control/report.json\n  treatment: action SHA256 88c6bbef1c38588951c6a2a2ce3543f95872fb228a6a66b44c36fb9426b2384a\n  BURN_DEVICE=cuda DRE_CUDA_MEMORY_LIMIT_BYTES=80000000000 DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000 CUDA_CACHE_MAXSIZE=8589934592 CUDA_CACHE_PATH=/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5 CUBECL_ENVIRONMENT=triplet-exact-output-20261031-radius24 \"/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes\" \"--bundle\" \"/home/christos/dre-scratch/self-evidence-test-20261114/input\" \"--output\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/treatment/report.json\" \"--documents\" \"54\" \"--modes\" \"proposed\" \"--bootstrap\" \"200\" \"--threads\" \"1\" \"--production-validation\" \"true\" \"--experiment-entry\" \"H024-belief-paths\" \"--belief-path\" \"self-graph\" \"--first-step-reference\" \"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json\"\n  \"/home/christos/.bun/bin/bun\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/tools/decide.mjs\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/control/report.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/treatment/report.json\" \"--test-index\" \"2\" > /home/christos/dre-scratch/experiments/H024-belief-paths/test-2/decision.json\nH024-belief-paths test 3, tier 2, cost 10 min -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-3\n  control: reuse /home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-3/control/report.json\n  treatment: action SHA256 cbb8102e931c2faf2a20b17c3951fe5d104011fd247f7562c24418c2269a525c\n  BURN_DEVICE=cuda DRE_CUDA_MEMORY_LIMIT_BYTES=80000000000 DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000 CUDA_CACHE_MAXSIZE=8589934592 CUDA_CACHE_PATH=/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5 CUBECL_ENVIRONMENT=triplet-exact-output-20261031-radius24 \"/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes\" \"--bundle\" \"/home/christos/dre-scratch/self-evidence-test-20261114/input\" \"--output\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/treatment/report.json\" \"--documents\" \"40\" \"--modes\" \"proposed\" \"--bootstrap\" \"200\" \"--threads\" \"1\" \"--cohort\" \"/home/christos/dre-scratch/improvement-eval-20261112/cohort.json\" \"--experiment-entry\" \"H024-belief-paths\" \"--belief-path\" \"self-graph\" \"--first-step-reference\" \"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json\"\n  \"/home/christos/.bun/bin/bun\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/tools/decide.mjs\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/control/report.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/treatment/report.json\" \"--test-index\" \"3\" > /home/christos/dre-scratch/experiments/H024-belief-paths/test-3/decision.json\n",
+    "g_runner_stdout": "43.329 min used + 16.000 min requested = 59.329 min <= 240.000 min cap (last 24 h)\nRequire dre-shared-scorer-20261101.service inactive; never stop or start it; record no pause\nH024-belief-paths test 2, tier 2, cost 6 min -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-2\n  control: reuse /home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-2/control/report.json\n  treatment: action SHA256 88c6bbef1c38588951c6a2a2ce3543f95872fb228a6a66b44c36fb9426b2384a\n  BURN_DEVICE=cuda DRE_CUDA_MEMORY_LIMIT_BYTES=80000000000 DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000 CUDA_CACHE_MAXSIZE=8589934592 CUDA_CACHE_PATH=/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5 CUBECL_ENVIRONMENT=triplet-exact-output-20261031-radius24 \"/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes\" \"--bundle\" \"/home/christos/dre-scratch/self-evidence-test-20261114/input\" \"--output\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/treatment/report.json\" \"--documents\" \"54\" \"--modes\" \"proposed\" \"--bootstrap\" \"200\" \"--threads\" \"1\" \"--production-validation\" \"true\" \"--experiment-entry\" \"H024-belief-paths\" \"--belief-path\" \"self-graph\" \"--first-step-reference\" \"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/native-baseline.json\"\n  \"/home/christos/.bun/bin/bun\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/tools/decide.mjs\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/control/report.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-2/treatment/report.json\" \"--test-index\" \"2\" > /home/christos/dre-scratch/experiments/H024-belief-paths/test-2/decision.json\nH024-belief-paths test 3, tier 2, cost 10 min -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-3\n  control: reuse /home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-3/control/report.json\n  treatment: action SHA256 cbb8102e931c2faf2a20b17c3951fe5d104011fd247f7562c24418c2269a525c\n  BURN_DEVICE=cuda DRE_CUDA_MEMORY_LIMIT_BYTES=80000000000 DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000 CUDA_CACHE_MAXSIZE=8589934592 CUDA_CACHE_PATH=/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5 CUBECL_ENVIRONMENT=triplet-exact-output-20261031-radius24 \"/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/bin/eval_modes\" \"--bundle\" \"/home/christos/dre-scratch/self-evidence-test-20261114/input\" \"--output\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/treatment/report.json\" \"--documents\" \"40\" \"--modes\" \"proposed\" \"--bootstrap\" \"200\" \"--threads\" \"1\" \"--cohort\" \"/home/christos/dre-scratch/improvement-eval-20261112/cohort.json\" \"--experiment-entry\" \"H024-belief-paths\" \"--belief-path\" \"self-graph\" \"--first-step-reference\" \"/home/christos/dre-scratch/self-evidence-test-20261114/group-paired/redocred-baseline.json\"\n  \"/home/christos/.bun/bin/bun\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/tools/decide.mjs\" \"/home/christos/dre-scratch/self-evidence-test-20261114/source/experiments/ledger/H024-belief-paths.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/control/report.json\" \"/home/christos/dre-scratch/experiments/H024-belief-paths/test-3/treatment/report.json\" \"--test-index\" \"3\" > /home/christos/dre-scratch/experiments/H024-belief-paths/test-3/decision.json\nH024-belief-paths test 2: KILLED -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-2/decision.json\nH024-belief-paths test 3: SURVIVES -> /home/christos/dre-scratch/experiments/H024-belief-paths/test-3/decision.json\n{\"owner_words\":\"do not resume production prioritize the experiment\",\"started\":\"2026-11-14T14:28:30.193Z\",\"finished\":\"2026-11-14T14:44:40.960Z\",\"wall_seconds\":970.767,\"runner_exit_code\":0,\"service_before\":\"MainPID=0\\nActiveState=inactive\\nSubState=dead\\n\",\"service_after\":\"MainPID=0\\nActiveState=inactive\\nSubState=dead\\n\",\"held_stopped\":true,\"automatic_resume\":false}\n",
+    "g_runner_stderr": ""
+  },
+  "earlier_held_result": {
+    "owner_words": "do not resume production prioritize the experiment",
+    "started": "2026-11-14T14:04:14.022Z",
+    "finished": "2026-11-14T14:20:50.802Z",
+    "wall_seconds": 996.78,
+    "runner_exit_code": 1,
+    "service_before": "MainPID=0\nActiveState=inactive\nSubState=dead\n",
+    "service_after": "MainPID=0\nActiveState=inactive\nSubState=dead\n",
+    "held_stopped": true,
+    "automatic_resume": false
+  },
+  "runner_windows_wall_seconds": 1967.547,
+  "redocred_graph_f1_descriptive": {
+    "purpose": "Descriptive same-code paired canonical-document F1 uncertainty from existing reports; not a registered signature, guardrail or deployment decision",
+    "control": 0.3208114199849737,
+    "treatment": 0.31781016708140775,
+    "delta": -0.003001252903565954,
+    "ci95": [
+      -0.009940630026508478,
+      0.004667930279769938
+    ],
+    "canonical_documents": 40,
+    "resamples": 2000,
+    "seed": 20261106,
+    "remote_artifact": "/home/christos/dre-scratch/self-evidence-test-20261114/belief-paths/redocred-g-f1.json"
+  }
+}

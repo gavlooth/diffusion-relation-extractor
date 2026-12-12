@@ -1,0 +1,1830 @@
+{
+  "id": "H030-reviewer-training-error",
+  "created": "2026-11-15T09:18:10.380Z",
+  "status": "registered",
+  "claim": "Before reviewer verdicts exist, predict acceptance of roughly three quarters of labelled-right training facts. Conditional on H029 point rates and per-language transport, predict the stratified source contamination estimate below the H029 supported share on REDFM and SREDFM separately. Source and language signatures are conditional descriptive hypotheses, not owner-set training approval thresholds or categorical language exclusions. The owner will choose actual training use from measured risk, uncertainty and cost.",
+  "mechanism": "Evaluation only. Randomly sample one labelled-right directed fact in each of 30 distinct training document texts per available KLUE/REDFM/SREDFM source/language; add 30 KLUE released NO_RELATION pairs with a seeded type-compatible positive predicate as known-false controls. Reuse the exact H029 full-document blinded prompt, wrapper, model and format-only recovery rule for one pass per fact. No emitted model outputs, inference, GPU, trainer, source labels, deployment or D1-D10 property changes.",
+  "signature": [
+    {
+      "metric": "reviewer_true_acceptance",
+      "sources": [
+        "klue"
+      ],
+      "languages": ["ko"],
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "inputs": {
+    "prepared_root": "/home/christos/data/dre/relations/prepared",
+    "sample_sha256": "b078cd5c2127210567af3f222ccab9b3c0b2fbde867a7141b6e5b51ca2b1137e",
+    "review_items_sha256": "77f387f9a26374de44123555c8315aeb5f78b7e891a58f8406cd6c8940a12034",
+    "training_records_sha256": "8d3cef98678cf34e0075803198e8950d87a887a243b23c994f8ef6aac0539378",
+    "sampler_sha256": "b55eca294e00ac3b83434dd84bfeb6b2d127c4f8994a07ef5215ebaca4828da6",
+    "source_files": [
+      {
+        "source": "klue",
+        "language": "ko",
+        "path": "/home/christos/data/dre/relations/prepared/klue/ko/train.jsonl",
+        "sha256": "fd6c6dadbe1b589ce2d026b605065e9b8d357c2e5c322b469595d0470b37f00b",
+        "records": 32298,
+        "positive_relations": 22816,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 9482,
+        "duplicate_text_records": 3633
+      },
+      {
+        "source": "redfm",
+        "language": "de",
+        "path": "/home/christos/data/dre/relations/prepared/redfm/de/train.jsonl",
+        "sha256": "5282585a56944cf7d76a48b6671b88bc5f529d1f2d808833ea7fc2a66a5347b1",
+        "records": 2067,
+        "positive_relations": 5896,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 0
+      },
+      {
+        "source": "redfm",
+        "language": "en",
+        "path": "/home/christos/data/dre/relations/prepared/redfm/en/train.jsonl",
+        "sha256": "94417aab5f248c67b4a543bf1d136d00bbef57b8e3787fd40444d5f6a5011607",
+        "records": 2874,
+        "positive_relations": 8495,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 0
+      },
+      {
+        "source": "redfm",
+        "language": "es",
+        "path": "/home/christos/data/dre/relations/prepared/redfm/es/train.jsonl",
+        "sha256": "4dc0740667d865f35e76ad4a996a900e85a553b438b8aeec54f2fdec4007b8ea",
+        "records": 1862,
+        "positive_relations": 5185,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 32
+      },
+      {
+        "source": "redfm",
+        "language": "fr",
+        "path": "/home/christos/data/dre/relations/prepared/redfm/fr/train.jsonl",
+        "sha256": "d2840e00b5ade874e817a7e7c334b4b49519f062bc0c4dc017a44d07a2eaef91",
+        "records": 1849,
+        "positive_relations": 5415,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 0
+      },
+      {
+        "source": "redfm",
+        "language": "it",
+        "path": "/home/christos/data/dre/relations/prepared/redfm/it/train.jsonl",
+        "sha256": "c01870f74aac7c4017f70ec1fd469719cacdc5f48dfa1c74d8e2c7982a562a66",
+        "records": 1653,
+        "positive_relations": 4585,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 1
+      },
+      {
+        "source": "sredfm",
+        "language": "ar",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/ar/train.jsonl",
+        "sha256": "86aaad2564b4f5045f4ff3c4b9e776e0efe1037ad320ebc53ede3a3c3af06dab",
+        "records": 494507,
+        "positive_relations": 2909630,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "ca",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/ca/train.jsonl",
+        "sha256": "373e4f23c9c68472bc095f1bfe1a65be5217a65c22bd73321958ece63e673fd0",
+        "records": 287181,
+        "positive_relations": 1244387,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 1
+      },
+      {
+        "source": "sredfm",
+        "language": "de",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/de/train.jsonl",
+        "sha256": "0355111381edac4139f2dd609e86fbf4f8f264e1bcaf9444997dfde2b84e62d8",
+        "records": 1040675,
+        "positive_relations": 4086007,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 3
+      },
+      {
+        "source": "sredfm",
+        "language": "el",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/el/train.jsonl",
+        "sha256": "05edc96c2eee46bc27e5682e5122a1d4cb7d4e9dd4207564fa0fdc52c93519d1",
+        "records": 62430,
+        "positive_relations": 250994,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "en",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/en/train.jsonl",
+        "sha256": "c8d9ebb059f478afa77a6745c4ebb7c56d58f1f6e2812ae837c1491bee65e700",
+        "records": 2699898,
+        "positive_relations": 10240495,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 5
+      },
+      {
+        "source": "sredfm",
+        "language": "es",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/es/train.jsonl",
+        "sha256": "3ab7b4f524456efd372d21284212b7fd13dc1a5f6c0dfeb60c035c5bcd62f3c4",
+        "records": 694922,
+        "positive_relations": 3284660,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 6
+      },
+      {
+        "source": "sredfm",
+        "language": "fr",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/fr/train.jsonl",
+        "sha256": "c816a7e8a73f265b493e3a8bba75f0847faaf8f1c5b698bba492bc0640f19533",
+        "records": 858692,
+        "positive_relations": 3733668,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 1
+      },
+      {
+        "source": "sredfm",
+        "language": "hi",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/hi/train.jsonl",
+        "sha256": "03c522ffd9aa438a3d5b2f96ac8b7dc772b0a0242566be8ef26f6a0b0df99a0d",
+        "records": 51225,
+        "positive_relations": 212191,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "it",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/it/train.jsonl",
+        "sha256": "30493d1ce94531cfd58fe4dc58c46e1fe27a89c1ff184d66240723915c213e49",
+        "records": 426753,
+        "positive_relations": 1652014,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ja",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/ja/train.jsonl",
+        "sha256": "5bb5e7b462d0a5fe4979fdd3eaadf35ce57557206d3d53cc0a6fe17ba2b4ba36",
+        "records": 473922,
+        "positive_relations": 2515593,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "ko",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/ko/train.jsonl",
+        "sha256": "3004b76f52aa82d55c18231c80d887b88b34e57ed31e7e4bb4c7bcf2e1ebd441",
+        "records": 207919,
+        "positive_relations": 708543,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "nl",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/nl/train.jsonl",
+        "sha256": "916ac35b50119eabd08abcd309a6b0b638a1ef0b1691ae1b05eaa9e5331a4a0e",
+        "records": 642774,
+        "positive_relations": 2607057,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 1
+      },
+      {
+        "source": "sredfm",
+        "language": "pl",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/pl/train.jsonl",
+        "sha256": "f745ac82b2f72bdcee541a733fc5314a01a71c9fdca6780b37a2fe7ecc99a0b6",
+        "records": 668204,
+        "positive_relations": 3065422,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 0
+      },
+      {
+        "source": "sredfm",
+        "language": "pt",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/pt/train.jsonl",
+        "sha256": "64fe2abdfbb4411e95c19cec77b87975213ec1b9bd292cc27e712166b6d1c892",
+        "records": 462853,
+        "positive_relations": 2068164,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "ru",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/ru/train.jsonl",
+        "sha256": "6d7cc1be0d01f165b4aba2f6317db05d0b72acf2db622d118c4649f41b89d965",
+        "records": 334870,
+        "positive_relations": 1306727,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 1
+      },
+      {
+        "source": "sredfm",
+        "language": "sv",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/sv/train.jsonl",
+        "sha256": "c91750e1735233f96dffd8b4318b3c1f66bb085c673eac6d35dbf94d937aa246",
+        "records": 1734970,
+        "positive_relations": 5273446,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 10
+      },
+      {
+        "source": "sredfm",
+        "language": "vi",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/vi/train.jsonl",
+        "sha256": "9b8daa7f96e57a657cc1c89f9cb16c5faa1f552f13d1cdd6739d1ac58ec8bf55",
+        "records": 257447,
+        "positive_relations": 1146238,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 1
+      },
+      {
+        "source": "sredfm",
+        "language": "zh",
+        "path": "/home/christos/data/dre/relations/prepared/sredfm/zh/train.jsonl",
+        "sha256": "c8d7b11d46088d3f94969efde15a1cd91335cfb483ca9619f58118ee083d33f9",
+        "records": 364091,
+        "positive_relations": 2186158,
+        "explicit_negative_relations": 0,
+        "no_relation_pairs": 0,
+        "duplicate_text_records": 1
+      }
+    ],
+    "ontology": {
+      "path": "data/ontology_constraints/canonical_relations.json",
+      "sha256": "8b36e97eedd63fd63e1037186ac14277ad2dc2ec73c3553b11297813cce0fe1d"
+    },
+    "h029_measurements": {
+      "path": "experiments/results/H029-emitted-fact-sample-measurements.json",
+      "sha256": "282368e9c4b4ec8b7727717facba30a89fe58e8ae05791b5c7fd420de52c2426"
+    },
+    "sample_path": "experiments/results/H030-reviewer-training-error/sample.json",
+    "sample_pin_rule": "Freeze exact sample and review-input hashes, source-file hashes/counts and verbatim selected raw training lines before the single paid reviewer pass. Sampling started before registration but no reviewer verdict exists; the seed and fixed quota were chosen without reviewer outcomes."
+  },
+  "sampling": {
+    "seed": "H030-reviewer-training-error-v1",
+    "per_cell": 30,
+    "eligible_languages": {
+      "klue": [
+        "ko"
+      ],
+      "redfm": [
+        "de",
+        "en",
+        "es",
+        "fr",
+        "it"
+      ],
+      "sredfm": [
+        "ar",
+        "ca",
+        "de",
+        "el",
+        "en",
+        "es",
+        "fr",
+        "hi",
+        "it",
+        "ja",
+        "ko",
+        "nl",
+        "pl",
+        "pt",
+        "ru",
+        "sv",
+        "vi",
+        "zh"
+      ]
+    },
+    "positive_items": 720,
+    "negative_items": 30,
+    "unit": "Distinct exact training document text within source/language, uniformly ordered by SHA256(seed + NUL + right + NUL + SHA256(text)); first occurrence retained on duplicate text. One labelled positive relation chosen by independent seeded SHA256 rank of original line hash and serialized annotation, then one mention per endpoint by independent seeded hash. Document-balanced rather than uniform over relation mentions. Negative document selection is independent with wrong replacing right in the rank. Preserve full raw selected JSONL lines verbatim.",
+    "unavailable": "REDFM ar and zh have no prepared training shards; held-out records are never substituted. All other listed cells have quota30 if at least30 eligible distinct documents; insufficient data is reported, never silently substituted.",
+    "negative_rule": "Only KLUE released NO_RELATION directed pairs supply 30 negative controls. Choose one seeded uniform hash-ranked positive predicate among predicates observed with the exact subject/object entity-type pair in KLUE training. Real document and entities, synthetic predicate choice, potentially easier than model errors. Every non-NO_RELATION prepared label remains source-labelled positive; answer_true, answer_false and confidence are descriptive metadata, not independent negative truth.",
+    "training_draw_weights": "Future candidate draws use equal quotas across all available source/language cells, so source q and false rejection weight languages equally. Report original H029 emission-volume-weighted source rates too. Contamination is transformed within each language before pooling; separately averaged q/s/u form only a homogeneous-acceptance scenario. Any eventual source/language restrictions are owner decisions from evidence, not algebraic zero or this numerical proxy."
+  },
+  "baselines": {
+    "h029_original": [
+      {
+        "source": "klue",
+        "language": "all",
+        "supported_share": 0,
+        "unsupported_share": 1
+      },
+      {
+        "source": "redfm",
+        "language": "all",
+        "supported_share": 0.06049667917990182,
+        "unsupported_share": 0.9177736066993936
+      },
+      {
+        "source": "sredfm",
+        "language": "all",
+        "supported_share": 0.07937181663837012,
+        "unsupported_share": 0.9050734045740537
+      }
+    ],
+    "training_draws": [
+      {
+        "source": "klue",
+        "language": "ko",
+        "supported_share": 0,
+        "unsupported_share": 1
+      },
+      {
+        "source": "klue",
+        "language": "all",
+        "supported_share": 0,
+        "unsupported_share": 1
+      },
+      {
+        "source": "redfm",
+        "language": "de",
+        "supported_share": 0,
+        "unsupported_share": 1
+      },
+      {
+        "source": "redfm",
+        "language": "en",
+        "supported_share": 0.201980198019802,
+        "unsupported_share": 0.649009900990099
+      },
+      {
+        "source": "redfm",
+        "language": "es",
+        "supported_share": 0.10555555555555556,
+        "unsupported_share": 0.8944444444444445
+      },
+      {
+        "source": "redfm",
+        "language": "fr",
+        "supported_share": 0.11206896551724138,
+        "unsupported_share": 0.8879310344827587
+      },
+      {
+        "source": "redfm",
+        "language": "it",
+        "supported_share": 0,
+        "unsupported_share": 1
+      },
+      {
+        "source": "redfm",
+        "language": "all",
+        "supported_share": 0.08392094381851979,
+        "unsupported_share": 0.8862770759834604
+      },
+      {
+        "source": "sredfm",
+        "language": "ar",
+        "supported_share": 0,
+        "unsupported_share": 1
+      },
+      {
+        "source": "sredfm",
+        "language": "ca",
+        "supported_share": 0,
+        "unsupported_share": 1
+      },
+      {
+        "source": "sredfm",
+        "language": "de",
+        "supported_share": 0.25,
+        "unsupported_share": 0.75
+      },
+      {
+        "source": "sredfm",
+        "language": "el",
+        "supported_share": 0,
+        "unsupported_share": 1
+      },
+      {
+        "source": "sredfm",
+        "language": "en",
+        "supported_share": 0.07040572792362769,
+        "unsupported_share": 0.9295942720763724
+      },
+      {
+        "source": "sredfm",
+        "language": "es",
+        "supported_share": 0.09722222222222222,
+        "unsupported_share": 0.9027777777777778
+      },
+      {
+        "source": "sredfm",
+        "language": "fr",
+        "supported_share": 0,
+        "unsupported_share": 1
+      },
+      {
+        "source": "sredfm",
+        "language": "hi",
+        "supported_share": 0.06179775280898876,
+        "unsupported_share": 0.9382022471910112
+      },
+      {
+        "source": "sredfm",
+        "language": "it",
+        "supported_share": 0.3092629482071713,
+        "unsupported_share": 0.6907370517928286
+      },
+      {
+        "source": "sredfm",
+        "language": "ja",
+        "supported_share": 0.16800804828973842,
+        "unsupported_share": 0.8319919517102616
+      },
+      {
+        "source": "sredfm",
+        "language": "ko",
+        "supported_share": 0,
+        "unsupported_share": 0.8083197389885808
+      },
+      {
+        "source": "sredfm",
+        "language": "nl",
+        "supported_share": 0.144,
+        "unsupported_share": 0.856
+      },
+      {
+        "source": "sredfm",
+        "language": "pl",
+        "supported_share": 0,
+        "unsupported_share": 1
+      },
+      {
+        "source": "sredfm",
+        "language": "pt",
+        "supported_share": 0.25036127167630057,
+        "unsupported_share": 0.7496387283236994
+      },
+      {
+        "source": "sredfm",
+        "language": "ru",
+        "supported_share": 0.09579918032786885,
+        "unsupported_share": 0.9042008196721312
+      },
+      {
+        "source": "sredfm",
+        "language": "sv",
+        "supported_share": 0,
+        "unsupported_share": 1
+      },
+      {
+        "source": "sredfm",
+        "language": "vi",
+        "supported_share": 0,
+        "unsupported_share": 1
+      },
+      {
+        "source": "sredfm",
+        "language": "zh",
+        "supported_share": 0,
+        "unsupported_share": 0.9161184210526316
+      },
+      {
+        "source": "sredfm",
+        "language": "all",
+        "supported_share": 0.08038095285866209,
+        "unsupported_share": 0.9043100560325164
+      }
+    ],
+    "provenance": "H029 last-step validation documents, checkpoint5904, older than production; fixed supported and unsupported point rates, not human truth or training prevalence. Unsupported u excludes uncertain votes. Original source rates and planned-language reweighted rates are both preserved."
+  },
+  "reviewer": {
+    "model": "gpt-5.6-luna",
+    "reasoning_effort": "low",
+    "wrapper": "experiments/tools/review-emitted-sample.mjs",
+    "wrapper_sha256": "84fb0c66cc29a6c384cb1b9a27ba5510cc79ff2dfe6fb55a811414abfa671a70",
+    "prompt_sha256": "cb2b59927bd021e42c3cdcef2165b6bfeaa2b9e17e8361602f9b09264a0eaede",
+    "input_display_template_sha256": "50c801a294e5970ef6cffdb06a83045a185a1d50d539c214bdc7718567bcb16f",
+    "passes_per_fact": 1,
+    "batch_size": 12,
+    "concurrency": 4,
+    "format_recovery_rule": "Each batch receives one initial request and at most two identical whole-batch re-asks, solely for missing, duplicate, unparsable, or otherwise invalid verdict format, never label content. The first batch with exactly one supported/unsupported/uncertain verdict for every expected item_id wins. Reason and error_kind are optional metadata and cannot invalidate a verdict; error_kind is used only for unsupported verdicts and ignored otherwise. If all three attempts are format-invalid, retain only JSON-parseable verdicts for unique, unambiguous expected item_ids from the final attempt; all remaining items are no_verdict. Never combine verdicts across attempts, reuse prior-pass verdicts, or stop other batches for reviewer failures.",
+    "training_use": false,
+    "cost_prior": "H029397 items:205.896s,554702 input tokens,36684 output tokens.750 items would take about389s and1.05M input tokens at that per-item rate; document lengths may differ. Dollar cost unavailable."
+  },
+  "analysis": {
+    "acceptance": "q=supported/n among labelled-right facts; uncertain and no_verdict are not accepted. False rejection is unsupported/n, not1-q; report all categories separately.",
+    "intervals": "Marginal two-sided95% Wilson binomial per language; equal-language weighted Wilson MOVER for source q and false rejection. No simultaneous Bonferroni. One positive per distinct document text avoids within-cell shared-document replication; independence across overlapping source corpora is not asserted. Source estimates are separate.",
+    "requested_contamination": "c <= s*(1-q)/(q*(1-s)), using measured q and H029 last-step s. Report point q and lower95 q substitutions; these are model-based upper estimates, not full95% contamination confidence limits.",
+    "uncertain_correction": "Single-language corrected c <= s*(1-q)/(q*u), where u is H029 unsupported share excluding uncertain. Source c <= sum(w*s_l*(1-q_l)/q_l)/sum(w*u_l), capping each numerator by u_l. Equal candidate quota weights w. Transform Wilson q limits before approximate MOVER pooling. Separately averaged q/s/u are only a homogeneous-acceptance scenario. Point-zero support contributes zero only conditional on observed H029 points, not as evidence of true zero; q=0 is unidentifiable and uses worst-case mass.",
+    "gate": "Numerical hypotheses only: single-language q lower95 >1/(1+u); source stratified c-S upper conditional95 <0, S=sum(w*s_l). These signatures are NOT owner-set training approval gates. No noisy H029 zero-support estimate categorically excludes a language. A KILLED conditional hypothesis prompts risk review, not automatic exclusion. No H030 verdict authorizes training; actual use remains an owner risk/cost decision. This interpretation was fixed before registration and labels.",
+    "baseline_assumption": "Reviewer acceptance on unlabelled true emitted facts equals acceptance on these labelled-right training facts. Source labels can be wrong. H029 old validation prevalence may not transfer to training/latest checkpoint; its wide sampling uncertainty is not included in q intervals. No empirical human-truth contamination guarantee is made.",
+    "prediction": "Prior H029 positive controls imply roughly q=.77 REDFM and .80 SREDFM; original-source requested contamination estimates about1.9% and2.2%, below original s6.05% and7.94%. KLUE lacks a usable positive support prevalence estimate. Forecast source acceptance about.75; per-language failures are plausible.",
+    "rejected_examples": "Retain every rejected labelled-right item with full document, byte spans, predicate, verdict, reason and error_kind; show about20 document excerpts spanning sources/languages in the result. Reviewer reasons are not human adjudications.",
+    "storage": "All labels under experiments/results/H030-reviewer-training-error and remote experiment results. Measurement data only, never checked_root or training input.",
+    "scope": "One pass per fact, no extra reviewer arms or optional diagnostics; zero GPU/model inference/service action."
+  },
+  "confounders": [
+    "Labelled facts may be easier than unlabelled true model emissions; transfer assumption can fail.",
+    "Source labels may be erroneous or require outside knowledge that the reviewer is explicitly forbidden to use.",
+    "H029 last-step source/language support rates come from eight sampled facts per cell on validation documents of an older checkpoint; conditional contamination estimates omit that substantial uncertainty.",
+    "The document-balanced relation sampling and synthetic-predicate KLUE negative controls are not samples of real emitted errors.",
+    "Nominal95% intervals are marginal, not simultaneous across sources/languages; reviewer systematic bias and cross-source document overlap are not captured.",
+    "No training or extraction quality conclusion follows; H004 showed unreviewed penalties can suppress gold. H011-H013 approvals are not reused."
+  ],
+  "tests": [
+    {
+      "report_scope": "source",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "klue"
+          ],
+          "languages": ["ko"],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "source",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_false_contamination",
+          "sources": [
+            "redfm"
+          ],
+          "languages": ["de","en","es","fr","it"],
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "source",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_false_contamination",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": ["ar","ca","de","el","en","es","fr","hi","it","ja","ko","nl","pl","pt","ru","sv","vi","zh"],
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "klue"
+          ],
+          "languages": [
+            "ko"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "redfm"
+          ],
+          "languages": [
+            "de"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "redfm"
+          ],
+          "languages": [
+            "en"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "redfm"
+          ],
+          "languages": [
+            "es"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "redfm"
+          ],
+          "languages": [
+            "fr"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "redfm"
+          ],
+          "languages": [
+            "it"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "ar"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "ca"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "de"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "el"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "en"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "es"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "fr"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "hi"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "it"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "ja"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "ko"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "nl"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "pl"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "pt"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "ru"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "sv"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "vi"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    },
+    {
+      "report_scope": "language",
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "runs_regardless_of": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25
+      ],
+      "signature": [
+        {
+          "metric": "reviewer_true_acceptance",
+          "sources": [
+            "sredfm"
+          ],
+          "languages": [
+            "zh"
+          ],
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/known.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/reports/reviewed.json"
+      }
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent technical falsification review approved the corrected evaluation-only measurement before reviewer labels. Required corrections preserve prepared positive truth, stratify nonlinear contamination before pooling, treat zero H029 support as uninformative rather than automatic inclusion/exclusion, and enforce population/reviewer/imported-statistics identities. Source signatures are conditional point-rate hypotheses, not training approval. Full review: experiments/results/H030-reviewer-training-error-review.json. Final sample/source pins and committed admission remain required before payment."
+  },
+  "decision": {
+    "outcome": "completed",
+    "registration_commit": "727e3a25ef044368fcb4a914648054f0e198ecc7",
+    "computed_by": "experiments/tools/decide.mjs through registered offline runner on training host",
+    "computed_decisions": "experiments/results/H030-reviewer-training-error.json",
+    "measurements": "experiments/results/H030-reviewer-training-error-measurements.json",
+    "report": "experiments/results/H030-reviewer-training-error.md",
+    "no_pooled_verdict": true,
+    "source_verdicts": [
+      {
+        "source": "klue",
+        "verdict": "KILLED",
+        "metric": "reviewer_true_acceptance",
+        "control": 0.5,
+        "treatment": 0.6333333333333333,
+        "difference_ci95": [
+          -0.044864363452051303,
+          0.2812607919389929
+        ]
+      },
+      {
+        "source": "redfm",
+        "verdict": "SURVIVES",
+        "metric": "reviewer_false_contamination",
+        "control": 0.08392094381851979,
+        "treatment": 0.045628136191770155,
+        "difference_ci95": [
+          -0.052451514002100776,
+          -0.00828829197155928
+        ]
+      },
+      {
+        "source": "sredfm",
+        "verdict": "SURVIVES",
+        "metric": "reviewer_false_contamination",
+        "control": 0.0803809528586621,
+        "treatment": 0.03357408771259716,
+        "difference_ci95": [
+          -0.05402528538695808,
+          -0.031185412366420168
+        ]
+      }
+    ],
+    "failed_language_signatures": [
+      {
+        "source": "klue",
+        "language": "ko"
+      },
+      {
+        "source": "redfm",
+        "language": "de"
+      },
+      {
+        "source": "redfm",
+        "language": "en"
+      },
+      {
+        "source": "redfm",
+        "language": "es"
+      },
+      {
+        "source": "redfm",
+        "language": "fr"
+      },
+      {
+        "source": "sredfm",
+        "language": "es"
+      },
+      {
+        "source": "sredfm",
+        "language": "it"
+      },
+      {
+        "source": "sredfm",
+        "language": "ko"
+      },
+      {
+        "source": "sredfm",
+        "language": "pt"
+      },
+      {
+        "source": "sredfm",
+        "language": "zh"
+      }
+    ],
+    "reviewer_cost": {
+      "items": 750,
+      "calls": 63,
+      "wall_seconds": 341.964,
+      "input_tokens": 975625,
+      "output_tokens": 62771,
+      "format_reasks": 0,
+      "no_verdict": 0,
+      "usd": null
+    },
+    "training_approval": false,
+    "interpretation": "193/720 source-labelled positives marked unsupported, not193 proven reviewer errors. REDFM/SREDFM conditional point-rate contamination signatures survive; KLUE acceptance-only signature fails. No automatic source/language approval or exclusion follows. Transport to true unlabelled emissions, label accuracy and H029 prevalence uncertainty remain unmeasured.",
+    "gpu_seconds": 0,
+    "service_action": false,
+    "plan": "experiments/plans/reviewed-false-facts-plan.md"
+  },
+  "parent_engineering_direction_before_registration": "Treat the numerical proxy as a conditional diagnostic, not an owner-set training gate. Do not categorically exclude languages from noisy H029 eight-item s, including zero. Report conditional risk/cost and uncertainty; actual training approval remains open. Future paired training starts from the latest fixed-trained checkpoint frozen after K3 cutover, not unfixed5953 or old5904 by default.",
+  "owner_direction": {
+    "date": "2026-11-15",
+    "words": "2 is approved. Also measure the reviewer's error"
+  }
+}

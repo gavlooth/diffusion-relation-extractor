@@ -1,0 +1,53 @@
+{
+  "kind": "label_repair_final_configuration",
+  "chosen_round": 4,
+  "config": {
+    "name": "round-4",
+    "variant": {
+      "exclusion": true,
+      "inverse": "unsure",
+      "guide": true,
+      "background": true
+    },
+    "concurrency": 6,
+    "guides": {
+      "redocred": "/home/heefoo/dre-scratch/H046-label-repair/rounds/guide-redocred.json",
+      "redfm": "/home/heefoo/dre-scratch/H046-label-repair/rounds/guide-redfm.json",
+      "sredfm": "/home/heefoo/dre-scratch/H046-label-repair/rounds/guide-sredfm.json"
+    }
+  },
+  "work_dir": "/home/heefoo/dre-scratch/H046-label-repair/rounds",
+  "guides_sha256": {
+    "redocred": "4ba1d726d428f601448153d356586331b34a8f8323f30ba3b7ee8c84fa1ed1c4",
+    "redfm": "74ef6c4776d28125f44e7b197f533067ca9b219e7b0b1b09ded39850bc8db286",
+    "sredfm": "afbca7f7124e74ba63538114aab4543ff9605f4ecab4cae43b5a9965c715bce9"
+  },
+  "evaluation_sets": {
+    "redocred": {
+      "tasks": "../redocred/tasks.json",
+      "dev": {
+        "file": "redocred-dev.json",
+        "sha256": "aba334177723de58d9082b86c8f266b3d081fc8ba411206a2da71907e592259b",
+        "orders": "0-49"
+      },
+      "heldout": {
+        "file": "redocred-heldout.json",
+        "sha256": "9d8c22ebd2e6d672bb6f0c194f4c9a0f2379cb1c92d8d83de6e1ce0f960af77b",
+        "orders": "50-79"
+      }
+    },
+    "multilingual": {
+      "records_sha256": "52b6953f8f0703982e1f84497dc42e587fbc1260f92b1c5a746b84430b64e23d",
+      "tasks_sha256": "16d69b89b1f9afdfcdde65fc1bf7c32cdde9a6c68857b0e98bd008a691599c37",
+      "truth_sha256": "ecea0668dd3ccb01df355c36945d5d1bf93497f27d6dc349cef3bc66a20200ca",
+      "dev": {
+        "file": "ml-eval/dev.json",
+        "sha256": "71af67e09c40ecb5fbbcc0529c44b9c12131c9700efd777e794d988fe84883ed"
+      },
+      "heldout": {
+        "file": "ml-eval/heldout.json",
+        "sha256": "bd99621bfe8365efdcf9ea500289891749d5741d3c5b1b89fbbc2fad9f28a8a4"
+      }
+    }
+  }
+}

@@ -1,0 +1,807 @@
+{
+ "format": "dre-h115-saved-state-count-law-1",
+ "steps": [
+  8094,
+  8106,
+  8118,
+  8130,
+  8142,
+  8154,
+  8166
+ ],
+ "evaluator_sha256": "392ce05ec97b29db38a5cd8c31fea5123763cf3b48f117d8fb9410298557c898",
+ "model_sha256": "32900f2ae09c522901705455cad062ff73e62bc31850a63867da43971d8681af",
+ "cohort": {
+  "sha256": "53115d30e6eb61d6929ce31f6ff1f760b0d8e8aefdc97852e84060feac533150",
+  "native54_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+  "copies_inventory_sha256": "1689885f222c3dab7c042f5cea69d622b9f4d1f383317e8f432a4b24500e7f7d",
+  "state_inventory_sha256": "8c5b6eb0b789316e7d89d0cefe582ddc9333bcdf75c06c4069034e7d9f79bd4b",
+  "states": 2011,
+  "document_tables": 44,
+  "records": [
+   {
+    "id": "Nicky Ladanowski",
+    "language": "en",
+    "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+    "source": "redocred"
+   },
+   {
+    "id": "689985-0",
+    "language": "de",
+    "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+    "source": "redfm"
+   },
+   {
+    "id": "Association of Australian Artistes",
+    "language": "en",
+    "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+    "source": "redocred"
+   },
+   {
+    "id": "987366",
+    "language": "ar",
+    "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+    "source": "sredfm"
+   },
+   {
+    "id": "1169482-0",
+    "language": "ar",
+    "record_sha256": "0f7ff638949146f6f54d07273bffb1ae86d47cf6dec46376bed0de9219076c47",
+    "source": "redfm"
+   },
+   {
+    "id": "4919053",
+    "language": "it",
+    "record_sha256": "13e51f324d03f7c6eb5b7aba70a77027b937db5e7dab7c80e0e24277a0d54a01",
+    "source": "sredfm"
+   },
+   {
+    "id": "1767632-1",
+    "language": "de",
+    "record_sha256": "1ecfe1f4ac35f2159ce5839d3a6700723f1f11f73638a79c4eb7d01f3108e25d",
+    "source": "redfm"
+   },
+   {
+    "id": "1169039-0",
+    "language": "ar",
+    "record_sha256": "1f853bea9f1a57d9acd6fae16b33b79333fb6c01967fb4c79dbc2ff512225529",
+    "source": "redfm"
+   },
+   {
+    "id": "58016323",
+    "language": "en",
+    "record_sha256": "24898c46ebbb3c3a6062d4ee18c796257564422f4e690268ca69c8b80488ef14",
+    "source": "sredfm"
+   },
+   {
+    "id": "8345689",
+    "language": "es",
+    "record_sha256": "2968c5334f62010b30efd9939ce62936d050baeccf403a41e373fbb612d9b9d7",
+    "source": "sredfm"
+   },
+   {
+    "id": "282573-0",
+    "language": "zh",
+    "record_sha256": "34ca664289a7b58aaba4cf9c73b449e9f7d8e71862fa63d327aefaab7b619a9d",
+    "source": "redfm"
+   },
+   {
+    "id": "194717-0",
+    "language": "en",
+    "record_sha256": "367daa230ed2de52f89ffd147fd0f53c5486ffbd018e2357f5b1e8281e6fcd5e",
+    "source": "redfm"
+   }
+  ]
+ },
+ "modes": {
+  "proposed_entities": {
+   "count_law": "trained residual, as the run decided",
+   "documents": [
+    {
+     "id": "Nicky Ladanowski",
+     "language": "en",
+     "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+     "source": "redocred",
+     "step": 8094,
+     "counts": {
+      "tp": 1,
+      "fp": 0,
+      "fn_": 45
+     },
+     "diagnostics": {
+      "count_expected_missing": 9.609809305791686,
+      "count_openings": 2.0168650793650795
+     }
+    },
+    {
+     "id": "689985-0",
+     "language": "de",
+     "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+     "source": "redfm",
+     "step": 8094,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 2
+     },
+     "diagnostics": {
+      "count_expected_missing": 3.482003626194498,
+      "count_openings": 1.2300595238095238
+     }
+    },
+    {
+     "id": "Association of Australian Artistes",
+     "language": "en",
+     "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+     "source": "redocred",
+     "step": 8094,
+     "counts": {
+      "tp": 2,
+      "fp": 1,
+      "fn_": 10
+     },
+     "diagnostics": {
+      "count_expected_missing": 9.29561871315791,
+      "count_openings": 1.7744755244755246
+     }
+    },
+    {
+     "id": "987366",
+     "language": "ar",
+     "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+     "source": "sredfm",
+     "step": 8094,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 6
+     },
+     "diagnostics": {
+      "count_expected_missing": 6.214550527628305,
+      "count_openings": 1.781862745098039
+     }
+    },
+    {
+     "id": "1169482-0",
+     "language": "ar",
+     "record_sha256": "0f7ff638949146f6f54d07273bffb1ae86d47cf6dec46376bed0de9219076c47",
+     "source": "redfm",
+     "step": 8094,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 1
+     },
+     "diagnostics": {
+      "count_expected_missing": 2.813406246198847,
+      "count_openings": 1.0277777777777777
+     }
+    },
+    {
+     "id": "4919053",
+     "language": "it",
+     "record_sha256": "13e51f324d03f7c6eb5b7aba70a77027b937db5e7dab7c80e0e24277a0d54a01",
+     "source": "sredfm",
+     "step": 8094,
+     "counts": {
+      "tp": 1,
+      "fp": 0,
+      "fn_": 7
+     },
+     "diagnostics": {
+      "count_expected_missing": 13.103524836440274,
+      "count_openings": 3.168452380952381
+     }
+    },
+    {
+     "id": "1767632-1",
+     "language": "de",
+     "record_sha256": "1ecfe1f4ac35f2159ce5839d3a6700723f1f11f73638a79c4eb7d01f3108e25d",
+     "source": "redfm",
+     "step": 8094,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 1
+     },
+     "diagnostics": {
+      "count_expected_missing": 3.8965447965693896,
+      "count_openings": 1.3005050505050506
+     }
+    },
+    {
+     "id": "1169039-0",
+     "language": "ar",
+     "record_sha256": "1f853bea9f1a57d9acd6fae16b33b79333fb6c01967fb4c79dbc2ff512225529",
+     "source": "redfm",
+     "step": 8094,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 3
+     },
+     "diagnostics": {
+      "count_expected_missing": 3.9342434964760535,
+      "count_openings": 1.5267857142857142
+     }
+    },
+    {
+     "id": "58016323",
+     "language": "en",
+     "record_sha256": "24898c46ebbb3c3a6062d4ee18c796257564422f4e690268ca69c8b80488ef14",
+     "source": "sredfm",
+     "step": 8094,
+     "counts": {
+      "tp": 1,
+      "fp": 0,
+      "fn_": 6
+     },
+     "diagnostics": {
+      "count_expected_missing": 22.81640959764772,
+      "count_openings": 3.9842948717948716
+     }
+    },
+    {
+     "id": "8345689",
+     "language": "es",
+     "record_sha256": "2968c5334f62010b30efd9939ce62936d050baeccf403a41e373fbb612d9b9d7",
+     "source": "sredfm",
+     "step": 8094,
+     "counts": {
+      "tp": 2,
+      "fp": 0,
+      "fn_": 3
+     },
+     "diagnostics": {
+      "count_expected_missing": 9.16745055654156,
+      "count_openings": 2.884615384615385
+     }
+    },
+    {
+     "id": "282573-0",
+     "language": "zh",
+     "record_sha256": "34ca664289a7b58aaba4cf9c73b449e9f7d8e71862fa63d327aefaab7b619a9d",
+     "source": "redfm",
+     "step": 8094,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 1
+     },
+     "diagnostics": {
+      "count_expected_missing": 1.669915858705773,
+      "count_openings": 0.7559523809523809
+     }
+    },
+    {
+     "id": "194717-0",
+     "language": "en",
+     "record_sha256": "367daa230ed2de52f89ffd147fd0f53c5486ffbd018e2357f5b1e8281e6fcd5e",
+     "source": "redfm",
+     "step": 8094,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 3
+     },
+     "diagnostics": {
+      "count_expected_missing": 4.4614533118062,
+      "count_openings": 1.59375
+     }
+    },
+    {
+     "id": "Nicky Ladanowski",
+     "language": "en",
+     "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+     "source": "redocred",
+     "step": 8106,
+     "counts": {
+      "tp": 2,
+      "fp": 0,
+      "fn_": 44
+     },
+     "diagnostics": {
+      "count_expected_missing": 8.53030803398842,
+      "count_openings": 2.5852564102564104
+     }
+    },
+    {
+     "id": "689985-0",
+     "language": "de",
+     "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+     "source": "redfm",
+     "step": 8106,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 2
+     },
+     "diagnostics": {
+      "count_expected_missing": 3.102627547165966,
+      "count_openings": 1.2315656565656565
+     }
+    },
+    {
+     "id": "Association of Australian Artistes",
+     "language": "en",
+     "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+     "source": "redocred",
+     "step": 8106,
+     "counts": {
+      "tp": 2,
+      "fp": 2,
+      "fn_": 10
+     },
+     "diagnostics": {
+      "count_expected_missing": 8.503812232057497,
+      "count_openings": 2.71823489010989
+     }
+    },
+    {
+     "id": "987366",
+     "language": "ar",
+     "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+     "source": "sredfm",
+     "step": 8106,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 6
+     },
+     "diagnostics": {
+      "count_expected_missing": 6.204075500026049,
+      "count_openings": 1.9821428571428572
+     }
+    },
+    {
+     "id": "Nicky Ladanowski",
+     "language": "en",
+     "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+     "source": "redocred",
+     "step": 8118,
+     "counts": {
+      "tp": 3,
+      "fp": 2,
+      "fn_": 43
+     },
+     "diagnostics": {
+      "count_expected_missing": 8.806346343481625,
+      "count_openings": 2.5179612054612055
+     }
+    },
+    {
+     "id": "689985-0",
+     "language": "de",
+     "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+     "source": "redfm",
+     "step": 8118,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 2
+     },
+     "diagnostics": {
+      "count_expected_missing": 3.142829950802914,
+      "count_openings": 1.2315656565656565
+     }
+    },
+    {
+     "id": "Association of Australian Artistes",
+     "language": "en",
+     "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+     "source": "redocred",
+     "step": 8118,
+     "counts": {
+      "tp": 3,
+      "fp": 1,
+      "fn_": 9
+     },
+     "diagnostics": {
+      "count_expected_missing": 8.78314316109492,
+      "count_openings": 2.4556277056277054
+     }
+    },
+    {
+     "id": "987366",
+     "language": "ar",
+     "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+     "source": "sredfm",
+     "step": 8118,
+     "counts": {
+      "tp": 1,
+      "fp": 0,
+      "fn_": 5
+     },
+     "diagnostics": {
+      "count_expected_missing": 6.260728526370939,
+      "count_openings": 1.9821428571428572
+     }
+    },
+    {
+     "id": "Nicky Ladanowski",
+     "language": "en",
+     "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+     "source": "redocred",
+     "step": 8130,
+     "counts": {
+      "tp": 2,
+      "fp": 2,
+      "fn_": 44
+     },
+     "diagnostics": {
+      "count_expected_missing": 9.101043136305439,
+      "count_openings": 2.8917332667332665
+     }
+    },
+    {
+     "id": "689985-0",
+     "language": "de",
+     "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+     "source": "redfm",
+     "step": 8130,
+     "counts": {
+      "tp": 1,
+      "fp": 0,
+      "fn_": 1
+     },
+     "diagnostics": {
+      "count_expected_missing": 3.199612543444035,
+      "count_openings": 1.2315656565656565
+     }
+    },
+    {
+     "id": "Association of Australian Artistes",
+     "language": "en",
+     "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+     "source": "redocred",
+     "step": 8130,
+     "counts": {
+      "tp": 4,
+      "fp": 1,
+      "fn_": 8
+     },
+     "diagnostics": {
+      "count_expected_missing": 9.051400150780605,
+      "count_openings": 2.6596320346320343
+     }
+    },
+    {
+     "id": "987366",
+     "language": "ar",
+     "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+     "source": "sredfm",
+     "step": 8130,
+     "counts": {
+      "tp": 1,
+      "fp": 0,
+      "fn_": 5
+     },
+     "diagnostics": {
+      "count_expected_missing": 6.411733165328532,
+      "count_openings": 1.9821428571428572
+     }
+    },
+    {
+     "id": "Nicky Ladanowski",
+     "language": "en",
+     "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+     "source": "redocred",
+     "step": 8142,
+     "counts": {
+      "tp": 1,
+      "fp": 1,
+      "fn_": 45
+     },
+     "diagnostics": {
+      "count_expected_missing": 8.408655095838224,
+      "count_openings": 2.4791666666666665
+     }
+    },
+    {
+     "id": "689985-0",
+     "language": "de",
+     "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+     "source": "redfm",
+     "step": 8142,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 2
+     },
+     "diagnostics": {
+      "count_expected_missing": 3.191675462140828,
+      "count_openings": 1.2315656565656565
+     }
+    },
+    {
+     "id": "Association of Australian Artistes",
+     "language": "en",
+     "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+     "source": "redocred",
+     "step": 8142,
+     "counts": {
+      "tp": 3,
+      "fp": 1,
+      "fn_": 9
+     },
+     "diagnostics": {
+      "count_expected_missing": 8.748580607577097,
+      "count_openings": 2.514880952380952
+     }
+    },
+    {
+     "id": "987366",
+     "language": "ar",
+     "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+     "source": "sredfm",
+     "step": 8142,
+     "counts": {
+      "tp": 1,
+      "fp": 0,
+      "fn_": 5
+     },
+     "diagnostics": {
+      "count_expected_missing": 6.739600707258883,
+      "count_openings": 2.1426282051282053
+     }
+    },
+    {
+     "id": "1169482-0",
+     "language": "ar",
+     "record_sha256": "0f7ff638949146f6f54d07273bffb1ae86d47cf6dec46376bed0de9219076c47",
+     "source": "redfm",
+     "step": 8142,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 1
+     },
+     "diagnostics": {
+      "count_expected_missing": 2.69039307792115,
+      "count_openings": 0.98125
+     }
+    },
+    {
+     "id": "4919053",
+     "language": "it",
+     "record_sha256": "13e51f324d03f7c6eb5b7aba70a77027b937db5e7dab7c80e0e24277a0d54a01",
+     "source": "sredfm",
+     "step": 8142,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 8
+     },
+     "diagnostics": {
+      "count_expected_missing": 13.149343969800224,
+      "count_openings": 3.1434343434343437
+     }
+    },
+    {
+     "id": "1767632-1",
+     "language": "de",
+     "record_sha256": "1ecfe1f4ac35f2159ce5839d3a6700723f1f11f73638a79c4eb7d01f3108e25d",
+     "source": "redfm",
+     "step": 8142,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 1
+     },
+     "diagnostics": {
+      "count_expected_missing": 3.6631738145362793,
+      "count_openings": 1.3681818181818182
+     }
+    },
+    {
+     "id": "1169039-0",
+     "language": "ar",
+     "record_sha256": "1f853bea9f1a57d9acd6fae16b33b79333fb6c01967fb4c79dbc2ff512225529",
+     "source": "redfm",
+     "step": 8142,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 3
+     },
+     "diagnostics": {
+      "count_expected_missing": 2.76303890991529,
+      "count_openings": 1.0083333333333335
+     }
+    },
+    {
+     "id": "58016323",
+     "language": "en",
+     "record_sha256": "24898c46ebbb3c3a6062d4ee18c796257564422f4e690268ca69c8b80488ef14",
+     "source": "sredfm",
+     "step": 8142,
+     "counts": {
+      "tp": 2,
+      "fp": 0,
+      "fn_": 5
+     },
+     "diagnostics": {
+      "count_expected_missing": 21.556451286933463,
+      "count_openings": 4.419424019607844
+     }
+    },
+    {
+     "id": "8345689",
+     "language": "es",
+     "record_sha256": "2968c5334f62010b30efd9939ce62936d050baeccf403a41e373fbb612d9b9d7",
+     "source": "sredfm",
+     "step": 8142,
+     "counts": {
+      "tp": 4,
+      "fp": 0,
+      "fn_": 1
+     },
+     "diagnostics": {
+      "count_expected_missing": 8.725691941197573,
+      "count_openings": 2.8947802197802197
+     }
+    },
+    {
+     "id": "282573-0",
+     "language": "zh",
+     "record_sha256": "34ca664289a7b58aaba4cf9c73b449e9f7d8e71862fa63d327aefaab7b619a9d",
+     "source": "redfm",
+     "step": 8142,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 1
+     },
+     "diagnostics": {
+      "count_expected_missing": 1.7267388431872686,
+      "count_openings": 0.7559523809523809
+     }
+    },
+    {
+     "id": "194717-0",
+     "language": "en",
+     "record_sha256": "367daa230ed2de52f89ffd147fd0f53c5486ffbd018e2357f5b1e8281e6fcd5e",
+     "source": "redfm",
+     "step": 8142,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 3
+     },
+     "diagnostics": {
+      "count_expected_missing": 4.29110114006443,
+      "count_openings": 1.7045454545454546
+     }
+    },
+    {
+     "id": "Nicky Ladanowski",
+     "language": "en",
+     "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+     "source": "redocred",
+     "step": 8154,
+     "counts": {
+      "tp": 3,
+      "fp": 3,
+      "fn_": 43
+     },
+     "diagnostics": {
+      "count_expected_missing": 9.4998172755704,
+      "count_openings": 2.691724941724942
+     }
+    },
+    {
+     "id": "689985-0",
+     "language": "de",
+     "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+     "source": "redfm",
+     "step": 8154,
+     "counts": {
+      "tp": 0,
+      "fp": 0,
+      "fn_": 2
+     },
+     "diagnostics": {
+      "count_expected_missing": 3.4138900005510773,
+      "count_openings": 1.348397435897436
+     }
+    },
+    {
+     "id": "Association of Australian Artistes",
+     "language": "en",
+     "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+     "source": "redocred",
+     "step": 8154,
+     "counts": {
+      "tp": 0,
+      "fp": 2,
+      "fn_": 12
+     },
+     "diagnostics": {
+      "count_expected_missing": 11.75815663412093,
+      "count_openings": 2.4689393939393938
+     }
+    },
+    {
+     "id": "987366",
+     "language": "ar",
+     "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+     "source": "sredfm",
+     "step": 8154,
+     "counts": {
+      "tp": 1,
+      "fp": 0,
+      "fn_": 5
+     },
+     "diagnostics": {
+      "count_expected_missing": 7.460466775777786,
+      "count_openings": 2.3701923076923075
+     }
+    },
+    {
+     "id": "Nicky Ladanowski",
+     "language": "en",
+     "record_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+     "source": "redocred",
+     "step": 8166,
+     "counts": {
+      "tp": 0,
+      "fp": 2,
+      "fn_": 46
+     },
+     "diagnostics": {
+      "count_expected_missing": 9.36641086171069,
+      "count_openings": 2.8048642533936654
+     }
+    },
+    {
+     "id": "689985-0",
+     "language": "de",
+     "record_sha256": "07bac43831b7009eea20ecec241da153ee5e0502b4191c7d618a017a03935566",
+     "source": "redfm",
+     "step": 8166,
+     "counts": {
+      "tp": 1,
+      "fp": 0,
+      "fn_": 1
+     },
+     "diagnostics": {
+      "count_expected_missing": 3.4903056658125866,
+      "count_openings": 1.3233974358974359
+     }
+    },
+    {
+     "id": "Association of Australian Artistes",
+     "language": "en",
+     "record_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+     "source": "redocred",
+     "step": 8166,
+     "counts": {
+      "tp": 1,
+      "fp": 2,
+      "fn_": 11
+     },
+     "diagnostics": {
+      "count_expected_missing": 10.408261265650133,
+      "count_openings": 2.4431818181818183
+     }
+    },
+    {
+     "id": "987366",
+     "language": "ar",
+     "record_sha256": "0935e02c956bf58eb7a3512dc1eded15349c7ac7fc83b20877e4d392d10e1307",
+     "source": "sredfm",
+     "step": 8166,
+     "counts": {
+      "tp": 1,
+      "fp": 0,
+      "fn_": 5
+     },
+     "diagnostics": {
+      "count_expected_missing": 7.769637824485787,
+      "count_openings": 2.5753205128205128
+     }
+    }
+   ]
+  }
+ }
+}

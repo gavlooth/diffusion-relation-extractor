@@ -1,0 +1,4 @@
+{"process":"a1","documents":["Willi Schneider (skeleton racer)","Ross Alger","Mess of Blues (Jeff Healey album)","Ramey Idriss"],"code":0,"wall_seconds":373.2946991920471,"predicted_seconds":252.35762178897858}
+{"process":"a2","documents":["ELAM (Latin American School of Medicine) Cuba","Song of Freedom","Soccer Academy","ROKETSAN"],"code":0,"wall_seconds":271.34716844558716,"predicted_seconds":211.72407388687134}
+{"process":"a3","documents":["The Sacramento Bee","Cambodia–Vietnam Friendship Monument","Paul Desmarais Jr.","Mola di Bari"],"code":0,"wall_seconds":345.70774817466736,"predicted_seconds":229.14628207683563}
+{"process":"a4","documents":["Westmere, New York","Edward Rowan Finnegan","Foix (river)","Eivind Bolle"],"outcome":"not_started","left_seconds":149,"predicted_seconds":250.51403188705444}

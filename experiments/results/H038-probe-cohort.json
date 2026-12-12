@@ -1,0 +1,18 @@
+{
+  "format": "diffusion-step0-cohort-v1",
+  "seed": "diffusion-step0-cohort-v1",
+  "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+  "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+  "provenance": {
+    "parent_cohort_sha256": "9674902a88fa0f0876e36bb100afbf1819011a3775e04706624420d7dff5a386",
+    "selection": "First4 choosing records sorted by the frozen parent key; selected before new respaced predictions. Exposed development feasibility cohort, not held-out confirmation.",
+    "registration": "H038-trained-grid-respacing",
+    "execution_status": "NOT_RUN; deployment checkpoint/evaluator and standard runner registration still required"
+  },
+  "records": [
+    {"source":"redocred","language":"en","id":"WUIS","line_sha256":"b182f35a276163227c1e57e4fb9f52341e32c665c3477b1e68385c513128a0ea","key":"0cc452e3372aca507cb5c6023020b9035e5a1f3e44130c4f4a641df371884b62","partition":"choosing"},
+    {"source":"redocred","language":"en","id":"ABBA Live","line_sha256":"689eb404964f1e93c3455308a10aa190d9f4f4afb45ba9c45f080a36a828f7c7","key":"0e1f39bca44b114ba0976346f7f7769c8059eee3917582eaa4f406d54e3a15f0","partition":"choosing"},
+    {"source":"redocred","language":"en","id":"Lookin Ass","line_sha256":"bce8b158591553199ef436a82a81c57665dbdddc5c2e8dad6bc1981fddc13b01","key":"0e28cee2eb494be1d93a303708b381f6471050ca08ecfdbc7de2bcff0638e696","partition":"choosing"},
+    {"source":"redocred","language":"en","id":"Tropic of Cancer (film)","line_sha256":"84b6a22bcbed81649c7a12b02a598d568811f5072e4ea66fdf75b22e9dff7da2","key":"0f2d3e5d6313f51ae1e2b9428168643ce99716f4dd318ee6a1152cb970a68b81","partition":"choosing"}
+  ]
+}

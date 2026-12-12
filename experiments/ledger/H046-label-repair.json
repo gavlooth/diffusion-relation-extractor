@@ -1,0 +1,150 @@
+{
+  "id": "H046-label-repair",
+  "created": "2026-11-18T05:30:00Z",
+  "status": "registered",
+  "claim": "A strong labeller (gpt-6.1-terra, high reasoning effort) that reads the whole document, first lists every fact it finds and then decides every relation for each candidate entity pair labels hidden gold facts FALSE less often than the old reviewer of H029-H032 (gpt-5.6-luna, low effort, one fact at a time) on the same frozen facts, without labelling fewer of them TRUE, with missing answers counted against the new labeller. This tests reviewer safety only. On exhaustive Re-DocRED training documents with half the gold hidden it is also scored separately for (a) precision and recall of recovered missing positives, (b) TRUE labels on non-gold facts, (c) FALSE labels on gold facts and (d) the share left UNSURE, and a blinded document-grounded adjudication of sampled TRUE and FALSE outputs estimates correct-label gain and wrong-label damage counts. If test 0 survives and test 2 shows no adverse guardrail for a source, a pilot writes labels for partially labelled REDFM/SREDFM training documents of that source in the existing checked-negative format and audits the exported mention pairs. No training, no production change; whether labels enter training is the owner's decision from the reported gain, damage, break-even ratio and cost.",
+  "mechanism": "Root cause addressed: on partially labelled documents (REDFM, SREDFM) every unmatched slot is unknown and only matched positives give a signal, so relation mass can drift onto unlabelled slots; explicit FALSE labels for plausible facts and missing TRUE labels turn unknown slots into supervised ones. The old reviewer failed for concrete reasons recorded in H030/H032: invented contrary evidence (Hering/Groningen), ignored supporting sentences (Assam-Meghalaya border), a veto on adjectival country mentions, and 24-37% FALSE verdicts on source-labelled positives across languages; H032's prompt-only fix did not help (9/48 -> 11/48 rejections, 37/48 -> 36/48 acceptances, 0/60 missing). The new labeller changes model, effort, and the unit of work (a procedure comparison, not model attribution): one document at a time with numbered sentences and grouped entity mentions, an open pass that lists all facts, then pair passes (at most 20 pairs per call) that list TRUE and UNSURE relations for each pair; every relation plausible for the pair's entity types that is not listed is FALSE. A fact the open pass found but the pair pass left out becomes UNSURE (recorded as a disagreement), never FALSE. Prompt conventions: referent over grammatical form, nationality description expresses citizenship, inverse relations hold together, whole-document evidence, UNSURE only for real ambiguity.",
+  "signature": [
+    { "metric": "stage:gold_false_conservative", "sources": ["redocred"], "direction": "down", "min_effect": 0 }
+  ],
+  "guardrails": [
+    { "metric": "stage:gold_true_conservative", "sources": ["redocred"], "direction": "not_down", "tolerance": 0 }
+  ],
+  "inputs": {
+    "work_directory": "/home/heefoo/dre-scratch/H046-label-repair (mirrored to dgx-christos:/home/christos/dre-scratch/experiments/H046-label-repair after the run)",
+    "redocred_train": { "path": "inputs/redocred-train.jsonl (copy of dgx-christos:/home/christos/data/dre/relations/prepared/redocred/en/train.jsonl)", "sha256": "758643b5f56bd235ef4aaed7e03078be11323274ce2e8c14272a66936e1053d4", "records": 3001 },
+    "ontology": { "path": "data/ontology_constraints/canonical_relations.json", "sha256": "8b36e97eedd63fd63e1037186ac14277ad2dc2ec73c3553b11297813cce0fe1d" },
+    "redocred_frozen": {
+      "tasks": "redocred/tasks.json 873850cf925569bdf9dcf3262c1a64d135dcaff455011c2878dbea03c1109ca1",
+      "truth": "redocred/truth.json fd8b792c495ea1d66c7f19ff6b7b8227d6bb77d8f5c9b01872a5044baf545655",
+      "old_items": "redocred/old-items.jsonl f69634bed90f5da66a9afc3c16311bbfe2e43e804cb7efae109b3ff3bd603b35",
+      "old_key": "redocred/old-key.json 6305c1d45854ae98e1a67f79f8147e08bffc91c420c046bc86e532de84dbad73"
+    },
+    "multilingual_frozen": {
+      "records": "inputs/ml/records.jsonl 52a25d1151aabe3cef60b3f44417aaa2093306e35f39c79798c79ab5ae60a4a4 (the 46 REDFM/SREDFM positive controls of H032, exact training lines, line hashes verified)",
+      "hidden": "inputs/ml/hide.json d5a20edf5361933b5b379d816cbfbeee994fe5680bfed89588075249e590439d",
+      "tasks": "ml/tasks.json 38f80bb9a1ddc207253e1f58c8af151c1af96a885792581742f3b7f049c7ad79",
+      "truth": "ml/truth.json 76956b9b9b3f6cdd24628e9e9497cda4a815c3c7d7bcbfbde097a44a6c3a9db1",
+      "old_verdicts": "diffusion-relation-extractor-loop-switch experiments/results/H032-reviewer-criteria-correction/original-review/verdicts.jsonl and control-items.jsonl (historical, reused unchanged; the old multilingual arm is not re-run)",
+      "type_statistics": "REDFM: all five train files; SREDFM: first 3000 lines of each of 18 train files (type plausibility only)"
+    },
+    "tools_sha256": {
+      "lib.mjs": "dea5d6513770433b1cadd96d31d8706174ef498f190d1b0ecbb1dd7b84df553d",
+      "label.mjs": "7b71ccfa817b1108195976dab797537ffe73ae686717ef02165ecff9c19bf8d7",
+      "prepare-redocred.mjs": "796961cdf9f550f1433bc9c831afe6c881418d86cb759dd24f0b3159fadfb010",
+      "prepare-partial.mjs": "f34363f49b3abb85df73198ce3225186c960239ec1a76020ffc28b309d6bcc6a",
+      "score.mjs": "a43abc4daeb3dac6461ded80b1911a505e3dd8d73ba9a162a39679b6427dc315",
+      "score-hidden.mjs": "e4182dbecc14f9f427c5f053a960d0fb602dc21fcabf87d5aee288353fa82e7e",
+      "audit-items.mjs": "9019caceb29b6abb6fac643fbd79e8afad6cb1dbfcc4dddd8b1722e175d369f1",
+      "adjudicate.mjs": "84e2d3ef85960a90d0cbe10d50f57fd9647661d2b2b4a255694b28994688c2ed",
+      "select-pilot.mjs": "e83c56acd37d23330fe7f0527b4b6946f37d2125a05206e469a148462ab2e22a",
+      "write-checked.mjs": "c96f0b93daec82dd58f4fd5683d8a426a640aa16d128706d4b0fe425fec75c0a",
+      "old_reviewer": "diffusion-relation-extractor-loop-switch experiments/tools/review-emitted-sample.mjs b623328102c7278b94a978cb637ddd91a38c7c28a435cd041a7d08439e0e50c9 (the H029/H030/H032 wrapper, run unchanged on the Re-DocRED items only)"
+    }
+  },
+  "sampling": {
+    "redocred": "Documents ordered by SHA256 of seed 'H044-label-repair-v1' (seed string fixed before the id moved to H046) + document id. The first 3 are development documents used only to check the prompt (excluded from statistics and scoring); the next 80 form the complete frozen cohort, all labelled. Per document each gold fact (entity, relation, entity) is visible when the first 8 hex digits of SHA256(seed, 'visible', id, fact) are even, otherwise hidden: 1155 hidden facts over 80 documents; 255 of them have a visible fact on the reversed pair (inverse-visible stratum). The 50% mask is a synthetic condition, not measured real missingness. Type statistics come from the other 2918 training documents. Candidate policy, identical for Re-DocRED, the multilingual check and the pilot: every pair with a known fact plus the 40 most likely other pairs by entity types and sentence distance (52.9 per Re-DocRED document; 719 of the 1155 hidden facts on them), plus pairs proposed by the open pass. No pair is added from hidden truth.",
+    "old_items": "Old-reviewer items per sample document: every hidden gold fact on a base pair, plus as many non-gold facts on base pairs (at least 4) drawn by hash from the five most frequent relations for the pair's entity types; 1453 items. One mention per endpoint (closest mention pair). Shown to the old reviewer in hash order; one pass.",
+    "multilingual": "All 46 REDFM (10) / SREDFM (36) positive controls of H032 (KLUE excluded: not a repair target). In each document that control fact is hidden; all other source positives are visible. Same candidate policy; the hidden pair is on the base pairs in 43 of 46 documents and otherwise only reachable through the open pass. The old arm is the historical H032 original-prompt verdict on the identical fact.",
+    "uncertainty": "Paired document bootstrap of decide.mjs (2000 resamples, seed 20261106) on the complete frozen cohorts; raw counts and the largest single-document share are reported. Facts are not treated as independent observations."
+  },
+  "labeller": {
+    "model": "gpt-6.1-terra (listed in the Codex model catalogue and answered a test prompt on 2026-11-18; gpt-6.2-sol also answered)",
+    "reasoning_effort": "high",
+    "invocation": "codex exec --ignore-user-config --ignore-rules --ephemeral --sandbox read-only, tools/web/MCP off, --output-schema with entity/relation enums",
+    "pairs_per_call": 20,
+    "concurrency": 6,
+    "format_rule": "At most two identical re-asks of a call whose answer is missing, unparsable or has the wrong pair count; every attempt is stored. A document with any unanswered call keeps no labels, stays in the cohort and all its items count as missing.",
+    "development": "Three development documents were labelled before registration to check schema, cost and prompt. After the first run two prompt lines were added (nationality expresses citizenship as in the source datasets; inverse relations hold together) because the labeller called 'Texas contains Brazoria' FALSE while 'Brazoria located in Texas' was a known fact. No sample document was labelled before registration."
+  },
+  "adjudication": {
+    "adjudicator": "gpt-6.2-sol, high effort, a different model than the labeller; same written labelling conventions; sees the document, the entity list and up to 8 facts of one document per call in hash order; does not see the labeller's verdict, gold status, stratum or known facts. Returns TRUE/FALSE/UNSURE with sentence numbers and quote. UNSURE or missing verdicts are unresolved and reported as lower/upper bounds, never dropped. Its own error rate is not measured; its agreement with Re-DocRED gold on the TRUE-gold and FALSE-non-gold strata is reported.",
+    "paired_items": "Every frozen old item that is gold and FALSE in either arm, or non-gold and TRUE in either arm (inclusion probability 1). Used for test 1 and reported next to test 0.",
+    "redocred_output": "Stratified sample of the new labeller's complete Re-DocRED output, uniform without replacement inside each stratum, seed 'H046-label-repair-audit-v1': TRUE on gold 40, TRUE on non-gold 150, FALSE on gold 150, FALSE on non-gold with both entities in one sentence 200, FALSE on non-gold otherwise 100 (all items if a stratum is smaller). Inclusion probabilities recorded per item.",
+    "pilot_output": "Exported pilot mention pairs (the tuples a loader would read), same seed: FALSE with both mentions in one sentence 200, FALSE otherwise 100, TRUE 150.",
+    "estimates": "Per stratum: adjudicated wrong share with document-cluster bootstrap 95% interval and unresolved bounds, scaled to the stratum population. For FALSE and TRUE labels separately: estimated correct labels (gain count), estimated wrong labels (damage count), unresolved count, and the break-even ratio gain/damage = the harm per wrong label, relative to the help per correct label, at which the labels stop helping. No harm multiplier is assumed and no admission threshold is set; the owner decides."
+  },
+  "analysis": {
+    "reports": "score.mjs writes decide.mjs reports for the old reviewer (control) and new labeller (treatment) over all 80 frozen documents and the frozen old items. Stages per document: gold, gold_false, gold_true, gold_unsure, gold_missing (raw) and the conservative pair used for decisions: treatment missing counts FALSE=1, TRUE=0; control missing counts FALSE=0, TRUE=1. Counts per document: tp/fp = items labelled TRUE whose truth is TRUE/not TRUE, truth being the blinded adjudication for every paired-audit item and Re-DocRED gold otherwise; unresolved adjudication counts against the new labeller and for the old reviewer; a new missing label on a non-gold item counts as fp. score-hidden.mjs writes the same stage shape for the multilingual check.",
+    "against_gold": "score.mjs also scores every new label against all hidden gold with ratio-of-sums document bootstrap intervals, separately and never combined: (a) precision of TRUE labels and recall over all 1155 hidden facts and over judged hidden facts, (b) non-gold TRUE per document and per judged non-gold fact, (c) FALSE on judged hidden gold per judged hidden gold fact and as a share of all FALSE labels, (d) UNSURE share overall and the part caused by open-pass/pair-pass disagreement; (a), (c), (d) also within the inverse-visible and other strata. FALSE->UNSURE conversions are reported as disagreement counts, so a lower FALSE rate that comes only from them is visible.",
+    "decision": "decide.mjs directly on the local reports (report-only tests need no GPU pause or host runner). Test 0 SURVIVES: lower conservative FALSE-on-gold than the old reviewer beyond noise without lower conservative TRUE-on-gold; this shows reviewer safety improvement only. Test 1 (guardrail only): adjudicated incorrect TRUE must not rise; it decides whether the pilot writes a TRUE sidecar. Test 2 (guardrails only, per source): either adverse guardrail blocks the pilot for that source; no detected regression is not evidence of multilingual negative-label accuracy. A surviving comparison is not training approval."
+  },
+  "pilot": {
+    "documents": "100 REDFM (20 per language de/en/es/fr/it) and 180 SREDFM (10 per language, 18 languages) training records, chosen per language with the H011 byte-offset method on the full shard (select-pilot.mjs, seed 'H046-label-repair-pilot-v1', attempts d=0..255, first complete line after the offset, positive-bearing, distinct ids, excluding the 46 multilingual documents). Selection reads no labels and was run on the data host before labelling.",
+    "outputs": "checked_training_negatives v1 file (the existing loader format: exact mention byte spans, native predicate, canonical record SHA256) with every FALSE label expanded to all mention pairs whose spans belong to exactly one entity, distinct endpoints, and not a source positive; a sidecar with TRUE labels in the same shape plus evidence (positive_assertions; no loader reads it yet, a later change must add them to the gold event); labels.json with every TRUE/FALSE/UNSURE label, disagreements, evidence and call usage.",
+    "coverage": "Share of unknown facts (plausible relation x ordered entity-group pair, minus source positives) that get TRUE, FALSE or UNSURE; share of ordered pairs decided; labels per document; true share of labels; per source and language.",
+    "not_done_here": "No training, no production change, no loader change. Known gap (plan step 4, H045, other agent): checked negatives are not excluded from sampled clean completions."
+  },
+  "cost": {
+    "forecast_only": true,
+    "development_measured": "3 Re-DocRED development documents: 13 calls, 294,399 input tokens (46,080 cached), about 8,000 output tokens, 77 s wall at concurrency 6, about 98k input tokens and 26 s wall per document. Dollar price not exposed by the CLI.",
+    "redocred_test": "80 documents: about 8M input tokens and 25 min wall; old reviewer 1453 items in about 122 calls of 12, about 5 min.",
+    "adjudication": "about 640 Re-DocRED items and 450 pilot tuples, 8 facts per call.",
+    "multilingual_check": "46 short documents, about 3 calls each.",
+    "pilot": "280 short documents, about 3 calls each, measured and reported per document.",
+    "gpu_seconds": 0,
+    "production_pause_seconds": 0
+  },
+  "confounders": [
+    "Re-DocRED gold is not perfect: some non-gold TRUE labels are real facts the annotators missed, and some gold facts are not expressed in the text (for example 'Intracoastal Waterway located in American'). Test 0 uses gold; test 1 and the output audit use blinded adjudication, whose own errors are unmeasured.",
+    "Re-DocRED is English, public and long with many mentions per entity; memorisation is unmeasured; REDFM/SREDFM are short, multilingual, one mention per entity entry. Error rates may not transfer; the multilingual check covers 46 source positives in 23 language cells with noisy source labels and no negative calibration; the pilot audit measures the exported labels directly.",
+    "Visible facts are a random half of the gold; real partial labels miss facts for other reasons (Wikidata alignment, confidence filters).",
+    "Inverse facts can be visible while the hidden fact is their inverse and the prompt states that inverses hold together; results are reported for the inverse-visible stratum (255 of 1155) and the rest.",
+    "Candidate pairs come from type and sentence-distance statistics plus the labeller's own open pass, not from the production model's draws (the GPU is not used). Training-relevant coverage of model draws is not measured here.",
+    "The old reviewer sees one fact with one mention per endpoint; the new labeller sees grouped mentions and the whole pair; model, effort, prompt and known-fact exposure all differ. The comparison is of the two procedures as used.",
+    "One stochastic pass per labeller; model aliases can change over time; old-reviewer calls are batched. Document bootstrap ignores within-call dependence.",
+    "The prompt was checked on 3 development documents excluded from the sample."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "differs": ["model"],
+      "purpose": "Compare complete frozen document cohorts on identical frozen facts. Preserve raw TRUE/FALSE/UNSURE/missing outcomes. For conservative paired criteria, treatment missing contributes FALSE=1 and TRUE=0; control missing contributes FALSE=0 and TRUE=1. Failed documents remain missing, never disappear. Use the same candidate policy as the partial-source pilot, without hidden-truth pair insertion. Separately report all-hidden recovery, candidate coverage, output counts, UNSURE, failures, inverse-visible strata and measured cost. This comparison establishes reviewer safety improvement only.",
+      "control": { "kind": "report", "path": "/home/heefoo/dre-scratch/H046-label-repair/scores/redocred/old.json" },
+      "treatment": { "kind": "report", "path": "/home/heefoo/dre-scratch/H046-label-repair/scores/redocred/new.json" }
+    },
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "differs": ["model"],
+      "purpose": "Compare independently adjudicated incorrect TRUE assertions on the frozen paired items, not absence from Re-DocRED gold. Retain the fp guardrail with corrected counts and adverse bounds for unresolved or missing verdicts. Separately audit TRUE and FALSE labels across the complete new output distribution, including exported mention pairs, with recorded inclusion probabilities and document-cluster uncertainty. Report correct-label gain, incorrect-label damage counts, break-even damage/gain ratios and cost. Remove the assumed h=3 and 25-percent admission rule; unresolved training utility is not approval.",
+      "signature": [],
+      "guardrails": [ { "metric": "fp", "sources": ["redocred"], "direction": "not_up", "tolerance": 0 } ],
+      "control": { "kind": "report", "path": "/home/heefoo/dre-scratch/H046-label-repair/scores/redocred/old.json" },
+      "treatment": { "kind": "report", "path": "/home/heefoo/dre-scratch/H046-label-repair/scores/redocred/new.json" }
+    },
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "differs": ["model"],
+      "purpose": "Reuse historical H032 original verdicts on the identical hidden facts. Remove oracle candidate insertion and apply test 0 conservative missingness scoring. Either adverse guardrail blocks pilot admission for that source. No detected regression is not evidence of multilingual negative-label accuracy or training utility.",
+      "signature": [],
+      "guardrails": [
+        { "metric": "stage:gold_false_conservative", "sources": ["redfm"], "direction": "not_up", "tolerance": 0 },
+        { "metric": "stage:gold_true_conservative", "sources": ["redfm"], "direction": "not_down", "tolerance": 0 },
+        { "metric": "stage:gold_false_conservative", "sources": ["sredfm"], "direction": "not_up", "tolerance": 0 },
+        { "metric": "stage:gold_true_conservative", "sources": ["sredfm"], "direction": "not_down", "tolerance": 0 }
+      ],
+      "control": { "kind": "report", "path": "/home/heefoo/dre-scratch/H046-label-repair/scores/multilingual/hidden-old.json" },
+      "treatment": { "kind": "report", "path": "/home/heefoo/dre-scratch/H046-label-repair/scores/multilingual/hidden-new.json" }
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "falsification-critic (CriticH046) on 0cad50ef: revise. Applied: complete cohorts with conservative missingness (failed documents kept); disagreement-made UNSURE counted and shown; one candidate policy (40 extra pairs) everywhere, hidden-pair insertion removed; inverse-visible strata and all-hidden recovery reported; blinded document-grounded adjudication with recorded inclusion probabilities for TRUE and FALSE outputs and exported pilot mention pairs; h=3/25% rule and 0.03/0.05 sizing targets removed (full frozen 80-document cohort; gain, damage, break-even ratio and cost reported for the owner); historical H032 old verdicts reused for the multilingual arm; test 2 guardrail-only per source; positives have no loader. Exact critic field replacements applied to signature, guardrails and tests."
+  },
+  "decision": {
+    "registration_commit": "c6959ecb37459041a6864b038273905c5029a93a",
+    "computed_result": "experiments/results/H046-label-repair.json",
+    "summary": "experiments/results/H046-label-repair.md",
+    "test_0": "SURVIVES: conservative FALSE on hidden gold 39.6% -> 22.3%, difference -17.4 pts [-21.8, -13.0]; TRUE on gold 56.1% -> 74.3%.",
+    "test_1": "SURVIVES: adjudicated incorrect TRUE 41 -> 64, difference +23 [-1, +48]; no clear rise, point estimate worse.",
+    "test_2": "SURVIVES: REDFM FALSE 20% -> 30% [0, +30], SREDFM FALSE 16.7% -> 22.2% [-5.6, +16.7], SREDFM TRUE 80.6% -> 72.2%; within noise, points worse.",
+    "pilot": "Paused after 15 of 280 documents by owner direction (iterate on the labeller first); no checked-negative file written.",
+    "next": "Owner direction 2026-11-18: iterate the labeller on a dev split with a held-out check instead of new one-shot entries; rounds in experiments/results/H046-label-repair-rounds.md."
+  }
+}

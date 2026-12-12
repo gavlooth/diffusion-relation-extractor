@@ -1,0 +1,69 @@
+{
+  "kind": "check",
+  "entry": "H128-pair-term-keeps-the-end-transition",
+  "step": 5,
+  "status": "REPRODUCED",
+  "tolerance": 0.0001,
+  "largest_gap": {
+    "copied": {
+      "end_given_start": 6.343694805011069e-7,
+      "span": 6.647989842789581e-7,
+      "log_p": 0.00003170300751342836,
+      "rows": 98,
+      "facts": 136
+    },
+    "off": {
+      "end_given_start": 6.741908544771746e-7,
+      "span": 3.08162917489474e-7,
+      "log_p": 0.00003050022155548504,
+      "rows": 98,
+      "facts": 136
+    }
+  },
+  "missing": [],
+  "mismatches": [],
+  "seconds_per_document_and_arm": {
+    "2/copied": 15.001295735,
+    "2/off": 2.486489067,
+    "3/copied": 7.208176662,
+    "3/off": 1.361509199,
+    "4/copied": 9.674162768,
+    "4/off": 4.197801891,
+    "5/copied": 3.919985468,
+    "5/off": 1.197122153,
+    "6/copied": 8.556005563,
+    "6/off": 3.476443113,
+    "14/copied": 4.750735779,
+    "14/off": 0.855728756,
+    "16/copied": 41.954687235,
+    "16/off": 26.117987034,
+    "17/copied": 20.840482721,
+    "17/off": 19.90955852,
+    "18/copied": 14.413964114,
+    "18/off": 13.355289287,
+    "29/copied": 10.92609316,
+    "29/off": 10.087571136
+  },
+  "fixed_seconds": 230,
+  "pin": {
+    "snapshot": 9726,
+    "v20_manifest": "fcf8e593d55b005bdc6c6bb11d9f4cfa457dab6398e4050daba5eb7772a7a592",
+    "frames": "/home/christos/dre-scratch/experiments/work/h127-fixed-checkpoint-20261202T220821Z-934996/frames",
+    "frames_sha256": "9b3ac11677382ebed758101073d13dd129bb838204dce3ab6131a14f529a4975",
+    "roster": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      14,
+      16,
+      17,
+      18,
+      29
+    ],
+    "replay_log_sha256": "a5cd984c3723260dc0591d9cfe8b9fe556db0d93236b2b56b99a672629426d5e",
+    "binaries": "98ee2b8d13a28a0ba4c50e79a23ea459aa569425f3a2fc37d745c514798febe3  library-tests\nd249d32adebbe27b01f889e0a91e285479caf75bb692a49816861b0c876dc586  prod_train\n405e57294cf78e86a60fb52f8643441a4a639796d64930bef87d53a9d5cd7181  convert_bundle\n",
+    "sources": "h128 pair-term-keeps-the-end-transition edd8777d49440152f3044dc24fe1e832b922b425\n"
+  }
+}

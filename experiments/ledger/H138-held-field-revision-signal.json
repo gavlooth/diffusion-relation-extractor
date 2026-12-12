@@ -1,0 +1,41 @@
+{
+  "id": "H138-held-field-revision-signal",
+  "created": "2026-12-05T01:52:00Z",
+  "status": "withdrawn",
+  "pipeline": "dedicated",
+  "base": "training-line-next 71cc4dbb; immutable run-1b snapshot 10458; launch-a roster indices 2–17, four trajectories per document, seed 20261015.",
+  "claim": "For a fixed set of held fields, the held value's own leave-one-out uncertainty targets currently wrong facts better than the existing competition does. Fewer re-masks alone are not evidence of this.",
+  "mechanism": "Logging only: observe the unchanged reverse call. Record document, trajectory, call, slot and field identities, canonical held values before the update, the existing held log probabilities, selection and eviction, and first return of an evicted field if present. Score facts after capture with the existing dense evaluator and never show labels to the extractor. Do not change any draws, state transitions, count decisions, model tensors, or training. The proposed stochastic rule is not implemented here.",
+  "code_facts": {
+    "observation": "src/reverse.rs:182–215 draws and enumerates held fields, proceeding directly to commit on the terminal call. Lines 215–246 compute scores and select candidates; lines 247–269 decide which held fields to re-mask. Lines 273–279 count returns without per-field provenance. Capture values from the held state before that mutation, not from final slots.",
+    "temperature": "Use the existing scores at decoding temperature 0.1, with the current conditioning and other fields' soft evidence. q = 1 − exp(log p held); project rounded positive log probabilities to zero only in offline scoring and report their count and size. Do not infer the temperature-1 law by rescaling marginal log probabilities.",
+    "prior_test": "H123 tested deterministic temperature-0.1 Bayes revision at p < 1/2 in a bundle that also changed birth ordering and soft evidence; returned_changed fell about 74%. H138 does not rerun or revive that mechanism. The exploratory, nonregistered H138 saved-call calculation projected 2,354 stochastic re-masks (q = 1 − p) versus 6,481 observed, but could not link scores to held facts or returns. It motivates measuring targeting before any rule change."
+  },
+  "signature": [{"metric": "wrong_fact_targeting_precision_difference", "direction": "up", "min_effect": 0}],
+  "guardrails": [{"metric": "right_fact_targeting_share_difference", "direction": "not_up", "tolerance": 0}],
+  "confounders": [
+    "Compare on the same held field opportunities on the same nonterminal calls. Include only fully held positive slots with a currently judged-right or judged-wrong fact; report the number of unjudged or ambiguous slots separately. Keep repeated sightings in the within-document calculation; resample whole documents, not fields, slots or trajectories.",
+    "A wrong fact does not prove that the particular field is wrong. Report relation and endpoint opportunities separately, duplicate opportunities separately, and right and wrong targeting shares beside precision. Treat same/different/no-return categories as descriptive outcomes under the old policy, not counterfactual recovery labels.",
+    "The two policies have different re-mask volumes. The primary metric tests targeting efficiency, not quality or termination; report expected wrong-targeted and right-targeted counts and net reveals before drawing any conclusion about whether a runnable policy is worth testing."
+  ],
+  "tests": [{
+    "tier": 1,
+    "kind": "offline",
+    "cost_minutes": 0,
+    "command": "bun experiments/tools/h138/decide.mjs ENTRY TEST REPORTS_DIR",
+    "purpose": "CPU only. Pin the launch-a logs, dense reference records, roster, evaluator and 10458 manifest by digest. Join by record identity, trajectory and nonterminal call. On this unsupplied roster, match represented facts in order to ascending five-held slot IDs only when cardinalities agree. Otherwise accept only uniquely determined assignments; terminal values can anchor an uninterrupted held episode, never across an eviction. Publish per-document join support before scoring. If unresolved assignments can change the verdict, report NOT_MEASURED.",
+    "capture_admission": "No GPU work in this command. Only if the archive leaves decision-relevant identities unresolved, register an observation-only capture for affected documents, at most 20 minutes per launch including setup and scoring. Pin the resulting artifacts before offline scoring. Do not recapture for descriptive return labels alone.",
+    "parity": "For any new capture, require identical records, checkpoint, seed, settings and four trajectory IDs. Reject missing, extra or duplicate keys. Compare legacy opening and reveal payloads by trajectory/call, terminal hidden masks and canonical draws by trajectory/slot, pooled readouts and first/settled/last judged counts and available gold measurements. Ignore only new diagnostic fields and timings. Any mismatch is NOT_MEASURED. Report wall time and peak memory."
+  }],
+  "decision_rule": {
+    "command": "bun experiments/tools/h138/decide.mjs ENTRY TEST REPORTS_DIR",
+    "note": "Accumulate per-document W and R, targeted weight on exclusively judged-wrong and judged-right fully held facts, and N_R, the count of right opportunities. Count each held-field sighting once. Use q=-expm1(min(log_p,0)) or the actual eviction indicator. Compare ratio-of-sums precision sum(W)/sum(W+R) and right target rate sum(R)/sum(N_R), q minus eviction, including all 16 documents. Use decide.mjs paired bootstrap primitives, 2000 document draws, sorted canonical order and its default seed and percentile convention. Never zero-fill or omit undefined ratios; report undefined estimates or intervals as NOT_MEASURED. Report targeted weight, not just counts, on excluded opportunities. Bound unresolved assignments by adversarially allocating their mass to right, wrong or unjudged and use the same paired draws for both bounds. A positive lower 95% bound on precision and no wholly adverse right target rate support only considering a separate registered intervention, with expected wrong-targeted volume and cost reported. No targeting gain beyond noise on fully measured support, or a wholly adverse right target rate, stops the idea."
+  },
+  "decision": {
+    "verdict": "NOT_MEASURED",
+    "result": "experiments/results/h138/targeting.json",
+    "reason": "The runner's archive-only result does not resolve wrong-fact targeting precision: 708 exact-call joins and 55 incomplete joins give point bounds of -18.6 to +26.5 percentage points. The known rows have precision 29.3% versus 25.0%, but do not establish an effect on the roster.",
+    "next": "Withdraw on gain against cost, not a quality verdict. Even assigning all plausible unmatched wrong opportunities to the proposed rule gives at most 24.32 expected wrong-targeted fields on these calls, against at least 40 actual evictions on judged-wrong facts. It also targets fewer judged-right fields, but a capture to settle precision cannot change this fixed-call volume comparison. No capture, policy build, extraction run or training."
+  },
+  "review": {"status": "approved", "notes": "Independent REVISE applied before scoring. The archive already joins 708 of 763 nonterminal calls by slot order; the other 55 need uniquely supported matching or explicit uncertainty. Use pooled ratios and compare keyed legacy payloads for any later capture. H123's roughly 74% fewer changed returns are from its eight-document diagnostic extension, not its registered four-document guardrail. No change to trajectories."}
+}

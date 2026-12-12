@@ -1,0 +1,131 @@
+{
+  "id": "H136-births-read-from-the-circuit",
+  "created": "2026-12-04T23:05:45Z",
+  "status": "killed",
+  "pipeline": "dedicated",
+  "requested_by": "Main, 2026-12-05: the design brief .agents/next-loss-design.md (session next-loss-design) recommends candidate B; decision taken: B goes to its log-only diagnostic; C and last-field exclusion are not pursued now. Entry and code facts only, then one critic pass.",
+  "follows": [
+    "H135-start-first-soft-end (KILLED, c27eb92f): start-end coupling closed for now.",
+    "H126-opening-call-keeps-at-least-half-the-level (KILLED, 2026-12-02): twice the slots (1567 -> 2952) moved labelled facts reaching a terminal slot by +1.17 [0, 2.67]; standing decision since: no further slot-supply fixes for recall."
+  ],
+  "base": "Branch births-read-from-the-circuit off training-line-next 71cc4dbb (worktree ~/Documents/code/dre-h136). Snapshot 10458 (dense-label-validation/bundle-a, manifest sha256 11ce37d702ffcfe467b5d701b01a335e50e33eb529d04dcf59216e4852addc7f), the 16-document dense roster, seed 20261015, launch a as the reference (its head run was reproduced exactly by training-line-next's library tests in H135 tests[3], db5d52c8).",
+  "claim": "The circuit's own temperature-1 P(relation not EMPTY) of a block of hidden candidate slots, appended to the current state, tracks the labelled facts still uncovered better than the count law's expected missing count mu does, on today's weights. If it does, the opening decision can be read from the circuit and the count law (its prior constants, the count network, the count target and count_fit) deleted. This entry measures that reading only; it changes no trajectory.",
+  "mechanism": "Log-only. At every extraction call, after the pre-opening pass and the count law's decisions (extract.rs:908-960), a copy of the state gets a block of hidden candidate slots appended per active row: n_hat + 1 candidates where the law decides Open or NaturalStop, one where it decides Continue (the brief's block size; no new number). The copy is expanded as births are (field_state.rs:293, extract.rs:979-982) and passed once through the denoiser at temperature 1 (as the pre-opening pass, extract.rs:908-910), and the circuit's exact P(relation != EMPTY) of each candidate is logged with its index j, the row, the call, the count law's mu, n_hat, F* and its decision. Under source-ordered placement (production_triplet.rs:113-115, :345-395) candidate j stands for 'newborn j has a fact', q(m >= j), the tail the opening cut c* reads (slot_born.rs:132-140). The kept count under the existing cut (candidates while P > F*/2) and the block sum Sigma_j P are derived from the log. The trajectories are untouched: the copy draws nothing, uses no random stream and replaces nothing.",
+  "code_facts": {
+    "a_extraction_entry": "Extraction call loop (extract.rs:888-1053): pre-opening pass with the count inputs at temperature 1 (:908-910), the count laws and opening decisions per row (:912-960; opening_pressure :454-...), births appended (:971-978), the frame and state re-expanded to the new slot counts (:979-982), then the content pass at the decoding temperature (:984-986). The candidate block enters as a second frame built by slot_frame (:400) with per-row counts slots + block, the state copied and expanded the same way, after the soft mask is set (:965-970) and before append_births (:971-978), the state training shows newborns in (production_triplet.rs:812-826); passed with `step` (no count inputs) at temperature 1, under its own profile component; `frame`, `state` and `prepass` are not rebound.",
+    "b_training_entry_D6": "Training's own-trajectory exposure (production_triplet.rs:719-823): frame at :719-720, detached pre-opening pass with the count inputs :760-761, decisions pre_openings :763-764, frame and state re-expanded after births :822-823; the attached pass's pre-openings :869-876; the count target supervised_count :467 (used :888) and count_state :451 (:771, :900). Adopting B (a later entry) would put the same block into the detached pre-opening frame at :720/:822 and delete :451-472, :888-900, the count network (triplet_head.rs:166-171, :206-208, :400-472), CountPrior::h070 and missing_log_weights (slot_born.rs:311-358), MissingCountLaw (:7), count_features.rs and count_fit (src/train/count_fit.rs, src/bin/count_fit.rs). Not built here.",
+    "c_candidate_state": "A candidate is a slot appended by MaskedState::expanded (field_state.rs:291-300: 'Births and padding have neither observations nor held/soft rows'), every field hidden and its soft-mask presence false (SoftMask::remap, triplet_head.rs:655: 'None is a newborn or padding and has no evidence'; lambda = strength x present x (1 - revealed), :491-498): the state of a newborn at its first call, the owner's existing first-call exception. The slot reads the others through the graph attention like any slot (D7).",
+    "d_logging_cannot_change_a_draw": "The trajectories' random streams are row.rng (extract.rs:586 uniforms, :604, :624, append_births :974) and the opening uniforms indexed by (seed, key, call) (:461); the candidate pass calls none of them. It builds its own frame and state copy; frame, state, step and births of the run are not touched, so the batch composition of every real pass is unchanged. Kernels see new shapes only in the candidate pass. Native54 index 0 is Nicky Ladanowski (240 tokens, first [0, 0, 46], last [4, 2, 42]), of the continuity pair, not the roster; the brief's 'document 16' is Eivind Bolle (index 16, first [0, 0, 36], last [2, 1, 34]). No deadline in the launch (extract.rs:892, bin/extract.rs:131); equality checked on every roster document: every extract_opening record and every final fact against launch a (autotune and fusion are on, Cargo.toml:33).",
+    "e_cost_at_roster_shapes": "From launch a's saved extract_opening records (16 roster documents, 4 trajectories, 827 decisions: 440 Open, 323 Continue, 64 NaturalStop): 20,887 slot-calls in the pre-opening passes; the block adds 8,183 candidate slot-calls (n_hat median 26, max 46; largest row 54 slots + 44 candidates = 98, inside max_slots 256). The pre-opening passes took 85.7 s of launch a (component profile). A second pass over slots + block = 29,070 slot-calls is about 85.7 x 29,070 / 20,887 = 119 s more on the roster [INFERENCE: linear in slot-calls, not timed]; launch a's four processes took 629 s wall, so the diagnostic roster fits in two launches of two processes each. Adopted (candidates inside the existing pre-opening pass, no copy): +39% pre-opening slot-calls, about +33 s on the roster [INFERENCE].",
+    "f_count_law_today": "n_hat = round(slots - Sigma P(EMPTY)) (triplet_head.rs:410-416, R06) counts duplicate and hidden slots as filled; the law is NegBin(k + n_hat, t q) at level t (slot_born.rs:358) and the cut keeps the tail while it exceeds F*/2 (slot_born.rs:132-140, R25), F* from four count draws (:125-131, R08).",
+    "g_cross_slot_reading": "D7's cross-slot path is one graph-attention layer blended with each slot's self-only message by one scalar gamma (graph.rs:104-106: own + (message - own) x gamma; triplet_head.rs:148 init 0.1, :276 use; R23). gamma read from snapshot 10458's model.bpk tensor denoiser.graph_interaction: 0.2506 (data at offset 0x14384400 from the 256-aligned data start; checked against denoiser.head_norm.gamma, whose entries read 1.02-1.10). With gamma = 0 the message is exactly the slot's own (no read of other slots).",
+    "h_saved_late_slots": "From launch a's saved terminal slots (16 roster documents, 64 trajectories; slots ordered by index, which is birth order): of the last-born third (843 slots), 326 end EMPTY and 274 repeat a fact an earlier slot of the trajectory holds, 71.2%; of the first two thirds (1,627), 98 and 666, 47.0%. Extra late openings on today's weights mostly end EMPTY or as duplicates.",
+    "i_placement_read": "placed_facts (production_triplet.rs:345-395, read in full here, closing the brief's open item): survivors keep their facts; otherwise showing slots consistent with a fact keep one fact each (pre_opening_missing_target), fully hidden slots (newborns included) come next and take the waiting facts in lifetime (source) order, then showing slots that keep nothing (duplicates of a kept fact among them) take what remains or end EMPTY. So a candidate's P(not EMPTY) is trained against distinct uncovered facts, while n_hat counts every non-EMPTY slot. A candidate after h existing fully hidden slots is taught a fact iff F - kept(showing) - h >= j; the count target uses the same matching (own_coverage :311-315), so the law and the candidates share the distinct target and differ in form (n_hat plug-in, level), not in target."
+  },
+  "contract": {
+    "D1": "Kept.",
+    "D2": "Kept (the candidates are newborn-state slots on a copy; no trajectory changes).",
+    "D3": "Kept.",
+    "D4": "Kept.",
+    "D5": "Kept.",
+    "D6": "Kept: log-only; the training site is stated (code_facts.b) for the adoption entry.",
+    "D7": "Kept in tests[0]. tests[1] switches the cross-slot reading off at extraction for one measurement run only (gamma = 0); it is a measurement, not a change of the method.",
+    "D8": "Kept: openings stay decisions of the count law. Adoption (a later entry) would make them exact queries of the normalised circuit joint; the wording of D8 ('from the normalised count law') changes and is put to the owner then.",
+    "D9": "Kept: tests[1] reports first and last calls side by side.",
+    "D10": "tests[0] reports the candidate pass's seconds."
+  },
+  "candidates": [
+    {
+      "name": "B: births read from the circuit's P(not EMPTY) of a hidden candidate block",
+      "status": "adopted for the diagnostic",
+      "note": "Brief §2.1."
+    },
+    {
+      "name": "C: source order as exact evidence across slots",
+      "status": "not pursued now",
+      "note": "Brief §2.2: about 3x circuit; 20% of right facts out of order on today's weights."
+    },
+    {
+      "name": "Exclusion at a slot's last hidden field",
+      "status": "not pursued now",
+      "note": "Brief §2.3: +0 to +5 right facts, below the roster's resolution."
+    }
+  ],
+  "weakness": "Not hidden: H126 opened twice the slots and labelled facts reaching a slot moved +1.17 [0, 2.67]; the standing decision is no further slot-supply fixes for recall, and on today's weights 71.2% of the last-born third of slots end EMPTY or as duplicates (code_facts.h). B is therefore not justified by more slots. Its case is (i) the opening decision would follow distinct uncovered facts where n_hat counts duplicates and hidden slots as filled (code_facts.f, .i), and (ii) it deletes a module with fitted constants (code_facts.b). tests[0] also states what extra openings would be worth: on the documents where the candidates say 'more facts' at the stop, the labelled facts still uncovered there, beside the saved late-slot shares.",
+  "confounders": [
+    "Untrained reading: the candidates' EMPTY marginal is trained only through forward newborns and EMPTY targets on complete records (about 7% of training documents); a weak reading may reflect that, not the mechanism.",
+    "Uncovered labelled facts are judged on the dense roster's labelled pairs; facts in unlabelled pairs are not counted on either side.",
+    "16 documents: correlations over 16 document means have wide intervals.",
+    "mu at the stop is 1.5e-5-0.35 by construction (the stop is the law's decision on it).",
+    "Only 1-19 of 19-51 slots are fully revealed at the stop's pre-opening state.",
+    "Candidate positions beyond the first few at levels < 0.02 are outside training's support (no level input; own rows reach such levels in about 2% of occurrences).",
+    "The block caps Sigma P at n_hat + 1.",
+    "Training's own-trajectory openings reaching states with n_hat + 1 hidden candidates at a low level: not counted in a training log (brief, Not verified); it bears on what the reading means now, not only on adoption."
+  ],
+  "cost_estimate": "tests[0]: build and the wiring check on one document in one launch; the roster in two launches of two processes (code_facts.e: about 119 s more than launch a's 629 s over four processes) [INFERENCE]. tests[1]: one roster run with gamma = 0, two launches. Each launch at most 20 minutes under runner.lock. Adoption of B (a later entry) changes training's opening rule (D6), so it needs a retrain; extraction about 1.1x by arithmetic (brief §2.1).",
+  "signature": [
+    {
+      "metric": "within_document_candidate_minus_count_law_correlation_with_terminal_uncovered_at_the_stop",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "trajectory_changes_against_launch_a",
+      "direction": "not_up",
+      "tolerance": 0,
+      "scope": "all 16 roster documents, every extract_opening record and final fact"
+    }
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 60,
+      "command": "bash experiments/tools/h136/candidates.sh (written with the build): launches of at most 20 minutes, split by document process",
+      "result": "Run 2026-12-05 (b9b3504e, roster.sh MODE=candidates: one launch of 776 s, the four processes in 774 s against launch a's 629 s; the candidate pass 134.5 s; results/h136). Guardrail holds: on all 16 roster documents every extract_opening record (827) and the last call's pooled facts and counts equal launch a's. At the 64 NaturalStops: block sum Sigma P mean 19.7, kept count 17.3, P_1 0.65, the law's mu 0.052, n_hat 32.0, terminal uncovered 37.8; training's own target F - kept(showing) - h 23.2 (every shown value at the stop known from the logs). Within-document correlation with terminal uncovered: Sigma P -0.35, kept count +0.26, P_1 +0.20, mu -0.10. Candidate minus law: Sigma P -0.25 [-0.53, +0.07]; kept count +0.36 [+0.07, +0.66]; P_1 +0.30 [-0.05, +0.65]. Between-document partial correlation given n_hat (no interval): Sigma P 0.42, kept 0.26, P_1 0.52, mu -0.13. Gain bound from the kept count: 7.6 right facts per launch [2.9, 15.0], beside H134's +9 [1, 17].",
+      "purpose": "The log-only build at snapshot 10458, seed 20261015, launch a's settings, no deadline. Equality with launch a on every roster document (guardrail scope): every extract_opening record (calls, n_hat, mu, decision, newborns, represented) and every final fact; any difference stops the test. Logged per (document, trajectory, call): the candidate P_j, the block sum Sigma_j P_j, the kept count under the existing cut (P_j > F*/2), P_1, the law's mu, n_hat and decision. Target: terminal uncovered, the document's labelled entity-level facts minus the distinct labelled facts among the trajectory's terminal slots (judged as eval/diffusion.rs:239-261), read at the trajectory's NaturalStop; also logged, training's own target at the stop, F - kept(showing) - h (placed_facts rule). Primary: the within-document correlation over the 64 trajectories (each trajectory's deviation from its document mean) of Sigma P, and of the kept count, with terminal uncovered, minus the same for the law's mu, with decide.mjs's document bootstrap (2,000 resamples, seed 20261106). Secondary: the between-document partial correlation given n_hat. P_1 reported separately as the in-support reading. Gain bound: Sigma over stops of the kept count times the right-labelled share of the last-born third of launch a's terminal slots, with a document-bootstrap interval in right facts, beside the paired resolution (H134: +9 right [1, 17]) and the adoption cost. The candidate pass's seconds. Quantity (2) of the registration (call 0 and pooled Open calls) is dropped: the block caps Sigma P at n_hat + 1."
+    },
+    {
+      "tier": 1,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 40,
+      "runs_regardless_of": [
+        0
+      ],
+      "command": "bash experiments/tools/h136/graph_off.sh (written with the build): the same build, gamma = 0 at extraction, same seed and roster, launches of at most 20 minutes",
+      "result": "Run 2026-12-05 (b9b3504e, roster.sh MODE=graph_off, gamma 0: one launch of 766 s). Off minus on, paired over 16 documents: slots born -1.19 [-3.69, +1.00] (includes zero, so the readings are separable); duplicate share of filled terminal slots -0.004 [-0.032, +0.024]; duplicates per distinct fact -0.020 [-0.166, +0.103]; distinct facts per trajectory +0.61 [-0.31, +1.64]. First call 4 / 5 / 649 on both sides; last call on 54 right / 25 wrong / 599 missed (14.75%), off 45 / 17 / 608 (12.59%). Reading as stated before the run: the duplicate share's interval includes zero, so the duplicate work is not in the graph layer; the next look is the chain/exclusion (candidate C or exclusion at a slot's last hidden field).",
+      "purpose": "Reported, not gated. The cross-slot reading of the graph layer switched off at extraction (code_facts.g: gamma 0.2506 -> 0), against the unchanged run of tests[0]. Other cross-slot paths stay open: the S-state chain (R13), the re-mask rank competition across slots, shared source and context, and the count network's slot mean. gamma = 0 is a shift of distribution for downstream layers trained at gamma about 0.25, and it changes n_hat, the law and births. Read: duplicate share of filled terminal slots, duplicates per distinct fact, distinct facts per trajectory, slots born, right / wrong / missed and judged F1 at first and last call side by side, with paired document bootstrap intervals. Readings, stated before the run and conditional on slots born: if slots born differ beyond noise (interval excludes zero), the reading is 'not separable'. Otherwise, if the duplicate share's interval (off minus on) includes zero, the duplicate work is not in the graph layer; next look: the chain/exclusion (candidate C or exclusion at a slot's last hidden field). If it lies above zero, the graph layer carries de-duplication (mixed with the shift of distribution); next look: an entry on training that layer for de-duplication."
+    }
+  ],
+  "decision_rule": {
+    "command": "bun experiments/tools/h136/report.mjs ENTRY OUT_DIR (written with the build)",
+    "note": "Written before any run and before the gain bound is computed. Step 1, offline and before any build, from launch a's saved terminal slots: the generous gain bound, per document the extra openings up to its terminal uncovered labelled count (B opens exactly as many slots as facts are missing) times the late-born slots' right share, summed over the roster, per launch in right facts, with a document-bootstrap interval. If the bound's upper interval end is below what a paired roster run can distinguish from zero (the smallest paired effect resolved on this roster: H134, +9 right, interval 1 to 17), B is dropped without a build (recorded as dropped on gain against cost; the count law stays), and tests[1] is dropped with it, since by the review it cannot separate its readings. Otherwise the log-only diagnostic is built as revised and run. tests[0] stands only if the guardrail holds on every roster document. Primary: the within-document interval of the candidate-minus-law correlation difference. Above zero: write B's adoption entry, stating the gain bound in right facts against the paired resolution (H134, 9 right) and the retrain cost; if the bound's upper end is below that resolution, B goes forward only as a simplification judged non-inferior (deleting the count module), not as a recall fix. Interval reaching zero or below: B is dropped and the count law stays. tests[1] decides only where duplicate work goes next, as its purpose states."
+  },
+  "open_risks": [
+    "F* in the kept count comes from today's count law (R08); after adoption it would need its own source, to be stated in the adoption entry."
+  ],
+  "review": {
+    "status": "revise",
+    "notes": "Critic pass .agents/H136-critic-pass.md (REVISE on 7f09825f): every edit of its §6 applied by JSON path, plus Main's 2026-12-05 order: the gain bound offline before any build, with the drop rule above written before it is computed."
+  },
+  "decision": {
+    "verdict": "DROPPED_ON_GAIN_AGAINST_COST: B dropped, the count law stays.",
+    "date": "2026-12-05",
+    "tier": 1,
+    "decided_by": "Taken by hand and accepted by Main (2026-12-05); not a verdict a tool computed. report.mjs, written before the run, labels its output ABOVE_ZERO because its coding passes when either primary reading is above zero, and the kept-count reading is: +0.36 [+0.07, +0.66]. This decision departs from that label.",
+    "summary": "Why it departs: the kept count's signal passes through F* from today's count law (open_risks[0]), which adoption would remove; the block sum, the circuit's own reading, points the other way (-0.25 [-0.53, +0.07]); the in-support reading P_1 is not above zero (+0.30 [-0.05, +0.65]). What remains of the gain is the kept count's bound, 7.6 right facts per launch [2.9, 15.0], its point below the 9 right a paired roster run has resolved (H134), and H126 (twice the slots, +1.17 [0, 2.67]) says the generous bound overstates. Against that stands a retrain (D6) and extraction about 1.1x. B is dropped on gain against cost.",
+    "not_shown": "Within-document variation of terminal uncovered is small (mostly 1 to 4 facts across a document's four trajectories). The between-document partial correlations favour the candidates (P_1 0.52 against mu -0.13) but carry no interval and mu at the stop is near zero by the law's own decision.",
+    "next": "tests[1] points duplicate work at the chain/exclusion, not the graph layer. No build or run follows from this entry.",
+    "artifacts": "results/h136/report.json, results/h136/candidates/ (pins, processes, h136_candidates records), results/h136/late-slots.json; tools/h136/roster.sh, report.mjs, late_slots.py."
+  },
+  "gain_bound": {
+    "computed": "2026-12-05, offline from launch a's saved terminal slots and reveal_call records, 16 roster documents (results/h136/late-slots.json, experiments/tools/h136/late_slots.py), after the rule in decision_rule.note was committed (05ef7892).",
+    "late_born_right_share": "last-born third of each trajectory's slots: 22 of 805 end as a distinct right fact (2.73%); last 10 born: 18 of 640 (2.81%).",
+    "terminal_uncovered": "604.75 labelled facts summed over the 16 documents (each the mean over its 4 trajectories).",
+    "bound": "most generous case (B opens exactly as many slots as facts are missing, each ending right at the late-born rate): 16.5 right facts per launch, document-bootstrap 95% interval [7.1, 28.8] (2,000 resamples, seed 20261106); with the last-10 rate 17.0 [7.8, 29.5].",
+    "against": "what a paired roster run has distinguished from zero: H134 +9 right [1, 17]. Adoption cost: a retrain (D6) and extraction about 1.1x by arithmetic.",
+    "outcome": "The upper end (28.8) is above 9, so by decision_rule.note B is not dropped on gain: the log-only diagnostic is built as revised and run. The point estimate assumes every missing fact gets a slot; H126's twice-the-slots run recovered +1.17 [0, 2.67] labelled facts."
+  }
+}

@@ -1,0 +1,969 @@
+{
+  "id": "H030-reviewer-training-error",
+  "test_index": 2,
+  "tier": 1,
+  "verdict": "SURVIVES",
+  "reasons": [
+    "all predicted signatures pass and no guardrail fails"
+  ],
+  "cohort_sha256": "55211720a3c2587fe71a4ec5f0f69eaf097a35431abae131b2af0d8402cde40b",
+  "n_documents": 750,
+  "bootstrap": {
+    "applied": false,
+    "reason": "reviewer_false_contamination uses analytic sampling intervals, not document resampling",
+    "confidence": 0.95
+  },
+  "signature": [
+    {
+      "metric": "reviewer_false_contamination",
+      "sources": [
+        "sredfm"
+      ],
+      "languages": [
+        "ar",
+        "ca",
+        "de",
+        "el",
+        "en",
+        "es",
+        "fr",
+        "hi",
+        "it",
+        "ja",
+        "ko",
+        "nl",
+        "pl",
+        "pt",
+        "ru",
+        "sv",
+        "vi",
+        "zh"
+      ],
+      "direction": "down",
+      "control": 0.0803809528586621,
+      "treatment": 0.03357408771259716,
+      "point_estimate": -0.04680686514606495,
+      "ci95": [
+        -0.05402528538695808,
+        -0.031185412366420168
+      ],
+      "contamination": {
+        "point_estimate": 0.03357408771259716,
+        "ci95": [
+          0.026355667471704026,
+          0.04919554049224194
+        ]
+      },
+      "decision_scope": "Conditional hypothesis using fixed observed H029 point rates, not an owner-set training approval threshold or a language eligibility rule. Zero observed support does not establish zero population support.",
+      "zero_support_languages": [
+        "ar",
+        "ca",
+        "el",
+        "fr",
+        "ko",
+        "pl",
+        "sv",
+        "vi",
+        "zh"
+      ],
+      "true_acceptance": {
+        "point_estimate": 0.7351851851851852,
+        "ci95": [
+          0.6935269158383626,
+          0.7644264747908737
+        ]
+      },
+      "false_rejection": {
+        "point_estimate": 0.2444444444444444,
+        "ci95": [
+          0.21652107056438846,
+          0.28587229272330483
+        ]
+      },
+      "descriptive_interval": {
+        "confidence": 0.95,
+        "method": "equal_language_weighted_wilson_mover",
+        "adjustment": "none",
+        "cell_method": "two-sided Wilson score, z=1.959963984540054",
+        "pooling": "q=sum(w*q_i); [q-sqrt(sum(w^2*(q_i-L_i)^2)), q+sqrt(sum(w^2*(U_i-q_i)^2))], clipped to [0,1]; w=1/languages; single cell uses Wilson directly",
+        "difference": "acceptance CI endpoints minus fixed gate",
+        "false_rejection": "unsupported/n, with the same marginal Wilson/MOVER construction; uncertain and no_verdict are not unsupported",
+        "scope": "Approximate marginal 95% coverage for independent binomial language cells, conditional on fixed H029 baselines and language weights; not simultaneous across tests. No document clustering, reviewer bias, baseline uncertainty, or checkpoint-transfer uncertainty is covered."
+      },
+      "totals": {
+        "n": 540,
+        "supported": 397,
+        "unsupported": 132,
+        "uncertain": 11,
+        "no_verdict": 0
+      },
+      "cells": [
+        {
+          "n": 30,
+          "supported": 24,
+          "unsupported": 6,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "ar",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.8,
+            "ci95": [
+              0.6269430358685175,
+              0.9049489282271013
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.2,
+            "ci95": [
+              0.0950510717728987,
+              0.3730569641314825
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "ar",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          "false_mass": {
+            "point_estimate": 0,
+            "ci95": [
+              0,
+              0
+            ],
+            "identified": true,
+            "zero_support_note": "For q>0, h=0 is strictly conditional on fixing the observed H029 s=0. Noisy zero support is not proof of zero contamination and does not exclude this language from training."
+          }
+        },
+        {
+          "n": 30,
+          "supported": 21,
+          "unsupported": 9,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "ca",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.7,
+            "ci95": [
+              0.5212421254128504,
+              0.8333525173175619
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.3,
+            "ci95": [
+              0.16664748268243793,
+              0.47875787458714947
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "ca",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          "false_mass": {
+            "point_estimate": 0,
+            "ci95": [
+              0,
+              0
+            ],
+            "identified": true,
+            "zero_support_note": "For q>0, h=0 is strictly conditional on fixing the observed H029 s=0. Noisy zero support is not proof of zero contamination and does not exclude this language from training."
+          }
+        },
+        {
+          "n": 30,
+          "supported": 23,
+          "unsupported": 7,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "de",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.7666666666666667,
+            "ci95": [
+              0.5907167384187784,
+              0.8820761185551049
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.23333333333333334,
+            "ci95": [
+              0.11792388144489496,
+              0.40928326158122164
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "de",
+            "supported_share": 0.25,
+            "unsupported_share": 0.75
+          },
+          "false_mass": {
+            "point_estimate": 0.07608695652173911,
+            "ci95": [
+              0.03342225204953447,
+              0.1732146877523671
+            ],
+            "identified": true
+          }
+        },
+        {
+          "n": 30,
+          "supported": 21,
+          "unsupported": 9,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "el",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.7,
+            "ci95": [
+              0.5212421254128504,
+              0.8333525173175619
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.3,
+            "ci95": [
+              0.16664748268243793,
+              0.47875787458714947
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "el",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          "false_mass": {
+            "point_estimate": 0,
+            "ci95": [
+              0,
+              0
+            ],
+            "identified": true,
+            "zero_support_note": "For q>0, h=0 is strictly conditional on fixing the observed H029 s=0. Noisy zero support is not proof of zero contamination and does not exclude this language from training."
+          }
+        },
+        {
+          "n": 30,
+          "supported": 23,
+          "unsupported": 7,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "en",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.7666666666666667,
+            "ci95": [
+              0.5907167384187784,
+              0.8820761185551049
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.23333333333333334,
+            "ci95": [
+              0.11792388144489496,
+              0.40928326158122164
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "en",
+            "supported_share": 0.07040572792362769,
+            "unsupported_share": 0.9295942720763724
+          },
+          "false_mass": {
+            "point_estimate": 0.021427830237625813,
+            "ci95": [
+              0.009412471937577728,
+              0.04878122471307713
+            ],
+            "identified": true
+          }
+        },
+        {
+          "n": 30,
+          "supported": 21,
+          "unsupported": 7,
+          "uncertain": 2,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "es",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.7,
+            "ci95": [
+              0.5212421254128504,
+              0.8333525173175619
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.23333333333333334,
+            "ci95": [
+              0.11792388144489496,
+              0.40928326158122164
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "es",
+            "supported_share": 0.09722222222222222,
+            "unsupported_share": 0.9027777777777778
+          },
+          "false_mass": {
+            "point_estimate": 0.04166666666666668,
+            "ci95": [
+              0.019441758748479268,
+              0.08929804826669356
+            ],
+            "identified": true
+          }
+        },
+        {
+          "n": 30,
+          "supported": 23,
+          "unsupported": 6,
+          "uncertain": 1,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "fr",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.7666666666666667,
+            "ci95": [
+              0.5907167384187784,
+              0.8820761185551049
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.2,
+            "ci95": [
+              0.0950510717728987,
+              0.3730569641314825
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "fr",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          "false_mass": {
+            "point_estimate": 0,
+            "ci95": [
+              0,
+              0
+            ],
+            "identified": true,
+            "zero_support_note": "For q>0, h=0 is strictly conditional on fixing the observed H029 s=0. Noisy zero support is not proof of zero contamination and does not exclude this language from training."
+          }
+        },
+        {
+          "n": 30,
+          "supported": 22,
+          "unsupported": 8,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "hi",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.7333333333333333,
+            "ci95": [
+              0.555520383048111,
+              0.8581733668040368
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.26666666666666666,
+            "ci95": [
+              0.14182663319596317,
+              0.4444796169518888
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "hi",
+            "supported_share": 0.06179775280898876,
+            "unsupported_share": 0.9382022471910112
+          },
+          "false_mass": {
+            "point_estimate": 0.022471910112359557,
+            "ci95": [
+              0.010213049669224514,
+              0.049445245098500706
+            ],
+            "identified": true
+          }
+        },
+        {
+          "n": 30,
+          "supported": 22,
+          "unsupported": 7,
+          "uncertain": 1,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "it",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.7333333333333333,
+            "ci95": [
+              0.555520383048111,
+              0.8581733668040368
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.23333333333333334,
+            "ci95": [
+              0.11792388144489496,
+              0.40928326158122164
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "it",
+            "supported_share": 0.3092629482071713,
+            "unsupported_share": 0.6907370517928286
+          },
+          "false_mass": {
+            "point_estimate": 0.11245925389351688,
+            "ci95": [
+              0.05111056158713959,
+              0.24744560406999597
+            ],
+            "identified": true
+          }
+        },
+        {
+          "n": 30,
+          "supported": 23,
+          "unsupported": 6,
+          "uncertain": 1,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "ja",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.7666666666666667,
+            "ci95": [
+              0.5907167384187784,
+              0.8820761185551049
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.2,
+            "ci95": [
+              0.0950510717728987,
+              0.3730569641314825
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "ja",
+            "supported_share": 0.16800804828973842,
+            "unsupported_share": 0.8319919517102616
+          },
+          "false_mass": {
+            "point_estimate": 0.05113288426209429,
+            "ci95": [
+              0.02246082934515999,
+              0.1164058464975666
+            ],
+            "identified": true
+          }
+        },
+        {
+          "n": 30,
+          "supported": 21,
+          "unsupported": 9,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "ko",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.7,
+            "ci95": [
+              0.5212421254128504,
+              0.8333525173175619
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.3,
+            "ci95": [
+              0.16664748268243793,
+              0.47875787458714947
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "ko",
+            "supported_share": 0,
+            "unsupported_share": 0.8083197389885808
+          },
+          "false_mass": {
+            "point_estimate": 0,
+            "ci95": [
+              0,
+              0
+            ],
+            "identified": true,
+            "zero_support_note": "For q>0, h=0 is strictly conditional on fixing the observed H029 s=0. Noisy zero support is not proof of zero contamination and does not exclude this language from training."
+          }
+        },
+        {
+          "n": 30,
+          "supported": 22,
+          "unsupported": 8,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "nl",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.7333333333333333,
+            "ci95": [
+              0.555520383048111,
+              0.8581733668040368
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.26666666666666666,
+            "ci95": [
+              0.14182663319596317,
+              0.4444796169518888
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "nl",
+            "supported_share": 0.144,
+            "unsupported_share": 0.856
+          },
+          "false_mass": {
+            "point_estimate": 0.05236363636363637,
+            "ci95": [
+              0.023798262647414796,
+              0.11521641112407
+            ],
+            "identified": true
+          }
+        },
+        {
+          "n": 30,
+          "supported": 21,
+          "unsupported": 7,
+          "uncertain": 2,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "pl",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.7,
+            "ci95": [
+              0.5212421254128504,
+              0.8333525173175619
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.23333333333333334,
+            "ci95": [
+              0.11792388144489496,
+              0.40928326158122164
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "pl",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          "false_mass": {
+            "point_estimate": 0,
+            "ci95": [
+              0,
+              0
+            ],
+            "identified": true,
+            "zero_support_note": "For q>0, h=0 is strictly conditional on fixing the observed H029 s=0. Noisy zero support is not proof of zero contamination and does not exclude this language from training."
+          }
+        },
+        {
+          "n": 30,
+          "supported": 19,
+          "unsupported": 10,
+          "uncertain": 1,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "pt",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.6333333333333333,
+            "ci95": [
+              0.4551356365479487,
+              0.7812607919389929
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.3333333333333333,
+            "ci95": [
+              0.19230498083676134,
+              0.5121994835545616
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "pt",
+            "supported_share": 0.25036127167630057,
+            "unsupported_share": 0.7496387283236994
+          },
+          "false_mass": {
+            "point_estimate": 0.14494599939154246,
+            "ci95": [
+              0.07009672936447198,
+              0.29971930117272294
+            ],
+            "identified": true
+          }
+        },
+        {
+          "n": 30,
+          "supported": 24,
+          "unsupported": 5,
+          "uncertain": 1,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "ru",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.8,
+            "ci95": [
+              0.6269430358685175,
+              0.9049489282271013
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.16666666666666666,
+            "ci95": [
+              0.0733654237184855,
+              0.3356435050641603
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "ru",
+            "supported_share": 0.09579918032786885,
+            "unsupported_share": 0.9042008196721312
+          },
+          "false_mass": {
+            "point_estimate": 0.02394979508196721,
+            "ci95": [
+              0.010062241615080384,
+              0.057004463459570644
+            ],
+            "identified": true
+          }
+        },
+        {
+          "n": 30,
+          "supported": 25,
+          "unsupported": 5,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "sv",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.8333333333333334,
+            "ci95": [
+              0.6643564949358398,
+              0.9266345762815145
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.16666666666666666,
+            "ci95": [
+              0.0733654237184855,
+              0.3356435050641603
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "sv",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          "false_mass": {
+            "point_estimate": 0,
+            "ci95": [
+              0,
+              0
+            ],
+            "identified": true,
+            "zero_support_note": "For q>0, h=0 is strictly conditional on fixing the observed H029 s=0. Noisy zero support is not proof of zero contamination and does not exclude this language from training."
+          }
+        },
+        {
+          "n": 30,
+          "supported": 22,
+          "unsupported": 8,
+          "uncertain": 0,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "vi",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.7333333333333333,
+            "ci95": [
+              0.555520383048111,
+              0.8581733668040368
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.26666666666666666,
+            "ci95": [
+              0.14182663319596317,
+              0.4444796169518888
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "vi",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          "false_mass": {
+            "point_estimate": 0,
+            "ci95": [
+              0,
+              0
+            ],
+            "identified": true,
+            "zero_support_note": "For q>0, h=0 is strictly conditional on fixing the observed H029 s=0. Noisy zero support is not proof of zero contamination and does not exclude this language from training."
+          }
+        },
+        {
+          "n": 30,
+          "supported": 20,
+          "unsupported": 8,
+          "uncertain": 2,
+          "no_verdict": 0,
+          "source": "sredfm",
+          "language": "zh",
+          "weight": 0.05555555555555555,
+          "true_acceptance": {
+            "point_estimate": 0.6666666666666666,
+            "ci95": [
+              0.4878005164454384,
+              0.8076950191632386
+            ]
+          },
+          "false_rejection": {
+            "point_estimate": 0.26666666666666666,
+            "ci95": [
+              0.14182663319596317,
+              0.4444796169518888
+            ]
+          },
+          "baseline": {
+            "source": "sredfm",
+            "language": "zh",
+            "supported_share": 0,
+            "unsupported_share": 0.9161184210526316
+          },
+          "false_mass": {
+            "point_estimate": 0,
+            "ci95": [
+              0,
+              0
+            ],
+            "identified": true,
+            "zero_support_note": "For q>0, h=0 is strictly conditional on fixing the observed H029 s=0. Noisy zero support is not proof of zero contamination and does not exclude this language from training."
+          }
+        }
+      ],
+      "baseline": {
+        "supported_share": 0.0803809528586621,
+        "unsupported_share": 0.9043100560325164,
+        "rows": [
+          {
+            "source": "sredfm",
+            "language": "ar",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          {
+            "source": "sredfm",
+            "language": "ca",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          {
+            "source": "sredfm",
+            "language": "de",
+            "supported_share": 0.25,
+            "unsupported_share": 0.75
+          },
+          {
+            "source": "sredfm",
+            "language": "el",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          {
+            "source": "sredfm",
+            "language": "en",
+            "supported_share": 0.07040572792362769,
+            "unsupported_share": 0.9295942720763724
+          },
+          {
+            "source": "sredfm",
+            "language": "es",
+            "supported_share": 0.09722222222222222,
+            "unsupported_share": 0.9027777777777778
+          },
+          {
+            "source": "sredfm",
+            "language": "fr",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          {
+            "source": "sredfm",
+            "language": "hi",
+            "supported_share": 0.06179775280898876,
+            "unsupported_share": 0.9382022471910112
+          },
+          {
+            "source": "sredfm",
+            "language": "it",
+            "supported_share": 0.3092629482071713,
+            "unsupported_share": 0.6907370517928286
+          },
+          {
+            "source": "sredfm",
+            "language": "ja",
+            "supported_share": 0.16800804828973842,
+            "unsupported_share": 0.8319919517102616
+          },
+          {
+            "source": "sredfm",
+            "language": "ko",
+            "supported_share": 0,
+            "unsupported_share": 0.8083197389885808
+          },
+          {
+            "source": "sredfm",
+            "language": "nl",
+            "supported_share": 0.144,
+            "unsupported_share": 0.856
+          },
+          {
+            "source": "sredfm",
+            "language": "pl",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          {
+            "source": "sredfm",
+            "language": "pt",
+            "supported_share": 0.25036127167630057,
+            "unsupported_share": 0.7496387283236994
+          },
+          {
+            "source": "sredfm",
+            "language": "ru",
+            "supported_share": 0.09579918032786885,
+            "unsupported_share": 0.9042008196721312
+          },
+          {
+            "source": "sredfm",
+            "language": "sv",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          {
+            "source": "sredfm",
+            "language": "vi",
+            "supported_share": 0,
+            "unsupported_share": 1
+          },
+          {
+            "source": "sredfm",
+            "language": "zh",
+            "supported_share": 0,
+            "unsupported_share": 0.9161184210526316
+          }
+        ],
+        "aggregation": "equal candidate quota weight per explicitly selected language, including observed zero-support languages",
+        "method": "fixed_H029_last_step_weighted_point",
+        "uncertainty_note": "H029 validation at an older checkpoint is fixed here; baseline sampling uncertainty and transfer to training are not covered."
+      },
+      "bound": {
+        "cell_formula": "h_i=min(u_i,s_i*(1-q_i)/q_i); q_i=0 gives u_i",
+        "cell_interval": "[h_i(Wilson upper), h_i(Wilson lower)], capped to [0,u_i]",
+        "source_formula": "c=sum(w_i*h_i)/sum(w_i*u_i); w_i=1/languages",
+        "comparison": "c < S, where S=sum(w_i*s_i); down signature requires shifted CI upper < 0",
+        "false_mass": {
+          "point_estimate": 0.030361385140619354,
+          "ci95": [
+            0.023833695128111038,
+            0.044488021979089236
+          ]
+        },
+        "unsupported_mass": 0.9043100560325164,
+        "interpretation": "Conditional model-based false-mass bound relative to baseline unsupported mass; uncertain baseline mass is excluded. Observed zero-support languages remain included, with h=0 for q>0 only under the fixed observed s=0 assumption; q=0 remains unidentifiable and uses the worst-case cap u. This is not training approval or a language eligibility rule."
+      },
+      "interval": {
+        "confidence": 0.95,
+        "method": "equal_language_transformed_wilson_mover",
+        "adjustment": "none",
+        "cell_method": "two-sided Wilson score, z=1.959963984540054",
+        "pooling": "H=sum(w*h_i); [H-sqrt(sum(w^2*(h_i-h_lower_i)^2)), H+sqrt(sum(w^2*(h_upper_i-h_i)^2))] divided by sum(w*u_i), clipped to [0,1]; single cell uses transformed Wilson directly",
+        "difference": "contamination interval endpoints minus fixed S=sum(w*s_i)",
+        "scope": "Approximate conditional model-based uncertainty from independent binomial language cells with fixed H029 baselines and quota weights. Not a joint, simultaneous, or full 95% bound on actual contamination. Does not cover baseline uncertainty, reviewer bias, document clustering, checkpoint transfer, or model-assumption error."
+      },
+      "uncertain_interpretation": "uncertain and no_verdict are not supported",
+      "aggregation": "equal-quota stratified false mass / equal-quota unsupported mass minus equal-quota supported share",
+      "bootstrap": {
+        "applied": false,
+        "reason": "analytic Wilson/MOVER intervals, not document resampling"
+      },
+      "min_effect": 0,
+      "passed": true,
+      "reasons": []
+    }
+  ],
+  "guardrails": [],
+  "entry_commit": "727e3a25ef044368fcb4a914648054f0e198ecc7",
+  "entry_sha256": "7d60b92d7eb189bf7f9f6981253c0190f1cb71803ca77ff454fccc1521e06210",
+  "report_inventory": {
+    "control": {
+      "sha256": "8ab8e5467cee945e8285bcaa9c5c9c12d816816da8177955f5bd0f792a610ba3",
+      "evaluator_sha256": "2457a97fc99f43d88648f5fdb28e5401ea43a726792da6c9fa6679a03eafb5f9",
+      "model_sha256": "f4754cb7553b75580835cf88ee0994ef3e7b37d34794bb8eb058996b7d02b147",
+      "cohort_sha256": "55211720a3c2587fe71a4ec5f0f69eaf097a35431abae131b2af0d8402cde40b"
+    },
+    "treatment": {
+      "sha256": "8ab8e5467cee945e8285bcaa9c5c9c12d816816da8177955f5bd0f792a610ba3",
+      "evaluator_sha256": "2457a97fc99f43d88648f5fdb28e5401ea43a726792da6c9fa6679a03eafb5f9",
+      "model_sha256": "f4754cb7553b75580835cf88ee0994ef3e7b37d34794bb8eb058996b7d02b147",
+      "cohort_sha256": "55211720a3c2587fe71a4ec5f0f69eaf097a35431abae131b2af0d8402cde40b"
+    }
+  },
+  "reports": {
+    "control": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/test-2/control/report.json",
+    "treatment": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/test-2/treatment/report.json"
+  },
+  "decided_at": "2026-11-15T09:53:46.618Z"
+}

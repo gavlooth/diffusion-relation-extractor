@@ -1,0 +1,75 @@
+{
+ "test": "H056 prerequisite: conditioned labelling likelihood on a finite chain",
+ "toy": {
+  "states": 2,
+  "tuples": 5,
+  "capacity_slots": 5,
+  "lists_enumerated": 3906,
+  "tuple_to_entity_fact": [
+   0,
+   0,
+   1,
+   2,
+   3
+  ],
+  "pi_per_entity_fact": [
+   0.3,
+   0.15,
+   0.5,
+   0.2
+  ],
+  "negative_tuples": [
+   4
+  ]
+ },
+ "worst_recursion_relative_difference": 4.391725454841339e-15,
+ "worst_normalisation_error_corrected": 7.216449660063518e-15,
+ "passed": true,
+ "results": [
+  {
+   "evidence": "all hidden",
+   "observable_outcomes": 1484,
+   "outcomes_with_a_repeated_fact": 1405,
+   "recursion_against_enumeration_worst_relative_difference": 4.391725454841339e-15,
+   "quantities_compared": 1488,
+   "c_hidden_sum_over_J_and_c_corrected_denominator": 0.999999999999995,
+   "c_hidden_sum_over_J_and_c_h055_denominator": 0.7834783374251991,
+   "c_revealed_sum_over_J_given_c_1": 0.9999999999999928,
+   "denominators": {
+    "P(V) - P(V, L = 0)": 0.4959582094473399,
+    "P(V) - P(V, L = 0, c = 1) (H055 text)": 0.6330209601930317,
+    "P(V, c = 1) - P(V, c = 1, L = 0)": 0.1685111746335845
+   }
+  },
+  {
+   "evidence": "slot 1 revealed as either alternative of fact 0",
+   "observable_outcomes": 680,
+   "outcomes_with_a_repeated_fact": 601,
+   "recursion_against_enumeration_worst_relative_difference": 3.4318067037867692e-15,
+   "quantities_compared": 684,
+   "c_hidden_sum_over_J_and_c_corrected_denominator": 1,
+   "c_hidden_sum_over_J_and_c_h055_denominator": 0.8361878503818633,
+   "c_revealed_sum_over_J_given_c_1": 1.0000000000000027,
+   "denominators": {
+    "P(V) - P(V, L = 0)": 0.16668271648762958,
+    "P(V) - P(V, L = 0, c = 1) (H055 text)": 0.19933644863592634,
+    "P(V, c = 1) - P(V, c = 1, L = 0)": 0.06469271058581647
+   }
+  },
+  {
+   "evidence": "slot 0 revealed as the negative",
+   "observable_outcomes": 596,
+   "outcomes_with_a_repeated_fact": 532,
+   "recursion_against_enumeration_worst_relative_difference": 3.514636803454512e-15,
+   "quantities_compared": 600,
+   "c_hidden_sum_over_J_and_c_corrected_denominator": 1.0000000000000004,
+   "c_hidden_sum_over_J_and_c_h055_denominator": 0.6279638710174972,
+   "c_revealed_sum_over_J_given_c_1": null,
+   "denominators": {
+    "P(V) - P(V, L = 0)": 0.12519498021901926,
+    "P(V) - P(V, L = 0, c = 1) (H055 text)": 0.19936653364494425,
+    "P(V, c = 1) - P(V, c = 1, L = 0)": 0
+   }
+  }
+ ]
+}

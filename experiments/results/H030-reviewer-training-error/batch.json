@@ -1,0 +1,115 @@
+{
+  "entries": [
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 0
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 1
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 2
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 3
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 4
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 5
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 6
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 7
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 8
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 9
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 10
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 11
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 12
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 13
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 14
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 15
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 16
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 17
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 18
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 19
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 20
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 21
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 22
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 23
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 24
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 25
+    },
+    {
+      "entry": "/home/christos/dre-scratch/experiments/H030-reviewer-training-error/source/experiments/ledger/H030-reviewer-training-error.json",
+      "test": 26
+    }
+  ],
+  "budget": {
+    "daily_pause_minutes": 0
+  }
+}

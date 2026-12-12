@@ -1,0 +1,3 @@
+{"run":1,"batch":"10459","mode":"plain","exit":78,"wall_seconds":147,"device_peak_mib":52277,"batch_hash":"3e5e8c23be2e","update":null}
+{"run":2,"batch":"tokens","mode":"plain","exit":78,"wall_seconds":418,"device_peak_mib":75851,"batch_hash":"8cf07047d734","update":null}
+{"run":3,"batch":"facts256","mode":"plain","outcome":"not_started","left_seconds":572,"longest_seconds":462}

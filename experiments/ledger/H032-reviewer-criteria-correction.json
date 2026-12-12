@@ -1,0 +1,284 @@
+{
+  "id": "H032-reviewer-criteria-correction",
+  "created": "2026-11-15T10:16:28.878Z",
+  "status": "killed",
+  "claim": "A prompt-only referent-versus-grammar and whole-document-evidence clarification decreases unsupported verdicts on blinded source-labelled positive controls relative to the unchanged original prompt, without measurable loss of supported positive acceptance or increased acceptance of released KLUE negatives. This tests source-label disagreement and concrete failure recurrence, not human-truth accuracy or training-label contamination.",
+  "mechanism": "One shared current reviewer implementation, with original and corrected prompt text supplied as frozen data. Same gpt-5.6-luna, low effort, standard service; identical display, output schema, five60-control batch compositions, one pass per item/arm with historical format-only repair. Corrected-only sixth batch contains six handpicked development cases excluded from inference. No GPU, extraction inference, service action, training, acquisition, source-label edits, QID/type/truth leakage or citizenship inference from demonym alone.",
+  "signature": [
+    {
+      "metric": "stage:positive_unsupported_conservative",
+      "sources": [
+        "klue",
+        "redfm",
+        "sredfm"
+      ],
+      "direction": "down",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "stage:positive_supported",
+      "sources": [
+        "klue",
+        "redfm",
+        "sredfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "fp",
+      "sources": [
+        "klue",
+        "redfm",
+        "sredfm"
+      ],
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "inputs": {
+    "sample_path": "experiments/results/H032-reviewer-criteria-correction/sample.json",
+    "sample_sha256": "6b326920eb8c74e40c58ac557247d0fa1cad2fbf2187a69249e0e2a81ea574e7",
+    "h030_sample_sha256": "b078cd5c2127210567af3f222ccab9b3c0b2fbde867a7141b6e5b51ca2b1137e",
+    "h030_training_records_sha256": "8d3cef98678cf34e0075803198e8950d87a887a243b23c994f8ef6aac0539378",
+    "preparer_sha256": "c592ef4cc1489ea7633e4fe459e24d58bf47497f72a1efc7ac3d6ef5692d8694",
+    "files": {
+      "control_input": {
+        "path": "experiments/results/H032-reviewer-criteria-correction/control-items.jsonl",
+        "sha256": "c679bf4c4a36d199f7a04362da71b9a2f72097d04543d51bf528c4d6cbcbdb48"
+      },
+      "corrected_input": {
+        "path": "experiments/results/H032-reviewer-criteria-correction/corrected-items.jsonl",
+        "sha256": "16f0f5d6484e89bdb165185f847b34854cdf54cadcceba28b0b62652b7910160"
+      },
+      "original_prompt": {
+        "path": "experiments/results/H032-reviewer-criteria-correction/original-prompt.txt",
+        "sha256": "cb2b59927bd021e42c3cdcef2165b6bfeaa2b9e17e8361602f9b09264a0eaede"
+      },
+      "corrected_prompt": {
+        "path": "experiments/results/H032-reviewer-criteria-correction/corrected-prompt.txt",
+        "sha256": "deddcc090a9e9b39ef76646c74564d998338d6e9a443253e685f473ce06c1ba7"
+      }
+    },
+    "h030_registration": "experiments/ledger/H030-reviewer-training-error.json",
+    "h030_result_commit": "7fc4c642",
+    "historical_original_prompt_sha256": "cb2b59927bd021e42c3cdcef2165b6bfeaa2b9e17e8361602f9b09264a0eaede",
+    "preparation_rule": "Exact selected66 rows, source records and blind projections are frozen in sample.json before any new verdict. No historical verdict file was read by sampling. Exclude all20 published H030 examples from controls; six named failures development only."
+  },
+  "sampling": {
+    "seed": "H032-reviewer-criteria-correction-v1",
+    "positive_controls": 48,
+    "negative_controls": 12,
+    "development": 6,
+    "per_positive_cell": 2,
+    "cells": [
+      {
+        "source": "klue",
+        "language": "ko",
+        "positive_controls": 2
+      },
+      {
+        "source": "redfm",
+        "language": "de",
+        "positive_controls": 2
+      },
+      {
+        "source": "redfm",
+        "language": "en",
+        "positive_controls": 2
+      },
+      {
+        "source": "redfm",
+        "language": "es",
+        "positive_controls": 2
+      },
+      {
+        "source": "redfm",
+        "language": "fr",
+        "positive_controls": 2
+      },
+      {
+        "source": "redfm",
+        "language": "it",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "ar",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "ca",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "de",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "el",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "en",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "es",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "fr",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "hi",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "it",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "ja",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "ko",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "nl",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "pl",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "pt",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "ru",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "sv",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "vi",
+        "positive_controls": 2
+      },
+      {
+        "source": "sredfm",
+        "language": "zh",
+        "positive_controls": 2
+      }
+    ],
+    "unit": "Fresh deterministic nested assessment sample of previously uninspected H030 source-labelled TRAIN documents, conditional on excluding published examples; one exact annotated fact per distinct document text. Not a fresh corpus prevalence estimate.",
+    "negative_rule": "12 existing released KLUE NO_RELATION directed-pair controls with the same historical seeded type-compatible positive predicate construction, not new fabricated text; do not transfer its sensitivity to REDFM/SREDFM."
+  },
+  "reviewer": {
+    "model": "gpt-5.6-luna",
+    "reasoning_effort": "low",
+    "service": "standard",
+    "wrapper": "experiments/tools/review-emitted-sample.mjs",
+    "wrapper_sha256": "b623328102c7278b94a978cb637ddd91a38c7c28a435cd041a7d08439e0e50c9",
+    "original_prompt_sha256": "cb2b59927bd021e42c3cdcef2165b6bfeaa2b9e17e8361602f9b09264a0eaede",
+    "corrected_prompt_sha256": "deddcc090a9e9b39ef76646c74564d998338d6e9a443253e685f473ce06c1ba7",
+    "input_display_template_sha256": "50c801a294e5970ef6cffdb06a83045a185a1d50d539c214bdc7718567bcb16f",
+    "passes_per_fact_per_arm": 1,
+    "batch_size": 12,
+    "concurrency": 4,
+    "format_recovery_rule": "Each batch receives one initial request and at most two identical whole-batch re-asks, solely for missing, duplicate, unparsable, or otherwise invalid verdict format, never label content. The first batch with exactly one supported/unsupported/uncertain verdict for every expected item_id wins. Reason and error_kind are optional metadata and cannot invalidate a verdict; error_kind is used only for unsupported verdicts and ignored otherwise. If all three attempts are format-invalid, retain only JSON-parseable verdicts for unique, unambiguous expected item_ids from the final attempt; all remaining items are no_verdict. Never combine verdicts across attempts, reuse prior-pass verdicts, or stop other batches for reviewer failures.",
+    "initial_item_reviews": 126,
+    "initial_calls": 11,
+    "repair_ceiling": "At most two identical whole-batch re-asks solely for invalid format under historical recovery rule. No content retries, tuning, repeated votes or extra samples. Retain no_verdict explicitly."
+  },
+  "analysis": {
+    "adapter": "experiments/tools/analyze-reviewer-criteria-correction.mjs",
+    "runner": "experiments/tools/runner.mjs",
+    "decision": "experiments/tools/decide.mjs",
+    "primary": "For each of60 control documents, stages.gold=1 for positive controls and0 for negative controls. positive_unsupported_conservative uses the actual unsupported indicator for valid positive verdicts; original no_verdict is scored0 (best-case original), corrected no_verdict is scored1 (worst-case corrected). This is the upper/adverse bound on treatment-minus-control false-rejection change under missingness, so no pair containing missingness can contribute an improving delta. Sum over the fixed48 positives; paired document-cluster bootstrap2000, seed20261106,95%CI. Signature passes only a strictly negative interval and direction with min_effect0. Raw unsupported counts/rates remain separately reported; no absolute accuracy/q threshold.",
+    "guardrails": "positive_supported sums supported source-positive votes over48, not_down tolerance0. Native-negative fp is conservative: original negative no_verdict counts0 accepted, corrected negative no_verdict counts1 accepted; otherwise count explicitly supported negative verdicts. not_up tolerance0. Report raw explicit false acceptance over12 and both missing rates separately. A guardrail fails only on a paired95%interval entirely in its harmful direction; no detected harm is not equivalence or safety assurance.",
+    "missing": "Unsupported, supported, uncertain and no_verdict remain distinct raw outcomes, never synthetic training labels. Missingness is scored pessimistically only in the decision estimands: original best case, corrected worst case. U→missing gives0 primary delta; missing→supported gives0; supported→missing and missing→missing give+1 adverse delta. Thus missing answers cannot manufacture lower rejection. The separate no_verdict gate is redundant and removed. Genuine uncertain is not missing; abstention alone is not established accuracy improvement.",
+    "development": "Six handpicked cases are descriptive failure checks, outside control metrics/bootstrap. Expect supported Berlin death, no invented Groningen, engagement with Assam border/coreference, no adjective-only endpoint veto. P27 citizenship ambiguity is not overridden by source gold. Record exact reasons; never divide six-case outcomes into a general accuracy rate. A statistical survivor alone cannot authorize collection/training or excuse recurring concrete failures.",
+    "decision_scope": "SURVIVES means the registered relative disagreement signature is detected without a clear guardrail regression, conditional on this small assessment sample and reviewer realization. KILLED includes no measurable effect; preserve this as an underpowered/noise possibility, not proof the clarification is universally harmful. Either outcome leaves acquisition/training unapproved. No post-result larger pass or prompt tuning."
+  },
+  "cost": {
+    "forecast_only": true,
+    "review_wall_seconds": 57.5,
+    "input_tokens": 163905,
+    "output_tokens": 10546,
+    "usd": null,
+    "gpu_seconds": 0,
+    "production_pause_seconds": 0,
+    "incremental_prompt": "Only the frozen added clarification text/reason length; measure actual tokens and elapsed time for both arms. Historical linear forecast excludes changed document lengths, batch concurrency, format repair and provider variation."
+  },
+  "confounders": [
+    "Source positives are not independently adjudicated truth; native nationality/citizenship annotation semantics can disagree with literal textual entailment. No gold labels are replaced.",
+    "Excluding20 published rejected cases changes the sampled control population; paired effect is conditional on this frozen nested sample, not a fresh population accuracy estimate.",
+    "Two positives per cell and12 KLUE negatives are a cheap low-power mechanism falsifier, not per-language calibration or REDFM/SREDFM false-fact sensitivity.",
+    "A single stochastic reviewer pass per prompt measures this realization; shared model alias may change over time, so run both arms together with identical settings and retain raw protocol evidence.",
+    "Batch-level dependence/systematic reviewer errors are not captured by ordinary document bootstrap; five control batches are identical across prompts and shuffled before outcomes.",
+    "The six development cases motivated the correction and are not valid unbiased tests; corrected-only sixth batch is excluded from all paired statistics.",
+    "Reduced unsupported rate can reflect abstention or indiscriminate supported votes; report all categories and supported/negative guardrails, without claiming overall accuracy."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H032-reviewer-criteria-correction/reports/control.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H032-reviewer-criteria-correction/reports/treatment.json"
+      }
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent different-model critic approved the implemented conservative paired missing-outcome scoring before calls: original missing=0, corrected missing=1 for both positive rejection and native-negative acceptance; separate missingness gate removed as redundant. Fixed sample/prompts, thresholds0 and126-item scope unchanged. Source-label/abstention/low-power/batch limits remain; no acquisition/training authorization. Review: experiments/results/H032-reviewer-criteria-correction-review.json."
+  },
+  "decision": {
+    "verdict": "KILLED",
+    "decision_authority": "Parent engineering decisions scoped the126-item H032 probe, required conservative missingness scoring and accepted the computed KILLED result. The user approved option2 and measuring reviewer error only. The historical owner_direction field records parent direction, not an additional user authorization; its registered bytes remain reconstructible at the registration_commit.",
+    "registration_commit": "78e7801a0df0270aae24bb06f0240869b2749dfb",
+    "registration_sha256": "4e75212a142fa9a23c4f96d9c01077a9ebb3953f9e329eaa11ce4cdde1a60db5",
+    "computed_result": "experiments/results/H032-reviewer-criteria-correction.json",
+    "primary_difference": 0.04166666666666666,
+    "primary_ci95": [-0.0392156862745098, 0.12499999999999997],
+    "positive_unsupported": {"original": 9, "corrected": 11, "n": 48},
+    "negative_supported": {"original": 2, "corrected": 2, "n": 12},
+    "paired_review_wall_seconds": 42.121,
+    "calls": 11,
+    "format_reasks": 0,
+    "missing_verdicts": 0,
+    "adoption": "Rejected: no detected gain despite negligible incremental prompt cost. Small-sample uncertainty remains; no tuning, retry, acquisition or training. Original reviewer remains unchanged and not approved for automatic training-negative ingestion.",
+    "next_option2_decision": "Requires a different justified reviewer/adjudication mechanism with new registration and independent criticism, not revival of H032."
+  },
+  "owner_direction": "Proceed only the cheapest approved prompt-criteria correction check under option2 quality assurance. Freeze exact sample/prompt before paid calls; preserve historical evidence; decide via runner/decide with min_effect0 and uncertainty/cost. No arbitrary accuracy bar, language bans, broader adjudication or acquisition/training."
+}

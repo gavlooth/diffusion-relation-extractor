@@ -1,0 +1,48 @@
+{
+  "format": "diffusion-step0-cohort-v1",
+  "seed": "R01-gold-start-end-v1-redocred-en",
+  "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+  "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+  "dataset": {
+    "id": "redocred/en-validation",
+    "revision": null
+  },
+  "records": [
+    {
+      "source": "redocred",
+      "language": "en",
+      "id": "Nicky Ladanowski",
+      "line_sha256": "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+      "partition": "report"
+    },
+    {
+      "source": "redocred",
+      "language": "en",
+      "id": "Association of Australian Artistes",
+      "line_sha256": "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2",
+      "partition": "report"
+    }
+  ],
+  "selection": {
+    "basis": "Predeclared IDs from the immutable 12-document full-compare roster; include every record in that roster whose prepared source/language is redocred/en.",
+    "full_compare_sha256": "bc474f35ac1eead2eca03a954ff8dde4552dfa8f18f760edbef5da29402dba34",
+    "roster_indices": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      14,
+      16,
+      17,
+      18,
+      26,
+      29,
+      34
+    ],
+    "record_sha256": [
+      "c8ff92d47b6df35f1c299b1a9ea98f3b3ee7b08f42f7dd9250ccc3aaea43eede",
+      "608d2bfb15593bef592e0853a3601b67fdd54e34466c0d1aebf560a178b3c3c2"
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+step 8064: complete, documents 4,16,17,18 of requested 16,4,17,18; 1280 calls, 7000 s
+index  kind  facts  calls  s     | −logP/fact first  last | own-slot/fact first  last | best-slot/fact first last | drawn first last | tp first last
+    4 part     2   320  2071 | 1.84 1.55 | 15.25 30.69 | 3.67 2.02 | 210 256 | 1 1
+   16 exh     46   320  1671 | 19.38 23.79 | 23.49 28.85 | 11.14 11.84 | 60 256 | 2 5
+   17 exh     12   320  1695 | 10.82 11.34 | 12.41 13.84 | 7.68 6.99 | 163 256 | 4 5
+   18 part     6   320  1562 | 9.16 10.11 | 21.58 26.19 | 12.28 14.38 | 9 256 | 1 1
+  16 fields nats first→last (uniform): count 4.73→4.69 (5.55), relation 159.65→196.25 (297.01), subject 292.67→347.15 (504.22), object 422.70→537.28 (504.22), pair coupling 11.51→9.14
+  17 fields nats first→last (uniform): count 5.01→4.46 (5.55), relation 35.79→33.59 (77.48), subject 47.96→57.92 (129.23), object 37.44→37.91 (129.23), pair coupling 3.64→2.17
+first call: P(exh) 0.171 R 0.121 F1 0.142 tp 8
+last call:  P(exh) 0.091 R 0.182 F1 0.121 tp 12
+last − first nll_per_fact: 1.399 [0.020, 3.443]
+last − first own_slot_per_fact: 6.711 [2.417, 12.729]
+last − first f1: -0.021 [-0.066, 0.019]
+last − first recall: 0.061 [0.000, 0.073]
+last − first precision_exhaustive: -0.081 [-0.112, -0.066]
+last − first tp: 4.000 [0.000, 9.000]
+last − first drawn_minus_labelled_absolute_exhaustive: 144.500 [93.000, 196.000]

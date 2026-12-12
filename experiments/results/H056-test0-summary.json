@@ -1,0 +1,186 @@
+{
+ "test": "H056 test 0 report-only summary",
+ "rps_intervals": [
+  {
+   "metric": "completion:posterior_count_rps_strict",
+   "sources": [
+    "redfm",
+    "sredfm"
+   ],
+   "direction": "down",
+   "control": 10.016147563705978,
+   "treatment": 10.028029785526918,
+   "point_estimate": 0.01188222182094023,
+   "ci95": [
+    -0.6486855491601017,
+    0.4386410419297818
+   ],
+   "n_documents": 89,
+   "min_effect": 0,
+   "passed": false,
+   "reasons": [
+    "95% CI does not exclude zero in the predicted direction",
+    "predicted effect is below min_effect"
+   ]
+  },
+  {
+   "metric": "completion:posterior_count_rps_strict",
+   "sources": [
+    "redfm"
+   ],
+   "direction": "down",
+   "control": 6.282354102236206,
+   "treatment": 6.309409415939357,
+   "point_estimate": 0.027055313703151285,
+   "ci95": [
+    -0.22227223061075305,
+    0.3599887617541197
+   ],
+   "n_documents": 22,
+   "min_effect": 0,
+   "passed": false,
+   "reasons": [
+    "95% CI does not exclude zero in the predicted direction",
+    "predicted effect is below min_effect"
+   ]
+  },
+  {
+   "metric": "completion:posterior_count_rps_strict",
+   "sources": [
+    "sredfm"
+   ],
+   "direction": "down",
+   "control": 11.24216929732292,
+   "treatment": 11.249069309869103,
+   "point_estimate": 0.006900012546182666,
+   "ci95": [
+    -0.8301102264483285,
+    0.5449267380209145
+   ],
+   "n_documents": 67,
+   "min_effect": 0,
+   "passed": false,
+   "reasons": [
+    "95% CI does not exclude zero in the predicted direction",
+    "predicted effect is below min_effect"
+   ]
+  }
+ ],
+ "rps_without_flagged_documents": {
+  "documents": 65,
+  "intervals": [
+   {
+    "metric": "completion:posterior_count_rps_strict",
+    "sources": [
+     "redfm",
+     "sredfm"
+    ],
+    "direction": "down",
+    "control": 6.7097956241172,
+    "treatment": 6.555339173901271,
+    "point_estimate": -0.15445645021592913,
+    "ci95": [
+     -1.0314948977320375,
+     0.3900229970343058
+    ],
+    "n_documents": 65,
+    "min_effect": 0,
+    "passed": false,
+    "reasons": [
+     "95% CI does not exclude zero in the predicted direction"
+    ]
+   },
+   {
+    "metric": "completion:posterior_count_rps_strict",
+    "sources": [
+     "redfm"
+    ],
+    "direction": "down",
+    "control": 5.929915118336471,
+    "treatment": 5.754907827183102,
+    "point_estimate": -0.17500729115336888,
+    "ci95": [
+     -0.38459477612209125,
+     -0.011003697705009023
+    ],
+    "n_documents": 16,
+    "min_effect": 0,
+    "passed": true,
+    "reasons": []
+   },
+   {
+    "metric": "completion:posterior_count_rps_strict",
+    "sources": [
+     "sredfm"
+    ],
+    "direction": "down",
+    "control": 6.964450483147644,
+    "treatment": 6.816704511605164,
+    "point_estimate": -0.14774597154247981,
+    "ci95": [
+     -1.3259028491174556,
+     0.5656354651709685
+    ],
+    "n_documents": 49,
+    "min_effect": 0,
+    "passed": false,
+    "reasons": [
+     "95% CI does not exclude zero in the predicted direction"
+    ]
+   }
+  ]
+ },
+ "by_source": {
+  "redfm": {
+   "documents": 22,
+   "mean_strict_count": 9.954545454545455,
+   "mean_labelled_facts": 3.590909090909091,
+   "control": {
+    "mean_posterior_count": 10.269002972597384,
+    "mean_total_stop_push": 0.8744525508535749,
+    "mean_tail_stop_push": 0.9798793195563023,
+    "mean_p_at_capacity": 6.63762827036727e-88
+   },
+   "treatment": {
+    "mean_posterior_count": 9.864402969259835,
+    "mean_total_stop_push": 0.8786175787452162,
+    "mean_tail_stop_push": 0.9804584880350462,
+    "mean_p_at_capacity": 5.827149384060628e-115
+   }
+  },
+  "sredfm": {
+   "documents": 67,
+   "mean_strict_count": 20.149253731343283,
+   "mean_labelled_facts": 4.507462686567164,
+   "control": {
+    "mean_posterior_count": 9.968209469384686,
+    "mean_total_stop_push": 0.863972618658613,
+    "mean_tail_stop_push": 0.9807222643126794,
+    "mean_p_at_capacity": 6.674233762751278e-109
+   },
+   "treatment": {
+    "mean_posterior_count": 9.072633483351884,
+    "mean_total_stop_push": 0.8717597896033825,
+    "mean_tail_stop_push": 0.980921463945166,
+    "mean_p_at_capacity": 3.28284502933214e-162
+   }
+  },
+  "all": {
+   "documents": 89,
+   "mean_strict_count": 17.629213483146067,
+   "mean_labelled_facts": 4.280898876404494,
+   "control": {
+    "mean_posterior_count": 10.042562919617037,
+    "mean_total_stop_push": 0.8665631636955702,
+    "mean_tail_stop_push": 0.9805138959459346,
+    "mean_p_at_capacity": 1.6407620443604486e-88
+   },
+   "treatment": {
+    "mean_posterior_count": 9.268351783239243,
+    "mean_total_stop_push": 0.8734549734361949,
+    "mean_tail_stop_push": 0.9808070204617659,
+    "mean_p_at_capacity": 1.4404189488689192e-115
+   }
+  }
+ }
+}

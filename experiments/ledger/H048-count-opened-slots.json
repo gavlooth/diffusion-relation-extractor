@@ -1,0 +1,311 @@
+{
+  "id": "H048-count-opened-slots",
+  "created": "2026-11-18T07:00:04Z",
+  "status": "withdrawn",
+  "owner_request": {
+    "date": "2026-11-18",
+    "owner_words": [
+      "shouldn't the circuit just adjust the number of slots to dinoise ?",
+      "I think the ROI is big, since it also adds speed",
+      "to be clear this is for the idea of the networks deciding how many slots to open",
+      "do the mlp and let later steps deside for extra slots",
+      "this deside on your own you can make the fact get no slots, but presure for next round toopen one",
+      "can we also close slots if there are wrong ?",
+      "you can make the desision on your own for the ROI and the model soundness"
+    ],
+    "meaning": "The owner fixed the mechanism: the H047 count MLP decides how many slots a document opens, later diffusion calls decide whether to open more, and slots judged wrong may be closed. The fifth quote is the owner's yes to 'a fact may get no slot in a round', on condition that the next round is pressed to open one; recorded under Approved deviations in docs/references/soft_diffusion.md for this mechanism only. The last quote delegates ROI and soundness decisions to Main; Main's decisions of 2026-11-18 are recorded under main_decisions. Deployment of the property change rests on the owner's recorded yes and on this entry's decided tests.",
+    "main_decisions": "2026-11-18, under the delegation: (a) an external scheduler over stable logical slot IDs; existence stays relation != EMPTY inside the circuit; an unopened ID contributes no factor, draw or target, never an implicit EMPTY. (b) Opening = capacity pressure with free slots plus a residual 'a verified fact is still uncovered' output of the same count network (trained by hiding known facts; exhaustive documents give true zeros); scheduled exploration only as a later option. (c) Initial capacity = 0.99 count quantile + 4; 0.90 reported beside it. (d) Closing: no learned closer at first; persistent EMPTY evidence, grace period, one atomic rule; tested after opening. (e) Overflow facts are trained on the own-prefix branch and reported separately. (f) Admission order: H047, then opening, then closing. Critic CriticH048's five findings (verdict revise on a191313) are applied in this revision."
+  },
+  "claim": "GUESS: at checkpoint 7992, extraction whose slots are opened by the count law (0.99 quantile + 4 free slots) and widened at later calls by capacity pressure takes fewer extraction seconds per document than the full slot layout, with no fall in step-12 F1 or recall (tests 0-1); closing settled EMPTY slots saves further time without a fall (test 2); trained with opened slots (tier 3) it keeps step-12 F1 above unchanged training over the H043 72-update window.",
+  "mechanism": "Today (plan.rs, triplet_head.rs:52): every document gets Q_d = next_power_of_two(max(256, ceil(T/2))) slots independent of content; each slot has a sinusoidal logical-id embedding (field_state.rs:123), all-to-all within-document graph edges (sum_d Q_d^2), global source attention, pointer and circuit leaves, a share of the document root, 160 output proposals over 12 calls and final scoring. Descriptive evidence (results/H048-cpu-measurements.json, selected outputs, not proof that other IDs are removable): at 7992 on native54, 289 slots per document hold 5.3 gold facts; 777 of 807 slots that ever emit and 260 of 287 call-1 gold slots have logical id below 80 or 64. Duplicate selection prefers lower IDs on ties and matching follows the current circuit, so this concentration is partly produced by those rules. No causal update-time saving is claimed from the saved timing: slots correlate 0.998 with documents per update; with tokens and microbatches in the fit the slot coefficient is 0.00214 s/slot. Speed is measured only by test 0's paired extraction seconds. Treatment (extraction, tests 0-2): an external scheduler keeps a set of active logical slot IDs per document; existence of a fact remains relation != EMPTY inside the circuit; an unopened ID has no state, graph contribution, root factor, draw, proposal or target. (1) Opening at call 1: n_d = smallest n with P(N <= n) >= 0.99 under the document's count law NB(mu_d, alpha_d) from H047's CompletionPrior (CompletionPrior::predict on the pooled detached encoder output and token count), plus F = 4 free slots, capped at Q_d; IDs 0..n_d+F-1. (2) Transition after each call c < 12, from that call's own unrestricted clean whole-document draw (unchanged reverse process): placed P_c = active slots whose drawn relation is not EMPTY; demand m_c = max(|P_c| + F, smallest n >= |P_c| with P(N <= n | N >= |P_c|) >= 0.99), capped at Q_d, computed once from the pre-transition draw. If active < m_c, open exactly the deficit at the lowest unused IDs and close none. Otherwise (test 2 only) close at most active - m_c eligible slots, keeping at least F drawn-EMPTY slots after the whole transition; eligible = circuit EMPTY probability >= 0.9 at calls c-1 and c, drawn EMPTY at c, active for at least two calls; order by decreasing EMPTY probability then decreasing logical ID. History resets on rebirth; no close/open churn at unchanged demand; changed demand may reverse a closure; gold never triggers an action. (3) A newborn or reopened owner starts at the erasure state H with field time 12 and bridges from that actual time at the next reverse step; its candidate history starts empty. Survivors keep their Gaussian state, field times and retained proposals by logical ID. The slot plan, slot tensors, pointer context rows, relation domains, field reference, sampling index (TripletSourceCache.sampling) and candidate pool rows are rebuilt for the new set, so no owner reads another set's metadata. (4) RNG coupling: slot and byte uniforms stay keyed by logical ID and field time; the document-root uniform of each call is keyed by the full layout's identity at that call (all Q_d IDs at the call's time) in both arms, so removing a slot does not change other slots' randomness and the full-layout arm reproduces today's draws exactly. (5) Output at call 12 is decided by the call-12 circuit over the active slots (D8). Treatment (training, tier 3, part 2, built only after tests 0-2 are decided): H047 is used for capacity only, with no completion tilt and no teacher in H048's tests. Training opens the same n_d + F slots (count law at L = 0, as extraction's call 1). Objective, per the critic: on the direct branch freeze the declared active layout and the matched representable event before corruption; normalize the completion on that layout with canonical log r = log P(X_active) - log P(B_active); keep K weighting, branch weighting and document normalization. This is a fixed-layout bound for the retained event only, conditional on the layout; it is not a bound for the full annotation or for the dynamic extractor, and is never reported as one. Unopened IDs contribute no target, EMPTY factor, auxiliary negative or gradient; unlabelled active slots of partial documents stay latent. Overflow and displaced positives stay in the auxiliary false-exclusion tables and are trained on the own-prefix branch: the detached prefix applies rules (1)-(3) and leftover real facts (exhaustive gold, released partial positives) are matched onto prefix-opened owners at the attached destination; this exposure loss is scored and reported separately from the direct term. Residual opening signal (decision b): a second output of the count network, P(a verified fact is still uncovered | detached document features, active count, placed count, distinct legal positive proposals not held by any active slot's modal tuple, duplicate share of proposals), trained on the host from training rollouts by hiding a random subset of known facts of exhaustive documents (true zero when none is hidden and all are placed) and released positives of partial documents; at extraction, when it exceeds 0.5 (GUESS) another block of F slots opens at the next call even if the capacity demand is met. It is built and fitted in part 2 and judged at tier 3; tests 0-2 use capacity pressure only. Count anchor: the count network is H047's, trained only on exhaustive counts (H046 repaired labels by a later entry), never on its own opening decisions, sampled completions, occupancy or unlabelled slots, with no gradient from the diffusion loss. D-properties: D2/D4 changed only as recorded under Approved deviations (2026-11-18), with the critic's wording: there is no state, graph contribution, proposal or target on an unopened ID; closing removes that ID's state and proposal history until fresh reopening; capacity can prevent all facts from coexisting in a round, but it does not forbid an individual triple from appearing on a different already-active ID; opening pressure is based on predicted count and drawn occupancy (and, from part 2, the residual output), not an oracle for missed facts; overflow evidence may be omitted from an attached slot target and is reported explicitly. D1, D3 unchanged. D5: K = 12 unchanged; newborn owners start at H, time 12. D6: the same scheduler runs in training prefixes and extraction; the remaining state mismatch is reported. D7: active slots read all active slots of their document. D8: the circuit decides facts and EMPTY over active slots; the scheduler decides capacity only. D9: fixed targets are assigned at call 1 on logical IDs; a target whose slot is closed is a zero-probability event at that call (never averaged away; the document is unavailable for that call's fixed-target log probability and the count is reported); gold facts without a slot at call 1 make the document's fixed-target likelihood unavailable with reason no_open_slot. D10: executed slot-calls, seconds and peak memory reported. Fallback, not selected: full layout with only settled EMPTY slots skipped (DUET); not exact here because slots carry logical-id embeddings, and it keeps the training reservoir.",
+  "designs_compared": {
+    "owner_fixed": "The owner fixed the opening design on 2026-11-18 ('do the mlp and let later steps deside for extra slots'); no three-way comparison is run. Main's choices under the delegation are listed in owner_request.main_decisions.",
+    "fallback_skip_settled": "Full layout kept, slots whose EMPTY probability is near 1 skipped. Not exact (slots are not exchangeable), keeps the training reservoir. Fallback only if tests 0-1 fail."
+  },
+  "signature": [
+    {
+      "metric": "extraction_seconds_per_document",
+      "direction": "down",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "f1",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "recall",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "measurement": {
+    "tier_1": "Before registration, CPU only, saved outputs: experiments/results/H048-cpu-measurements.json (tool experiments/tools/sparse-slots-measure.mjs). Descriptive only (critic finding 1). Re-DocRED training counts, feature-free law, call-1 capacity: q 0.99 + 4 opens 77.3 of 265 slots (29.2%) and leaves 0.3% of facts beyond capacity; q 0.90 + 4 opens 52.2 (19.7%) and leaves 2.9% (2,437 of 84,308 facts in 197 of 3,001 documents). On the frozen scheduled40 records (tokens and gold counts only) the q 0.90 rule leaves 42 of 1,398 facts beyond capacity in 4 of 40 records, 29 of them in one record (critic's check).",
+    "open_close_transition": "For c<12 compute m_c once from the pre-transition draw. If active<m_c, open exactly the deficit and close none. Otherwise close at most active-m_c eligible slots, retaining at least F drawn-EMPTY slots after the whole transition; order eligible slots by decreasing EMPTY probability then decreasing logical ID. Reset history on rebirth. No close/open churn at unchanged demand; changed demand may reverse a closure. Log demand, actions, unmatched gold with and without next-call pressure, and re-emissions on old versus new IDs. Gold never triggers an action.",
+    "deviation_wording": "There is no state, graph contribution, proposal or target on an unopened ID. Closing removes that ID's state and proposal history until fresh reopening. Capacity can prevent all facts from coexisting in a round; it does not forbid an individual triple from appearing on a different already-active ID. Opening pressure is based on predicted count and drawn occupancy, not an oracle for missed facts. Overflow evidence may be omitted from an attached slot target; report it explicitly.",
+    "evaluator": "One evaluator build and one bundle for both arms of every tier-2 test; the arms differ only in eval_modes --slot-layout full | count-opened | count-opened-closing (full = the scheduler opens Q_d at call 1 and never changes the set, reproducing today's extraction and RNG exactly). Reports record slot_layout. extraction_seconds_per_document is DocumentScore.seconds: the synchronized extraction wall time of the document including count prediction, slot-set rebuilds and final projection, excluding diagnostic-only work in both arms (per-call readout projections and the fixed-target gold likelihood, each timed and subtracted).",
+    "where_numbers_come_from": "q = 0.99, F = 4, the closing threshold 0.9 for two calls and the residual threshold 0.5 are guesses, named as such; their measured consequences are reported. Count law: H047's CompletionPrior as published by H047 test 0 at 7992.",
+    "raw_evidence": "Per document and call: active, opened, closed, placed and demand counts; executed slot-calls; histogram of the circuit EMPTY probability of every computed slot in bins [0,0.5), [0.5,0.9), [0.9,0.99), [0.99,0.999), [0.999,1] (the near-certain-EMPTY measurement the saved reports lack); seconds per document; peak memory. Allocation audit (gold documents, both arms, never fed to extraction): call-1 allocation of every canonical gold triple by deterministic maximum-cardinality circuit matching, unmatched triples kept; at later calls surviving assignments are preserved and waiting facts (unmatched or displaced by closing) are matched to available unassigned active IDs with deterministic ties; per triple the first assignment call, logical ID and whether the ID was newly opened. Emission, separately: first judged-right emission of each triple on any ID per call from the readout rows. Per-call cumulative recovery of treatment-defined waiting facts in both arms, unrecovered facts retained through call 12, affected documents, paired document-bootstrap intervals; zero eligible facts means not exercised. D9 first/last F1 and fixed-target log probability side by side with no_open_slot and slot_closed counts.",
+    "thresholds": "decide.mjs paired document bootstrap (2000 resamples, seed 20261106); min_effect and tolerance 0. Decisions are gain versus cost."
+  },
+  "confounders": [
+    "Tests 0-2 use a model trained with every slot present: removing slots changes the root summary (a mean over slots) and the graph's softmax normalisers, so a quality fall at a fixed checkpoint can come from that shift rather than from missing capacity; quality there is only a breakage screen, and part 2 trains with opened slots.",
+    "The count law comes from English Re-DocRED; 540 of 573 drift-cohort documents are shorter than any Re-DocRED document, so opened counts for short partial documents are extrapolations (H047).",
+    "The 7992 model emits mostly on logical IDs below 80, partly because duplicate selection prefers lower IDs on ties and matching follows the circuit; opening low IDs first matches that habit.",
+    "Closing uses the circuit's own EMPTY probability; a confidently wrong EMPTY on a true fact closes its slot. Reopening is measured, not assumed.",
+    "Capacity pressure counts drawn non-EMPTY slots: two slots can express the same fact and a positive draw can have incoherent spans, so the count conditioned on placed slots is a proxy, not a verified lower bound.",
+    "Tier 3 compares against H043's probes trained by a different binary on identical batches; pairing checks require equal steps, learning rates, documents and tokens (slots differ by design).",
+    "GPU arithmetic is not bit-deterministic; tiny differences can change discrete draws and therefore opening and closing."
+  ],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 20,
+      "differs": [
+        "settings"
+      ],
+      "purpose": "Fixed-7992 native54 speed and breakage comparison. Assert equal model, evaluator, prior, cohort, settings other than slot layout, seed, and per-call proposal budget per active slot. Use the full-layout reference root uniform for each document/call in both arms, independent of active-set membership; key slot uniforms by logical ID. Compare uniforms, not realized proposals. Time the same synchronized extraction boundary, including count prediction, rebuild and final projection when executed; exclude diagnostic-only work in both arms. Report executed slot-calls, wall seconds, peak memory, and paired document intervals. Interpret quality only as a fixed-checkpoint breakage screen.",
+      "signature": [
+        {
+          "metric": "extraction_seconds_per_document",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "f1",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "recall",
+          "direction": "not_down",
+          "tolerance": 0
+        }
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/start-7992-prior",
+        "eval": "/home/christos/dre-scratch/experiments/H048-count-opened-slots/build/target/release/eval_modes",
+        "documents": 54,
+        "args": [
+          "--slot-layout",
+          "full"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/start-7992-prior",
+        "eval": "/home/christos/dre-scratch/experiments/H048-count-opened-slots/build/target/release/eval_modes",
+        "documents": 54,
+        "args": [
+          "--slot-layout",
+          "count-opened"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 15,
+      "runs_regardless_of": [
+        0
+      ],
+      "differs": [
+        "settings"
+      ],
+      "purpose": "Use the same coupling and timing boundaries on frozen40. Report paired call-12 F1, recall, seconds and slot-calls; show total and unjudged outputs. For every canonical gold triple record call-1 allocation by deterministic maximum-cardinality circuit matching, including unmatched IDs. For allocation diagnostics only, preserve surviving assignments; match waiting facts, including displaced ones, to available unassigned active IDs with deterministic ties. Record first assignment, logical ID and whether newly opened; independently record first judged-right emission on any ID. Never feed this audit to extraction. Track the same treatment-defined waiting facts in control. Report per-call cumulative recovery with unrecovered facts retained through call 12, affected documents and paired document-bootstrap intervals. Zero eligible facts means not exercised. Keep fixed-target D9 separate: never substitute a reassigned slot or silently average away a zero-probability event.",
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "f1",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "recall",
+          "direction": "not_down",
+          "tolerance": 0
+        }
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/start-7992-prior",
+        "eval": "/home/christos/dre-scratch/experiments/H048-count-opened-slots/build/target/release/eval_modes",
+        "documents": 40,
+        "args": [
+          "--cohort",
+          "/home/christos/dre-scratch/improvement-eval-20261112/cohort.json",
+          "--slot-layout",
+          "full"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/start-7992-prior",
+        "eval": "/home/christos/dre-scratch/experiments/H048-count-opened-slots/build/target/release/eval_modes",
+        "documents": 40,
+        "args": [
+          "--cohort",
+          "/home/christos/dre-scratch/improvement-eval-20261112/cohort.json",
+          "--slot-layout",
+          "count-opened"
+        ]
+      }
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 15,
+      "requires_survival": [
+        0,
+        1
+      ],
+      "differs": [
+        "settings"
+      ],
+      "purpose": "Closing, after opening (Main decision f): native54 at 7992, count-opened with closing against count-opened without it, same evaluator, bundle, coupling and timing boundary. Signature: fewer extraction seconds per document; guardrails: f1 and recall not lower. Reports every closure of a slot holding an allocated gold triple, its reallocation or re-emission on old versus new IDs, and the slot-calls freed.",
+      "signature": [
+        {
+          "metric": "extraction_seconds_per_document",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "f1",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "recall",
+          "direction": "not_down",
+          "tolerance": 0
+        }
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/start-7992-prior",
+        "eval": "/home/christos/dre-scratch/experiments/H048-count-opened-slots/build/target/release/eval_modes",
+        "documents": 54,
+        "args": [
+          "--slot-layout",
+          "count-opened"
+        ]
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/start-7992-prior",
+        "eval": "/home/christos/dre-scratch/experiments/H048-count-opened-slots/build/target/release/eval_modes",
+        "documents": 54,
+        "args": [
+          "--slot-layout",
+          "count-opened-closing"
+        ]
+      }
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 150,
+      "differs": [
+        "evaluator",
+        "settings"
+      ],
+      "training_objective": "Use H047 for capacity only: no completion tilt and no teacher. On the direct branch freeze the declared active layout and matched representable event before corruption. Normalize completion on that layout, with canonical log r = log P(X_active) - log P(B_active); retain K weighting, branch weighting and document normalization. Name this a fixed-layout bound for the retained event only, conditional on the layout, not a full-annotation or dynamic-extractor bound. Score changed-layout own-prefix exposure separately. Unopened IDs contribute no target, EMPTY factor, auxiliary negative or gradient. Partial unlabelled active slots remain latent. Preserve all recorded positives, including overflow and displaced positives, in auxiliary false-exclusion tables. Report omitted evidence and label-assisted capacity separately. Do not admit this as a full dynamic-model bound without a normalized trajectory law and a bound for the actual terminal observation.",
+      "purpose": "72 updates from 7992 with opened slots in training (part 2: opening with capacity pressure and the residual output; closing only if test 2 survived), no completion tilt, no teacher, same data order as H043's probes, against H043's unchanged-training probe (also without tilt and teacher; it collapsed: step-12 F1 30.8% at 7992, 17.2% at 8064). Signature: step-12 F1 higher; guardrails: recall not lower. Window: native54 evaluations at 8040 and 8064 of each arm, their per-document count rows concatenated into one report per arm. D9 first/last, seconds per update against 107.4 s (H043 unchanged) and CUDA peak memory, overflow and exposure losses reported separately.",
+      "signature": [
+        {
+          "metric": "f1",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "recall",
+          "direction": "not_down",
+          "tolerance": 0
+        }
+      ],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H048-count-opened-slots/unchanged-window/report.json"
+      },
+      "treatment": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/experiments/H047-in-circuit-completion-prior/start-7992-prior",
+        "prod_train": "/home/christos/dre-scratch/experiments/H048-count-opened-slots/build/target/release/prod_train",
+        "options": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/options.json",
+        "option_overrides": {
+          "eval_interval": 72
+        },
+        "updates": 72,
+        "paired_resume": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/control-endpoint/resume.json",
+        "snapshot_steps": [
+          8040
+        ],
+        "eval": "/home/christos/dre-scratch/experiments/H048-count-opened-slots/build/target/release/eval_modes",
+        "documents": 54,
+        "eval_args": [
+          "--slot-layout",
+          "count-opened"
+        ]
+      }
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 0,
+      "requires_survival": [
+        3
+      ],
+      "differs": [
+        "evaluator",
+        "settings"
+      ],
+      "purpose": "Same treatment window against H043's frozen-teacher probe window (the mechanism production runs). Guardrail only: f1 and recall not lower than with the teacher. With test 3 surviving, the decision is gain versus cost: seconds per update against 126.1 s (teacher), the teacher's extra encoder and memory, and D9 side by side.",
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "f1",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "recall",
+          "direction": "not_down",
+          "tolerance": 0
+        }
+      ],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H048-count-opened-slots/teacher-window/report.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H048-count-opened-slots/test-3/treatment/window-report.json"
+      }
+    }
+  ],
+  "operations": {
+    "implementation": "Branch count-opened-slots from in-circuit-prior 593583f (H047's CompletionPrior), rebased onto the admitted H047. Part 1 (tests 0-2): eval_modes --slot-layout; scheduler, atomic transition and per-call rebuild in src/extract.rs and src/extract/slot_opening.rs; SlotPlan::logical, SourcePointerContext::with_plan, FieldState::carried, GpuCandidatePool::carried, TripletSourceCache::reset_slot_metadata (dre-relations); full-layout root identity for reverse draws; extraction loads completion_prior.json; GoldLikelihoodRun on logical IDs with no_open_slot/slot_closed reasons and the allocation audit; extraction seconds exclude timed diagnostics; decide.mjs/validate-entry.mjs metric extraction_seconds_per_document (mean DocumentScore.seconds); experiments/tools/sparse-slots-measure.mjs gains the allocation/emission recovery summary. Part 2 (tests 3-4) only after tests 0-2 are decided: training layout from the count law, H047 tilt disabled in H048 runs, prefix opening through the scheduler, leftover-fact matching onto prefix-opened owners, residual output of the count network, window-report.mjs.",
+    "controls_measured": "Tier-3 controls are H043's existing probes: test-0 probe-LdvM6o (unchanged) and test-1 probe-VusA3c (teacher), snapshot-8040 and latest 8064, evaluated once each by the H048 evaluator with --slot-layout full on native54 into unchanged-window and teacher-window reports through window-report.mjs. No control training is repeated.",
+    "time_limits": "Measured after the build (sent to Main). Test 0: two native54 passes, the full-layout one about 283 s mode wall at 7992 plus load. Test 1: two passes over 40 Re-DocRED records. Test 2: two native54 passes. Tier 3: 72 updates plus four native54 evaluations; limit 4 h.",
+    "production": "Production runs the frozen-teacher deployment. Every GPU window needs a pause decided by Main; probes never write the production run directory or binaries; the runner runs with --service-owned-by-caller."
+  },
+  "review": {
+    "status": "approved",
+    "notes": "falsification-critic CriticH048 reviewed a191313: REVISE with five findings (descriptive CPU counts and confounded timing fit; one evaluator, one bundle, coupled root uniform and a real paired seconds metric; allocation separate from emission with unrecovered facts kept; one atomic open/close transition against a single demand; training objective is a fixed-layout bound for the retained event only, isolated from H047's tilt). All five applied here with the critic's replacement text. Main (2026-11-18, delegated) decided that no further review round is needed unless the mechanism changes."
+  },
+  "decision": {
+    "date": "2026-11-18",
+    "outcome": "withdrawn before any run",
+    "reason": "Superseded by H049 (diffused slot count). The owner rejected hand-set cutoffs (\"the rule was about things that can a learned mlp do\") and chose a true diffusion of the count (\"go with 3\"). No test of this entry was run; its CPU measurements remain descriptive evidence and are carried into H049."
+  }
+}

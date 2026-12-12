@@ -1,0 +1,10 @@
+{
+  "admitted": true,
+  "items": 750,
+  "entry_commit": "727e3a25",
+  "sample_sha256": "b078cd5c2127210567af3f222ccab9b3c0b2fbde867a7141b6e5b51ca2b1137e",
+  "review_items_sha256": "77f387f9a26374de44123555c8315aeb5f78b7e891a58f8406cd6c8940a12034",
+  "training_use": false,
+  "command": "bun experiments/tools/analyze-reviewer-training-error.mjs admit experiments/ledger/H030-reviewer-training-error.json experiments/results/H030-reviewer-training-error/sample.json",
+  "observed_order": "Commit completed, admission printed admitted:true and exited successfully, then the same shell launched the only reviewer pass. Copied from the observed command output; no admission rerun."
+}

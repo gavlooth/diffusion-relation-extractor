@@ -1,0 +1,91 @@
+{
+  "entry": "H133-span-as-one-soft-state",
+  "test": 0,
+  "date": "2026-12-04",
+  "build": {
+    "h133": "branch span-as-one-soft-state at 9f268a6f (H127's pair leaf as built, 3ed0548b, the GELU fix and 807d0e61 cherry-picked; 71b82c73 not merged: its log-space posteriors need a log-space pair path that does not exist), package work/h133-pkg; conversion of run-1b snapshot 10458 (v18 -> v19) accepted, converted manifest in conversion-10458.sha256",
+    "head": "run-1b's pinned prod_train for the replays; branch h133-head-timing 5da88578 (slot-born-run-1b 807d0e61 plus the same timing cell and the DRE_NATIVE54_MODE switch) for the shape timings and extraction",
+    "conditions": "profiling off, one launch at most 20 minutes, no CPU build running during any GPU launch, run-1b options, run-1b src kernel settings"
+  },
+  "replay": {
+    "head_seconds": {"10459": 106.3, "10460": 69.7, "10461": 110.0, "10462": 117.6, "10463": 63.4, "10464": 96.0},
+    "head_peak_committed_gb": {"10459": 58.8, "10460": 58.7, "10461": 46.1, "10462": 73.3, "10463": 63.9, "10464": 46.1},
+    "h133_seconds": {"10459": 676.2},
+    "h133_peak_committed_gb": {"10459": 60.4},
+    "h133_10460": "not finished: about 330 s of the launch were left after 10459 (head 69.7 s), so at least 4.7x",
+    "ratio_10459": 6.36,
+    "batch_hashes_match_run3": true,
+    "phases_10459_seconds": {
+      "h133": {"denoising_pass": 642.8, "denoising_pass_by_microbatch": [309.8, 312.0, 21.0], "step.backward": 64.7, "relation_encoder": 16.4, "encoder": 5.9, "update": 676.2},
+      "head": {"denoising_pass": 90.0, "denoising_pass_by_microbatch": [35.2, 50.1, 4.7], "step.backward": 9.5, "relation_encoder": 4.6, "encoder": 2.3, "update": 106.3}
+    },
+    "detached_exposure_document_calls_10459": {"h133": 176, "head": 178}
+  },
+  "extraction": {
+    "note": "native54 driver test, dense roster cohort, 256 slots, 320 calls; the run used 4 trajectories per document (the step records say trajectories 4); seconds include the gold-likelihood diagnostics on both sides",
+    "document_16_240_tokens": {"head_seconds": 51.8, "h133_seconds": 272.1, "ratio": 5.25, "calls": {"head": 13, "h133": 13},
+      "call_seconds_sum": {"head": 35.8, "h133": 186.2}, "gold_diagnostics_and_other_seconds": {"head": 16.1, "h133": 85.9}},
+    "song_of_freedom_528_tokens": {"head_seconds": 55.3, "h133_seconds": 457.4, "ratio": 8.27, "calls": {"head": 15, "h133": 13},
+      "call_seconds_sum": {"head": 38.2, "h133": 329.1}},
+    "document_16_supplied_mentions": {"head_seconds": 47.6, "h133": "not run (did not start within the launch; skipped on Main's instruction)"}
+  },
+  "shape_timings_median_seconds": {
+    "note": "random production-size calls (S 1024, 32 groups, 638 relations, W 28, h 640), D 1, soft evidence on every field; the first cell (event NLL with gradient at Q 49, T 240, gamma 1) printed no line on either side",
+    "Q49_T240": {
+      "event_nll_with_gradient_g0.1": [1.16, 3.24],
+      "posterior_marginals_g1": [0.35, 1.13], "condition_pass_and_draw_g1": [0.35, 0.87],
+      "scores_every_field_held_g1": [0.036, 1.18], "dependence_every_field_g1": [0.42, 1.32], "held_row_laws_every_field_g1": [0.37, 9.60],
+      "band_evidence_and_entropy_g1": [null, 0.004]
+    },
+    "Q256_T512": {
+      "event_nll_with_gradient_g1": [7.57, 42.0], "event_nll_with_gradient_g0.1": [9.16, 31.6],
+      "posterior_marginals_g1": [2.73, 11.83], "condition_pass_and_draw_g1": [3.72, 8.36],
+      "scores_every_field_held_g1": [0.10, 12.93], "dependence_every_field_g1": [3.03, 14.43], "held_row_laws_every_field_g1": [4.53, 149.5],
+      "held_row_laws_peak_committed_gb": [53.5, 69.0], "band_evidence_and_entropy_g1": [null, 0.006]
+    },
+    "Q256_T4072": {
+      "event_nll_with_gradient_g1": [7.80, 189.4],
+      "posterior_marginals_g1": [2.68, null], "condition_pass_and_draw_g1": [4.08, null], "dependence_every_field_g1": [2.99, null],
+      "note": "the head's held-row-laws cell with every field held failed with a device error at T 4,072; H133's later cells were not reached within the launch"
+    },
+    "order": "[head, h133]"
+  },
+  "per_fold_cost_from_shape_timings": {
+    "Q256_T512": "condition pass excess 4.64 s for 4 forward folds: about 1.16 s per fold; posterior excess beyond it 4.46 s for 2 leaf recomputes and 2 leaf adjoints: an adjoint about 1.07 s, so an adjoint costs about one fold"
+  },
+  "fold_counts": {
+    "notation": "per role: N normaliser fold (role_banks, chain_circuit.rs:716-720), L leaf fold (pair_leaf, :817-823), L' leaf fold recomputed in the derivative (chain_likelihood.rs:247), A_L leaf adjoint (:247), A_N normaliser adjoint (:255); a variant (inputs_at, chain_queries.rs:108-110) refolds N and L of its role over all rows; counts below are for both roles, from the code, separately maskable fields as built",
+    "training_exposure_per_document_call": {"pre_pass_with_posterior": "2N 2L 2L' 2A_L = 8", "content_pass": "2N 2L = 4", "scores_posterior": "2L' 2A_L = 4",
+      "held_row_variants": "4 endpoint kinds x 2 variants x (N + L) = 16", "dependence": "joint pass 2N 2L + 4 endpoint variants x (N + L) = 12", "total": 44},
+    "training_attached_per_microbatch": {"event_nll_with_gradient": "2 terms x 2 roles x (N L L' A_L A_N) = 20", "forward_target_event_nll": 20,
+      "byte_term_value": "2 terms x (2N 2L) = 8", "soft_mask_frame_posterior": "2N 2L 2L' 2A_L = 8", "total": 56},
+    "extraction_per_call": {"pre_pass_with_posterior": 8, "content_pass": 4, "scores_posterior": 4, "held_row_variants": 16, "dependence": 12,
+      "untempered_soft_mask_pass_with_posterior": 8, "total": 52, "plus": "the held-row laws of re-masked fields (one-slot documents, each forming its own band tables)"},
+    "temperatures": "training calls run at gamma 1; extraction's content call at gamma 0.1 and its soft-mask pass untempered; the shape timings cost the same at both (within 25%)"
+  },
+  "shares_inferred": {
+    "note": "[INFERENCE] measured totals split by the fold counts above, every fold and adjoint at one cost; exposure against attached weighted 73/27 by document-folds (176 document-calls x 44 against 50 documents x 56); no component profile was run",
+    "batch_10459_676_s": {"head_equivalent_work": 106, "step_backward_excess": 55, "first_launch_compile_excess": 12,
+      "exposure": {"pre_pass": 73, "content_pass": 37, "scores_posterior": 37, "held_row_variants": 147, "dependence": 110},
+      "attached": {"event_nll_with_gradient": 54, "forward_target_event_nll": 54, "byte_term": 21, "soft_mask_frame": 21}},
+    "document_16_272_s": {"head_equivalent_work": 52, "gold_diagnostics_excess": 70,
+      "calls_excess_150": {"pre_pass": 23, "content_pass": 12, "scores_posterior": 12, "held_row_variants": 46, "dependence": 35, "soft_mask_pass": 23}}
+  },
+  "floor": {
+    "reductions": "(1) one normaliser per role per distinct call; (2) variant folds over the changed rows only (held slots of the field kind, about 12% of rows on document 16's late calls; candidates, about 26%); (3) the leaf fold reused in the derivative; (4) band tables once per role per call (not counted: no measured share); with span-as-one: held-row and dependence variants per role, not per endpoint field",
+    "counts_after": {"training_exposure_per_document_call": "44 -> 13.8 (0.31x)", "training_attached_per_microbatch": "56 -> 38 (0.68x)",
+      "extraction_per_call": "52 -> 19.8 (0.38x)", "gold_diagnostics": "0.75x (normaliser shared by both terms)", "event_nll_with_gradient": "0.7x"},
+    "best_update_10459_seconds": {"estimate": 388, "range": [388, 435], "head": 106, "ratio": "3.7-4.1x",
+      "basis": "106 + 553 s denoising excess x 0.41 (0.495 if exposure and attached weigh equally) + 55 s backward excess, which none of the reductions touches"},
+    "best_extraction_seconds": {"document_16": {"estimate": 162, "head": 52, "ratio": 3.1}, "song_of_freedom_528_tokens": {"estimate": 249, "head": 55, "ratio": 4.5}},
+    "worst_case_event_nll_with_gradient_Q256_T4072": {"estimate": 135, "head": 7.8, "ratio": 17},
+    "optimistic_because": [
+      "row restriction (2) assumes a fold's seconds scale with its rows; small folds are launch-bound (the shape timings: a fold at Q 49, T 240 costs 0.13 s against 1.16 s at Q 256, T 512 for 11x the elements), so variants over 12-26% of the rows may cost more than 12-26%",
+      "the shares assume every fold and adjoint costs the same; the held-row laws of re-masked fields (one-slot documents forming their own band tables) are inside the per-call excess but untouched by (1)-(3)",
+      "the 55 s backward excess and the exposure/attached weighting are not measured by component",
+      "71b82c73 (log-space posteriors) is not in this build; its log-space pair path would add work",
+      "the band evidence and entropy terms the entry adds cost 4-6 ms per call in the shape timings: negligible"
+    ],
+    "pessimistic_because": ["(4) shared band tables and one normaliser adjoint per call (linear in its incoming masses) are exact further savings not counted"]
+  }
+}
