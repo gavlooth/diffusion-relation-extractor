@@ -14,7 +14,7 @@ import torch
 
 from dre.circuit import programs
 from dre.circuit.call import ChainCall, Conditioned, Forward, Inputs, point_set_leaves
-from dre.circuit.draws import categorical, proposal_boundaries
+from dre.circuit.draws import categorical
 from dre.circuit.evidence import FIELDS, RELATION, ChainEvidence, Hidden, Point, Points, Values
 from dre.circuit.graph_sweep import detached_sweeps
 from dre.circuit.log_space import (NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum, segment_log_sum,
@@ -861,7 +861,14 @@ class ProposalSource:
         if self.alias is not None:
             coords = torch.tensor([[(p.token, p.byte) for p in points]
                                    for own in samples for points in own.endpoints])
-            values[rows, slots, 1:] = proposal_boundaries(self.alias, rows, relations, coords, no_relation)
+            # EMPTY's dummy coordinates are outside the positive endpoint axis.
+            tokens, bytes_ = coords.unbind(-1)
+            tokens = tokens.masked_fill(relations[:, None] == no_relation, 0)
+            bytes_ = bytes_.masked_fill(relations[:, None] == no_relation, 0)
+            alias_row = rows[:, None] if self.alias.shape[0] > 1 else torch.zeros_like(rows[:, None])
+            endpoints = self.alias[alias_row, tokens, bytes_]
+            inactive = self.alias[alias_row, -1, 0] + 1
+            values[rows, slots, 1:] = torch.where(relations[:, None] == no_relation, inactive, endpoints)
         return values
 
     def events(self, row, values, raw_points, endpoint_classes, empty, mask=None):

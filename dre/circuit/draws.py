@@ -25,13 +25,6 @@ class DocumentSample:
     endpoints: list[list[Point]]
 
 
-@dataclass
-class ProposalDraws:
-    samples: list[DocumentSample]
-    host: list[list[list[int]]]
-    device: torch.Tensor
-
-
 def categorical(weights, uniforms):
     """FP64 inverse CDF; the negative index denotes an impossible event."""
     if weights.is_cuda:
@@ -224,15 +217,15 @@ def _cuda_paths(pass_, uniforms, cells, rows, entries):
     stride = per_document(call.slots)
     u = torch.tensor([row[:stride] + [0.] * max(0, stride - len(row)) for row in uniforms],
                      dtype=torch.float64, device=call.device)
-    path = paths(pass_, u, plan, counts_at, rows_at, entry_at)
-    # Only the selected specs determine the existing sparse field batch shapes.
-    # Keep the latent states and uniform offsets on device for their gathers.
-    codes = torch.cat((path[:, :1], path[:, 1::3]), 1).cpu().tolist()
-    return codes, (path, u)
+    for d, path in enumerate(paths(pass_, u, plan, counts_at, rows_at, entry_at).cpu().tolist()):
+        if not path[0]:
+            raise ValueError("a draw from an impossible event")
+        yield [None if path[at] < 0 else zip(path[at:at + 15:3], path[at + 1:at + 15:3], path[at + 2:at + 15:3])
+               for at in range(1, 1 + call.counts[d] * 15, 15)]
 
 
 @torch.no_grad()
-def sample(pass_, uniforms: list[list[float]], *, source=None, width=None):
+def sample(pass_, uniforms: list[list[float]]) -> list[DocumentSample]:
     """Draw the latent paths, then values; each keyed end uses its sampled start and end state."""
     call = pass_.call
     if len(uniforms) != call.documents:
@@ -243,34 +236,20 @@ def sample(pass_, uniforms: list[list[float]], *, source=None, width=None):
     samples = [DocumentSample(0, [[call.no_relation] + [inactive] * 4 for _ in range(count)],
                               [[Point(inactive, 0)] * 4 for _ in range(count)]) for count in call.counts]
     if not call.slots or not call.documents:
-        return _host_samples(samples, source, width, call)
+        return samples
     cells, rows, entries, specs = _draw_plan(pass_)
+    traverse = _cuda_paths if call.device.type == "cuda" else _cpu_paths
     pending = [[] for _ in pass_.conditioned.banks]
-    device_path = None
-    if call.device.type == "cuda":
-        codes, device_path = _cuda_paths(pass_, uniforms, cells, rows, entries)
-        for d, (row, count) in enumerate(zip(codes, call.counts, strict=True)):
-            if not row[0]:
-                raise ValueError("a draw from an impossible event")
-            for q in range(count):
-                at = 1 + 5 * q
-                if row[at] >= 0:
-                    for f, code in enumerate(row[at:at + 5]):
-                        pending[f].append((d, q, None, specs[code // 3], code % 3 == 2))
-    else:
-        for d, path in enumerate(_cpu_paths(pass_, uniforms, cells, rows, entries)):
-            for q, leaf_paths in enumerate(path):
-                if leaf_paths is None:
-                    continue
-                base = 1 + 24 * q
-                for f, (code, state, first) in enumerate(leaf_paths):
-                    first += base
-                    second = first + int(code % 3 == 2)
-                    pending[f].append((d, q, state, specs[code // 3], (uniforms[d][first], uniforms[d][second])))
-    picked = _draw_values(call, pass_.conditioned.banks, pass_.inputs.events, pending, device_path,
-                          (samples, width) if source is not None else None)
-    if isinstance(picked, ProposalDraws):
-        return picked
+    for d, path in enumerate(traverse(pass_, uniforms, cells, rows, entries)):
+        for q, leaf_paths in enumerate(path):
+            if leaf_paths is None:
+                continue
+            base = 1 + 24 * q
+            for f, (code, state, first) in enumerate(leaf_paths):
+                first += base
+                second = first + int(code % 3 == 2)
+                pending[f].append((d, q, state, specs[code // 3], (uniforms[d][first], uniforms[d][second])))
+    picked = _draw_values(call, pass_.conditioned.banks, pass_.inputs.events, pending)
     for field, (entries, points) in enumerate(zip(pending, picked)):
         for (d, q, _, _, _), point in zip(entries, points):
             samples[d].facts[q][field] = point.token
@@ -278,25 +257,16 @@ def sample(pass_, uniforms: list[list[float]], *, source=None, width=None):
                 samples[d].endpoints[q][field - 1] = point
             else:
                 samples[d].count += point.token != call.no_relation
-    return _host_samples(samples, source, width, call)
+    return samples
 
 
-def _host_samples(samples, source, width, call):
-    if source is None:
-        return samples
-    host = source.draws(samples, width, call.no_relation)
-    return ProposalDraws(samples, host.tolist(), host.to(call.device))
-
-
-def _draw_values(call, banks, events, pending, path=None, proposals=None):
+def _draw_values(call, banks, events, pending):
     """Evaluate the selected values on device and return every field in one copy."""
     keyed = banks[2].keyed
-    fields = [None if keyed is not None and f in (2, 4) else _field_values(call, bank, event, f, entries, path)
+    fields = [None if keyed is not None and f in (2, 4) else _field_values(call, bank, event, f, entries)
               for f, (bank, event, entries) in enumerate(zip(banks, events, pending))]
     if keyed is not None:
-        fields[2], fields[4] = _keyed_end_values(call, keyed, pending, fields, path)
-    if proposals is not None and any(values is not None for _, _, values in fields):
-        return _device_proposals(call, pending, fields, *proposals)
+        fields[2], fields[4] = _keyed_end_values(call, keyed, pending, fields)
     batches = [values for _, _, values in fields if values is not None]
     if batches:
         values = iter(torch.cat(batches).cpu().tolist() if len(batches) > 1 else batches[0].cpu().tolist())
@@ -309,60 +279,6 @@ def _draw_values(call, banks, events, pending, path=None, proposals=None):
     return [points for points, _, _ in fields]
 
 
-def proposal_boundaries(alias, rows, relations, coords, no_relation):
-    """Canonical endpoints, using each document's own inactive ID for EMPTY."""
-    tokens, bytes_ = coords.unbind(-1)
-    if alias is None:
-        return torch.full_like(tokens, -1)
-    empty = relations[:, None] == no_relation
-    tokens = tokens.masked_fill(empty, 0)
-    bytes_ = bytes_.masked_fill(empty, 0)
-    rows = rows[:, None] if alias.shape[0] > 1 else torch.zeros_like(rows[:, None])
-    endpoints = alias[rows, tokens, bytes_]
-    return torch.where(empty, alias[rows, -1, 0] + 1, endpoints)
-
-
-def _device_proposals(call, pending, fields, samples, width):
-    """Keep canonical proposals for tensor consumers; pack only real slots for the host."""
-    defaults, addresses, starts = [], [], []
-    inactive = call.classes(1)
-    for row, count in enumerate(call.counts):
-        starts.append(len(defaults))
-        defaults.extend([[(call.no_relation, 0), *([(inactive, 0)] * 4)] for _ in range(count)])
-        addresses.extend((row, slot) for slot in range(count))
-    copies, positions = [], []
-    for f, (entries, (fixed, variable, values)) in enumerate(zip(pending, fields, strict=True)):
-        for (row, slot, *_), point in zip(entries, fixed, strict=True):
-            if point is not None:
-                defaults[starts[row] + slot][f] = (point.token, point.byte)
-        if values is not None:
-            copies.append(values)
-            positions.extend((starts[entries[i][0]] + entries[i][1], f) for i in variable)
-    raw = torch.tensor(defaults, device=call.device)
-    at = torch.tensor(positions, device=call.device).unbind(1)
-    raw[at] = (torch.cat(copies) if len(copies) > 1 else copies[0]).to(raw.dtype)
-    relation = raw[:, 0, 0]
-    rows, slots = torch.tensor(addresses, device=call.device).unbind(1)
-    endpoints = proposal_boundaries(call.canonical_alias, rows, relation, raw[:, 1:], call.no_relation)
-    canonical = torch.cat((relation[:, None], endpoints), -1)
-    device = canonical.new_full((call.documents, width, 5), -1)
-    device[rows, slots] = canonical
-    packed = torch.cat((canonical, raw[:, 1:].flatten(1)), -1).cpu().tolist()
-    host = []
-    for d, (start, count) in enumerate(zip(starts, call.counts, strict=True)):
-        own = []
-        for q, entry in enumerate(packed[start:start + count]):
-            rel, coords = entry[0], entry[5:]
-            if rel < 0 or any(value < 0 for value in coords):
-                raise ValueError("a draw from an impossible event")
-            samples[d].facts[q] = [rel, *coords[::2]]
-            samples[d].endpoints[q] = [Point(token, byte) for token, byte in zip(coords[::2], coords[1::2], strict=True)]
-            samples[d].count += rel != call.no_relation
-            own.append(entry[:5])
-        host.append(own + [[-1] * 5] * (width - count))
-    return ProposalDraws(samples, host, device)
-
-
 def _point_tensor(device, field):
     points, variable, drawn = field
     if len(variable) == len(points):
@@ -373,7 +289,7 @@ def _point_tensor(device, field):
     return coords
 
 
-def _keyed_end_inputs(call, entries, starts, field, path):
+def _keyed_end_inputs(call, entries, starts):
     """Keep fixed values out of the batched draw while preserving each uniform."""
     result, variable, specs = [], [], []
     for i, (_, _, _, raw, _) in enumerate(entries):
@@ -390,7 +306,9 @@ def _keyed_end_inputs(call, entries, starts, field, path):
         return result, variable, specs, None
 
     device = call.device
-    d, q, state, uniform = _coordinates(call, [entries[i] for i in variable], field, path)
+    chosen = [entries[i] for i in variable]
+    d, q, state = torch.tensor([entry[:3] for entry in chosen], device=device).unbind(1)
+    uniform = torch.tensor([entry[4] for entry in chosen], dtype=torch.float64, device=device)
     start_points = _point_tensor(device, starts)
     if len(variable) != len(entries):
         start_points = start_points[torch.tensor(variable, device=device)]
@@ -399,8 +317,8 @@ def _keyed_end_inputs(call, entries, starts, field, path):
     return result, variable, specs, (torch.stack((d, q, state, key), -1), uniform)
 
 
-def _keyed_end_values(call, keyed, pending, fields, path):
-    parts = [_keyed_end_inputs(call, pending[end], fields[end - 1], end, path) for end in (2, 4)]
+def _keyed_end_values(call, keyed, pending, fields):
+    parts = [_keyed_end_inputs(call, pending[end], fields[end - 1]) for end in (2, 4)]
     counts = [len(indices) for _, indices, _, _ in parts]
     batches = [batch for _, _, _, batch in parts if batch is not None]
     if not batches:
@@ -428,21 +346,7 @@ def _keyed_end_values(call, keyed, pending, fields, path):
             for (result, indices, _, _), values in zip(parts, drawn.split(counts), strict=True)]
 
 
-def _coordinates(call, chosen, field, path):
-    """Document, slot, leaf state and value uniforms of each selected draw."""
-    if path is None:
-        d, q, state = torch.tensor([entry[:3] for entry in chosen], device=call.device).unbind(1)
-        uniform = torch.tensor([entry[4] for entry in chosen], dtype=torch.float64, device=call.device)
-        return d, q, state, uniform
-    # The device traversal keeps each leaf state and slot-local uniform index for these gathers.
-    latent, streams = path
-    d, q, extra = torch.tensor([(entry[0], entry[1], entry[4]) for entry in chosen], device=call.device).unbind(1)
-    at = 1 + 15 * q + 3 * field
-    first = 1 + 24 * q + latent[d, at + 2]
-    return d, q, latent[d, at + 1].long(), torch.stack((streams[d, first], streams[d, first + extra]), -1)
-
-
-def _field_values(call, bank, event, field, entries, path):
+def _field_values(call, bank, event, field, entries):
     result, variable = [], []
     for i, (_, _, _, spec, _) in enumerate(entries):
         if spec[0] == "point":
@@ -457,7 +361,9 @@ def _field_values(call, bank, event, field, entries, path):
     if not variable:
         return result, variable, None
     chosen = [entries[i] for i in variable]
-    d, q, state, uniform = _coordinates(call, chosen, field, path)
+    index = torch.tensor([[d, q, state] for d, q, state, _, _ in chosen], device=call.device)
+    d, q, state = index.unbind(1)
+    uniform = torch.tensor([u for _, _, _, _, u in chosen], dtype=torch.float64, device=call.device)
     table_d = d if bank.table.shape[0] > 1 else torch.zeros_like(d)
     scores = event[d, q] + bank.table[table_d, :, state]
     excluded, aliases, points = [], [], []

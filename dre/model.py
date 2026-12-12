@@ -107,13 +107,9 @@ class ModelCall:
         values, supplied = torch.stack((state.values, state.supplied), -1).cpu().unbind(-1)
         return values, supplied.bool()
 
-    @cached_property
-    def observed_values(self):
-        return self.observations[0].tolist()
-
     def evidence(self, state=None):
         """Canonical held values to exact compact circuit events, including all aliases."""
-        values = self.observed_values if state is None else state.values.tolist()
+        values = (self.observations[0] if state is None else state.values).tolist()
         counts = [len(points) - 1 for points in self.encoded.boundary_points]
         result = []
         for d, document in enumerate(self.documents):
@@ -408,7 +404,7 @@ class RelationExtractor(nn.Module):
         sizes = frame.circuit.counts
         valid = torch.arange(width, device=self.device) < torch.tensor(sizes, device=self.device)[:, None]
         reads = count_conditioning(relation, grouped, self.no_relation, valid).tolist()
-        observed = frame.observed_values
+        observed = frame.observations[0].tolist()
         labels = frame.encoded.relations.shape[0]
         for d, (document, key, context) in enumerate(zip(frame.documents, keys, contexts, strict=True)):
             held = [[None if v < 0 else v for v in observed[document.row][q]] for q in document.slots]

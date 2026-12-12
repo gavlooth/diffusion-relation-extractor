@@ -29,7 +29,7 @@ def test_one_scope_retries_even_when_two_marginal_improvements_have_a_worse_join
     own.fields[0][0], own.fields[1][0] = Values((0,)), Values((3,))
     logits = torch.tensor([[0., -torch.inf, -torch.inf, 2.], [0., -torch.inf, -torch.inf, 1.]])
     scopes = chosen_scopes(logits, torch.tensor([[0, -1, -1, 1]] * 2), [(0, 0), (0, 1)], 1)
-    (result,), _ = retry_held_values(toy.call(), [own], scopes, [[.45] + [.75] * 48])
+    (result,) = retry_held_values(toy.call(), [own], scopes, [[.45] + [.75] * 48])
     assert result.scope.slot == 0 and result.proposed[0] == 1 and result.accepted
     assert result.old_log_probability == pytest.approx((mass[0, 0] / mass[:, 0].sum()).log().item())
     assert result.proposed_log_probability == pytest.approx((mass[1, 0] / mass[:, 0].sum()).log().item())
@@ -59,7 +59,7 @@ def test_retry_can_replace_an_impossible_old_event():
     own = ChainEvidence.hidden(2)
     own.fields[0][1] = Values(())  # No positive endpoint can meet the old condition.
     scope = HeldScope(0, (False, True, False, False, False))
-    (result,), _ = retry_held_values(toy.call(), [own], [scope], [[.3] * 49])
+    (result,) = retry_held_values(toy.call(), [own], [scope], [[.3] * 49])
     assert result.old_log_probability == -torch.inf
     assert result.accepted
 
@@ -75,7 +75,7 @@ def test_retry_changing_empty_returns_only_the_relation(old_empty):
     own = ChainEvidence.hidden(1)
     own.fields[0] = [Values((old_relation,))] + [Values((toy.tokens if old_empty else 0,))] * 4
     scope = HeldScope(0, (True,) * 5)
-    (result,), _ = retry_held_values(toy.call(), [own], [scope], [[.3] * 25])
+    (result,) = retry_held_values(toy.call(), [own], [scope], [[.3] * 25])
     assert result.accepted and result.proposed[0] == new_relation
     assert result.returned == (True, False, False, False, False)
     if old_empty:

@@ -214,7 +214,6 @@ class _OpeningFrame:
 
     def __init__(self, frame, process, rows, index):
         self._frame, self._index = frame, index
-        self._rows = rows
         self.encoded, self.state, self.slots = process.encoded, process.state, process.slots
         self.documents = [replace(frame.documents[old], row=new) for new, old in enumerate(rows)]
         self._width = self.state.values.shape[1]
@@ -228,13 +227,7 @@ class _OpeningFrame:
         return self._take(self._frame.hidden[:, :self._width])
 
     evidence = ModelCall.evidence
-
-    @cached_property
-    def observations(self):
-        # Compaction selects the same held fields that the prepass already read.
-        return tuple(value[self._rows, :self._width] for value in self._frame.observations)
-
-    observed_values = ModelCall.observed_values
+    observations = ModelCall.observations
 
     field_laws = ModelCall.field_laws
     soft_mask = ModelCall.soft_mask
@@ -506,7 +499,7 @@ def own_rollout(full, draws, documents, facts, probe=None):
                     del revision_records[owner][revision_lengths[owner]:]
         if not continuing:
             break
-        held = prepared.frame.observed_values if any(documents[owners[row]].fully_labelled for row in continuing) else None
+        held = process.state.values.tolist() if any(documents[owners[row]].fully_labelled for row in continuing) else None
         for row in continuing:
             owner = owners[row]
             inputs = prepared.count_inputs[row]
@@ -553,7 +546,7 @@ def _record_keep(results, documents, facts, trajectories, owners):
         index = torch.tensor(at, device=device)
         # The state the call drew from, every slot of the row.
         held = [[None if value < 0 else value for value in slot]
-                for slot in result.frame.observed_values[row][:len(result.drawn)]]
+                for slot in result.frame.state.values[row, :len(result.drawn)].tolist()]
         trajectories[owner].append(label_call(
             slots=[examples.slots[i][1] for i in at], inputs=examples.inputs[index],
             held=held, drawn=[examples.drawn[i] for i in at], offered=[examples.offered[i] for i in at],
@@ -731,7 +724,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         process.document_memory, historical_count, historical_labels = model.count.replay(process.count_history)
         pre = process.prepare_call()
     count_targets, beyond_capacity = [], []
-    held = pre.frame.observed_values
+    held = process.state.values.tolist()
     for row, (document, draw) in enumerate(zip(selected, draws, strict=True)):
         own = [[None if value < 0 else value for value in slot] for slot in held[row][:before[row]]]
         covered = covered_facts(own, facts[row], model.no_relation) if draw.own else len(draw.survivors)
@@ -765,7 +758,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         # A generated value is a prediction to revise: it stays in the neural state but only a
         # supplied value conditions the clean event of an own row (`supplied_condition`).
         supplied_only = frame.evidence(FieldState(state.values.masked_fill(~state.supplied, -1), state.supplied))
-        held = frame.observed_values
+        held = state.values.tolist()
         placements, targets, forward, variables, positive_fields, empties, forward_hidden = [], [], [], [], [], [], []
         for row, (document, draw, gold) in enumerate(zip(selected, draws, facts, strict=True)):
             if draw.own:
