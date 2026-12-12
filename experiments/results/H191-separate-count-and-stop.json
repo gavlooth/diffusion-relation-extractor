@@ -1,0 +1,62 @@
+{
+  "id": "H191-separate-count-and-stop",
+  "test_index": 0,
+  "tier": 2,
+  "verdict": "KILLED",
+  "reasons": [
+    "signature[0] tp: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+  ],
+  "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47",
+  "n_documents": 15,
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 20261106,
+    "confidence": 0.95,
+    "unit": "canonical_document",
+    "interval": "percentile",
+    "zero_denominator": 0
+  },
+  "signature": [
+    {
+      "metric": "tp",
+      "sources": [],
+      "direction": "up",
+      "control": 65,
+      "treatment": 62,
+      "point_estimate": -3,
+      "ci95": [
+        -15,
+        7
+      ],
+      "n_documents": 15,
+      "min_effect": 0,
+      "passed": false,
+      "reasons": [
+        "95% CI does not exclude zero in the predicted direction",
+        "predicted effect is below min_effect"
+      ]
+    }
+  ],
+  "guardrails": [],
+  "entry_commit": "53b938cd68043e2954a62603b84b0fef8cc90af1",
+  "entry_sha256": "fc75dd490c8c21dab3a5de0ca791bb699e3e0dfbc9a8e2542bd441c91e3bbfc2",
+  "report_inventory": {
+    "control": {
+      "sha256": "7eb0bce6ed4b762f522acd7b58bf198569fa393a9030d5a3de7c5c0412593b4c",
+      "evaluator_sha256": "8aa7479339239bd6a96eed4e2adf04903c97a6672a51d7a5efd47ac5e338efe8",
+      "model_sha256": "bf9b0e1454deca44b2cdfd0669c5d01f246fcc6d27b89b703cec8da74e8effaa",
+      "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47"
+    },
+    "treatment": {
+      "sha256": "5979fa46531d8c59834852821d6de13f0b02600ed8d16e434fec955971661ff2",
+      "evaluator_sha256": "8aa7479339239bd6a96eed4e2adf04903c97a6672a51d7a5efd47ac5e338efe8",
+      "model_sha256": "0a71d7f2e6407638fa84f82e13357e0b5f056ecf2a574eefd665311874678d8a",
+      "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47"
+    }
+  },
+  "reports": {
+    "control": "/home/christos/dre-scratch/port/h191/run/H191-separate-count-and-stop/test-0/control/report.json",
+    "treatment": "/home/christos/dre-scratch/port/h191/run/H191-separate-count-and-stop/test-0/treatment/report.json"
+  },
+  "decided_at": "2026-12-12T18:33:18.724Z"
+}
