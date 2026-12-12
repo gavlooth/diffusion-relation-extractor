@@ -1,8 +1,12 @@
 """Slot ownership and the soft state of each annotation field."""
 
 from dataclasses import dataclass
+from itertools import groupby
+from operator import itemgetter
 
 import torch
+
+from dre.head.pointer import POINTER_TILE_BYTES
 
 
 @dataclass(frozen=True)
@@ -327,28 +331,40 @@ class FieldState:
         inactive = source_values.new_zeros(batch, queries, 4)
         rank = int(source_values.shape[-1] ** 0.5 + 0.999999)
         endpoint_interactions = source_values.new_zeros(batch, queries, 4, rank)
-        aliases = support.alias
-        # One metadata transfer, not one GPU synchronization per hidden field.
-        entries = self.revealed[..., 1:].nonzero().tolist()
-        documents = self._layout.document_index.tolist()
-        counts = support.boundary_counts.tolist()
-        field_values = self.values.tolist()
-        for row, query, field in entries:
-            doc = documents[row][query]
-            count = counts[doc]
-            value = field_values[row][query][field + 1]
-            if value == count + 1:
-                inactive[row, query, field] = 1
-            elif value == count:
-                endpoint_token[row, query, field, tokens] = 1
-                endpoint_byte[row, query, field, 0] = 1
-            else:
-                hits = aliases[doc] == value
-                mass = hits.to(source_values.dtype) / hits.sum().clamp_min(1)
-                endpoint_token[row, query, field, :tokens] = mass.sum(-1)
-                endpoint_byte[row, query, field] = mass.sum(0)
-                endpoint_interactions[row, query, field] = torch.einsum(
-                    "tc,tr,cr->r", mass, source_values[row, :tokens, :rank], offset_features[:classes, :rank])
+        if support.boundary_counts.numel() == 0:
+            return relation, endpoint_token, endpoint_byte, inactive, endpoint_interactions
+
+        values = self.values[..., 1:]
+        documents = self._layout.document_index.clamp_min(0)
+        counts = support.boundary_counts[documents].unsqueeze(-1)
+        none = values == counts
+        endpoint_token[..., tokens] = none
+        endpoint_byte[..., 0] = none
+        inactive = (values == counts + 1).to(source_values.dtype)
+        entries = ((values >= 0) & (values < counts)).nonzero()
+        rows, slots, _ = entries.unbind(-1)
+        owned = torch.cat((entries, documents[rows, slots, None]), -1).tolist()
+        # Allow for the hit mask, its int64 count input, and masses before and after division.
+        bytes_per_alias = torch.bool.itemsize + torch.int64.itemsize + 2 * source_values.element_size()
+        bytes_per_endpoint = tokens * classes * bytes_per_alias
+        endpoints_per_tile = max(1, POINTER_TILE_BYTES // max(1, bytes_per_endpoint))
+        first = 0
+        for doc, group in groupby(owned, itemgetter(3)):
+            positions = list(group)
+            for start in range(0, len(positions), endpoints_per_tile):
+                active = positions[start:start + endpoints_per_tile]
+                last = first + len(active)
+                row, slot, field = entries[first:last].unbind(-1)
+                hits = support.alias[doc] == values[row, slot, field][:, None, None]
+                mass = hits.to(source_values.dtype) / hits.sum((1, 2), keepdim=True).clamp_min(1)
+                endpoint_token[row, slot, field, :tokens] = mass.sum(-1)
+                endpoint_byte[row, slot, field] = mass.sum(-2)
+                # Preserve the contraction and gradient accumulation order of each endpoint.
+                for probability, (row_at, slot_at, field_at, _) in zip(mass.unbind(), active, strict=True):
+                    endpoint_interactions[row_at, slot_at, field_at] = torch.einsum(
+                        "tc,tr,cr->r", probability, source_values[row_at, :tokens, :rank],
+                        offset_features[:classes, :rank])
+                first = last
         return relation, endpoint_token, endpoint_byte, inactive, endpoint_interactions
 
     def bind_layout(self, layout: SlotLayout):

@@ -133,6 +133,26 @@ def test_exact_alias_moments_and_none_differ_from_inactive():
     assert moments[0, 0, 1:].count_nonzero() == 0
 
 
+def test_revealed_endpoints_follow_document_ownership_in_interleaved_slots():
+    layout = BatchLayout.packed([[2, 2]], 4)
+    slots = SlotLayout.from_rows([[(1, 0), (0, 0), (1, 1)]], layout, slots_per_row=4)
+    support = SourceSupport.from_layout(layout, [[(0, 1), (1, 2), (0, 2), (2, 3)]], 3)
+    values = torch.arange(20, dtype=torch.double).reshape(1, 5, 4)
+    offsets = torch.arange(12, dtype=torch.double).reshape(3, 4)
+    fields = torch.tensor([[[1, 2, 4, 5, -1], [1, 1, 3, 4, -1], [1, 0, -1, -1, -1], [-1] * 5]])
+    state = FieldState(fields, torch.zeros_like(fields, dtype=torch.bool)).bind_layout(slots)
+
+    _, token, byte, inactive, moments = state.revealed_inputs(support, 3, 0, values, offsets)
+
+    assert token[0, :, 0].tolist() == [[0, 0, .5, .5, 0], [.5, .5, 0, 0, 0],
+                                       [0, 0, 1, 0, 0], [0, 0, 0, 0, 0]]
+    assert byte[0, :, 0].tolist() == [[.5, 0, .5], [.5, .5, 0], [1, 0, 0], [0, 0, 0]]
+    assert token[0, :, 1, -1].tolist() == [1, 1, 0, 0]
+    assert inactive[0, :, 2].tolist() == [1, 1, 0, 0]
+    assert torch.equal(moments[0, 0, 0],
+                       (values[0, 2, :2] * offsets[2, :2] + values[0, 3, :2] * offsets[0, :2]) / 2)
+
+
 def test_soft_evidence_preserves_positive_endpoint_mass_and_counts_presence_once():
     layout = BatchLayout.one_document_per_row([2], 2)
     slots = SlotLayout.from_rows([[(0, 0)]], layout)

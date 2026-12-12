@@ -17,6 +17,7 @@ from dre.layout import BatchLayout
 
 
 SUBJECT_START, SUBJECT_END, OBJECT_START, OBJECT_END = range(4)
+POINTER_TILE_BYTES = 32 * 1024 * 1024
 
 
 def position_features(positions: int, hidden: int, dtype=torch.float32, device=None) -> torch.Tensor:
@@ -54,7 +55,7 @@ def _expected_start_bytes(token_weights: torch.Tensor, byte_query: torch.Tensor,
     batch, slots, tokens = token_weights.shape
     classes = byte_query.shape[-1]
     # Rust's 32 MiB execution tile limits each probability array, not the model's legal support.
-    tile = max(1, (32 * 1024 * 1024) // max(1, batch * slots * classes * token_weights.element_size()))
+    tile = max(1, POINTER_TILE_BYTES // max(1, batch * slots * classes * token_weights.element_size()))
     offset_mass = token_weights.new_zeros(batch, slots, classes)
     for first in range(0, tokens, tile):
         last = min(first + tile, tokens)
