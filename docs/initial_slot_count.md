@@ -1,6 +1,6 @@
 # Let the count network choose the initial slots
 
-Proposed design · [H188 frozen comparison](../experiments/ledger/H188-initial-slot-count.json) · [Current behavior](references/level_clock_and_stop.md)
+Implemented in `743ff217` · [H188 results and costs](../experiments/results/H188-initial-slot-count.md) · [Current behavior](references/level_clock_and_stop.md)
 
 **When a document has no slots, open the most probable number of missing
 facts. Once it has slots, let the trained action network choose whether to
@@ -111,7 +111,7 @@ needed. Use a separate output directory for any later training comparison.
 | [objective.py](../dre/train/objective.py#L413) lines 413–448, 451–530 and 709–762 | The probe injects zero separately. Forward survivors can exist at call zero. Complete labels supervise count history and current state before the scoring resize. |
 | [labels_clock.py](../dre/train/labels_clock.py#L196) lines 196–263 and [objective.py](../dre/train/objective.py#L307) lines 307–323 | Active and parked comparisons can use an earlier natural finish. The loss replays memory with gradient and keeps the count law detached. |
 
-## Evidence required before changing training
+## Original verification plan
 
 **First measure cost.** Use the [H185 production shapes](../experiments/results/H185-joint-opening-actions.md)
 for forward and backward timing, then replay complete updates on the
