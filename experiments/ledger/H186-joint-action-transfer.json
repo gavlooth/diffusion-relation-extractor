@@ -1,0 +1,79 @@
+{
+  "id": "H186-joint-action-transfer",
+  "created": "2026-12-12T11:09:46Z",
+  "status": "registered",
+  "claim": "At transfer, the H185 residuals and opening-dependent clock inputs start at zero. The initial policy should preserve the old discrete trajectories and first and last quality on all 15 documents. Predicted F1 change is zero. Improved F1 after adaptation remains an open question.",
+  "mechanism": "Check c6aa327d and d7aca0d8 on the same saved weights before either arm learns. The mode value inherits the old signed advantage. Other continuation scores subtract the gap to the posterior mode. A zero clock projection leaves the previous level unchanged. Finish precedence, required first positive opening and machine limit must agree.",
+  "code_facts": [
+    "dre/head/actions.py:18–60 scores counts through remaining space from shared memory and detached inventory probabilities. dre/head/clock.py:14–36 reads log(1 + openings). dre/model.py:210–252 maps the old readout weights into the new score.",
+    "dre/extract/reverse.py:159–186 builds the actual slot openings and computes the next level. dre/extract/run.py:315–415 scores the first, settled and terminal answers and records the per-trajectory decisions."
+  ],
+  "cost_first": "H185 already measured production-size readout cost before construction. Run H185 hard update replays before this frozen comparison. Record GPU peak, wall time and trajectory lengths on both builds. A failed transfer blocks replacement.",
+  "design": "Use the stopped next_step 13007 checkpoint, maximally 256 slots and 320 calls as in production, saved sampling seed, four trajectories per document, proposed entity mode, FP32 on the same GPU, the H184 ordered full roster and the same trusted inventory. Run each arm once. Compare per-document, per-trajectory and per-call discrete draws including paired pointer values in slot order, opening and commitment counts, accepted revision counts, termination, first and last pooled answers and settled answers when present. Record the first difference. Check identical gold target identities and denominators, report first and terminal F1 and fixed and rematched log likelihood, and the change after growth ends. No document, failure or ceiling may be silently dropped.",
+  "interpretation": "The test overrides the directional F1 signature with guardrails only because transfer predicts equality. The statistical verdict detects a clear regression. Exact trace equality is a separate deterministic check required to report observed parity. A mismatch warrants diagnosis and same-build replay. A passing result says nothing about the direction of later learning.",
+  "confounders": [
+    "One checkpoint, one device and one draw stream per document cannot establish general equivalence. Small FP differences may change discrete samples.",
+    "Single-arm timings include cache and system variation. Do not infer trained quality or a speed advantage from this comparison."
+  ],
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "f1",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "tp",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "fp",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 8,
+      "signature": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h186-measure/old.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h186-measure/new.json"
+      },
+      "differs": [
+        "evaluator"
+      ],
+      "report_identities": {
+        "control": {
+          "model_sha256": "ead45ff42b76ecb3fdfcb751183b26a33c414c35faa31708b68438bc4402d3cd",
+          "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47",
+          "evaluator_sha256": "628d3b60f53dcd12684fa61358fc64e75fb94627287d757c85d52018a9c150cc"
+        },
+        "treatment": {
+          "model_sha256": "ead45ff42b76ecb3fdfcb751183b26a33c414c35faa31708b68438bc4402d3cd",
+          "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47",
+          "evaluator_sha256": "87b3ccd62d3bcdf4af3b7d15ee8f7597526bfb264ad009a4313e2c6841697aef"
+        }
+      }
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification review incorporated. Separate exact ordered trajectory and readout comparisons from the guardrail verdict. Pin both evaluators, roster and model. Keep update cost and gradient checks separate from judgments about quality after learning."
+  },
+  "decision": null,
+  "additional_cost_checks": "After the frozen comparison, measure isolated complete optimizer updates for both builds from the same stopped state. Use the actual next batch 13007 (36 documents, records SHA256 b0557ee2a1d2550719107368a2a86900691d8a2efc7c6ad3efa37e097f88e8b2) and the first upcoming batch with a comparison scheduled on call index zero, 13041 (35 documents, records SHA256 90465b3b0695ca772a053e346dd043429883ea67b404913008b23344b104b59c). Replay the latter directly with its own step and draw keys, skipping all intervening updates. Compare document identities, RNG, chosen calls, extra rollouts, timings, peak and gradient flow. No production writes or F1 conclusion from these cost checks."
+}
