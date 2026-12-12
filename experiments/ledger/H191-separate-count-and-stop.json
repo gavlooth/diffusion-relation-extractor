@@ -1,0 +1,46 @@
+{
+  "id": "H191-separate-count-and-stop",
+  "created": "2026-12-12T18:20:00Z",
+  "status": "registered",
+  "claim": "At the paused 13175 checkpoint, the earlier Python rule of accepting the count mode whenever the stop readout continues should recover tens of correct facts on the 15 full validation documents if the joint decision is still suppressing useful growth.",
+  "mechanism": "Use the transferred separate mode and stop rule with 13175 shared weights. Both arms keep H188 on empty rows. In dre/head/actions.py:28-60 the uncorrected advantage is common to all counts, and the law term peaks at its mode. In dre/model.py:210-248 the native earlier checkpoint transfer zeros posterior_lift, count_coefficients, local_coefficients and level_clock.opening_lift. This returns the earlier readout and clock equations. dre/extract/reverse.py:159-186 selects counts before the clock. The matched transfer at H186 establishes equivalence on the old checkpoint.",
+  "cost_first": "No training or model build. H187 and H188 stored 13076 outputs show the projections reset had 144 vs 70 correct but 344 vs 94 false. Last full validation took 217 seconds. Use the same evaluator with serialized frozen GPU runs during the existing safety stop. Limit setup, runs and scoring together to 20 minutes.",
+  "design": "Use 13175, evaluator 743ff217, full H184 roster, supplied trusted labels, 4 standard draws, packing and 256 slot and 320 call machine limits from the same checkpoint. Compare all prepared parameters exactly outside the 10 action projections and two clock lift tensors. Require zeroed consumers including biases. Keep action readout, all shared memory and count, circuit and encoder tensors. Check equal initial counts and compare levels. Report pooled initial and final TP/FP/FN, F1, fixed and rematched gold likelihood, calls, added slots, exits, timing and memory. Report natural vs forced, finish vs zero vs positive openings on common current states. Separately rescore the 13087 actions on these states to distinguish changes in the shared score from changes in the count-specific terms. That observational comparison is separate from the two actual trajectory outcomes.",
+  "interpretation": "Require a paired positive interval on terminal TP for the directional verdict. Reject incomplete evaluation. Only attribute gains to greater growth if the openings also rise. Quality, precision, likelihood, refinement and cost determine interpretation. No deployment decision.",
+  "confounders": [
+    "The trained shared readouts can drift. These two arms isolate an architecture effect at the same weights, not a reconstruction of historical training.",
+    "Clock input also changes. First levels and later stochastic draws can diverge even with equal starting counts.",
+    "Same-state diagnostics are conditional on current occupancy and give longer trajectories more weight."
+  ],
+  "signature": [
+    {
+      "metric": "tp",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 18,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h191/current.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h191/separate.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification review incorporated exact transferred layout, consumer zeros, unchanged readouts and tensors, actual births and terminal categories, first level changes, coverage and clock confounding."
+  },
+  "decision": null
+}
