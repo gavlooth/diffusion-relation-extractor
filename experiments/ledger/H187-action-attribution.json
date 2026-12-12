@@ -10,6 +10,11 @@
   "cost_first": "H186 full GPU evaluation took 63.90 s and 6.649 GB. Reuse its original checkpoint report. One checkpointed pause, stop within the experiment time limit. No training changes.",
   "design": "Use the same 15 H184 validation records, trusted inventory, seed and four trajectories with 256 slots and 320 calls. Use 13076 for all weights except actions.* in the treatment. Migrate 13007 ead45ff42b76ecb3fdfcb751183b26a33c414c35faa31708b68438bc4402d3cd via the deployed loader. Record replaced keys and actual serialized model hashes. Report assignments, exits, first and last quality, settled quality, fixed and rematched likelihood, predicted counts and executed choices. Diagnostic comparisons separately restore count including memory, clock, keep, chain circuit, remaining parameters and joint count plus actions. Split inherited readout and new residuals where time allows. Use paired document intervals. Partial or failed runs are unavailable. Check identical unselected tensors by construction, verify donor key inventory and matching evaluator settings, retain per-trajectory random keys.",
   "interpretation": "Only the action reset has a directional verdict. Reject this rescue if the paired 95% F1 interval includes zero or favors current. Other contrasts are exploratory and effects can interact. This identifies sensitivity at 13076. Historical snapshots bracketing the drop are unavailable. A rescue cannot date the onset, establish training causality or justify deploying a hybrid.",
+  "confounders": [
+    "The action network consumes the count network's shared memory. Swapped parameters may interact with that memory.",
+    "The available donor predates the peak. The comparison measures rescue at one checkpoint and cannot determine the timing of the change.",
+    "Changed slot counts affect future draws and the likelihood denominator. Keep document seeds fixed and report paired coverage."
+  ],
   "signature": [
     {
       "metric": "f1",
