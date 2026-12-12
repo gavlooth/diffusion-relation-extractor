@@ -17,6 +17,10 @@ class OpeningDecision:
     next_level: float
 
 
+def can_finish_now(existing_slots: int, decision: OpeningDecision) -> bool:
+    """A positive count needs slots before the circuit can choose facts or EMPTY."""
+    return existing_slots > 0 or decision.openings == 0
+
 
 @dataclass(frozen=True)
 class SlotBirthPlan:
@@ -29,9 +33,9 @@ class SlotBirthPlan:
 
 def slot_birth_plan(*, existing_slots: int, decision: OpeningDecision, last: bool, at_call_cap: bool) -> SlotBirthPlan:
     # Natural final calls open nothing. A ceiling call uses the learned ordinary count.
-    cap_terminal = at_call_cap and not last
-    count = 0 if last else decision.openings
-    return SlotBirthPlan(existing_slots, count, decision.next_level, last or at_call_cap, cap_terminal)
+    finish = last and can_finish_now(existing_slots, decision)
+    return SlotBirthPlan(existing_slots, 0 if finish else decision.openings, decision.next_level,
+                         finish or at_call_cap, at_call_cap and not finish)
 
 
 @dataclass(frozen=True)

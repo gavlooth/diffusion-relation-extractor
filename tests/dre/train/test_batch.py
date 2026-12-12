@@ -336,6 +336,40 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
         assert result == reference
 
 
+@pytest.mark.parametrize("choices", [[], [1]])
+@torch.no_grad()
+def test_own_rollout_skips_stop_probe_selected_before_positive_opening(monkeypatch, choices):
+    from dre.head.count import DocumentCountKey
+    from dre.head.rules import slot_birth_plan
+    from dre.train import objective
+
+    found = model().eval()
+    documents = [document("abcd")]
+    encoded, _, _, offsets, boundaries = encode_microbatch(
+        found, documents, Microbatch(((0,),), 8, 3, False), torch.randn(3, 4), 0, lambda _: nullcontext())
+    process = objective.ReverseProcess(found, encoded, [DocumentCountKey(None, None, 1.)], [11],
+                                       [{0, 1, 2}], 3, 3, offsets, boundaries)
+    original_prepare = objective.ReverseProcess.prepare_call
+
+    def prepare(process):
+        pre = original_prepare(process)
+        count = process.counts[0]
+        decision = replace(pre.decisions[0], openings=int(count == 0))
+        birth = slot_birth_plan(existing_slots=count, decision=decision, last=True,
+                                at_call_cap=process.calls[0] + 1 == process.max_calls)
+        return replace(pre, decisions=[decision], births=[birth])
+
+    monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
+    monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: list(choices))
+    probe = objective.StopProbe(0, 0)
+    draws = [SimpleNamespace(own=True, key=11)]
+    facts = [gold_facts(documents[0], encoded.support, 0)]
+    objective.own_rollout(process, draws, documents, facts, probe)
+    assert process.calls == [len(choices)]
+    assert process.counts == [len(choices)]
+    assert probe.call == 0 and probe.finish is None and probe.continued is None
+
+
 def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monkeypatch):
     from dre.head.count import CountRecord, count_target
     from dre.train import objective
@@ -678,11 +712,14 @@ def test_no_count_clock_or_stop_labels_leave_their_adam_state_unchanged(monkeypa
     schema, = found.config["output_schemas"]
     schema.update(labels=ontology["labels"], label_mapping={label: label for label in ontology["labels"]})
     training = trainer(found, own=1.)
+    # Give the stop head an eligible comparison after the first opening.
+    monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: [1] if cap > 1 else [])
     monkeypatch.setattr(objective, "_select_stop_probe",
                         lambda docs, order, draws, options, step, seed:
-                        objective.StopProbe(0, 0) if options["max_calls"] >= 2 else None)
+                        objective.StopProbe(0, 1) if options["max_calls"] > 2 else None)
     documents = [document("abcdef", facts=((0, 1, 1), (1, 2, 2)))]
-    training.update(documents)
+    first, = training.update(documents)["microbatches"]
+    assert first["stop_labelled"] == 1
     parameters = [found.level_clock.readout.output.weight, found.trajectory_stop.readout.output.weight,
                   found.count.count_readout_output.weight, found.count.document_memory.initial_state]
     before = [(parameter.detach().clone(), training.neural.state[parameter]["step"].clone())

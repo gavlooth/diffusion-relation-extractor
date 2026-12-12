@@ -9,7 +9,7 @@ import torch
 
 from dre.extract.readout import f1, step_summary
 from dre.head.count import CountRecord
-from dre.head.rules import slot_birth_plan
+from dre.head.rules import can_finish_now, slot_birth_plan
 from dre.train.targets import placed_facts
 
 
@@ -148,8 +148,15 @@ def _terminal_step(step):
     return step
 
 
+def _can_compare_stop(process, prepared, row):
+    return (process.calls[row] + 1 < process.max_calls
+            and can_finish_now(process.counts[row], prepared.decisions[row]))
+
+
 def finish_now(process, prepared):
     """Terminal counterfactual on one row, leaving its RNG and ordinary state untouched."""
+    if not _can_compare_stop(process, prepared, 0):
+        raise ValueError("the stop probe requires a natural stop and another available call")
     finished = copy(process)
     # apply_openings can revise in place in retry memory; the held/soft state itself
     # is replaced. Terminal refine has no keep decisions and never mutates keep memory.
@@ -236,14 +243,22 @@ class StopProbe:
     continued: object = None
     reused_calls: int = 0
 
+    def should_begin(self, process, prepared, row):
+        call = process.calls[row]
+        selected = call == self.call
+        earlier_stop = call < self.call and prepared.births[row].last
+        return (self.finish is None and (selected or earlier_stop)
+                and _can_compare_stop(process, prepared, row))
+
     def begin(self, process, prepared):
         self.started = perf_counter()
+        self.finish = finish_now(process, prepared)
+        self.call = process.calls[0]
         self.forced = prepared.births[0].last
         self.history = [replace(record, target=None) for record in process.count_history[0]]
         self.history.append(CountRecord.capture(prepared.count_inputs[0], None))
         self.scalars = prepared.decision_scalars
         self.suffix = StopSuffix(_held(process, 0))
-        self.finish = finish_now(process, prepared)
 
     def complete(self, process, prepared):
         self.continued = finish_suffix(process, prepared, self.suffix,

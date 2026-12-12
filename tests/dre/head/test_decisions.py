@@ -193,10 +193,18 @@ def test_feature_transforms_and_executed_newborn_interval():
     assert len(scalars) == 13 and scalars[11] == .5
 
 
-def test_last_call_and_ceiling_are_distinct_and_retry_requires_real_improvement():
+@pytest.mark.parametrize("at_cap", [False, True])
+def test_positive_count_reaches_the_circuit_before_stop(at_cap):
     decision = OpeningDecision(3., 3, .5)
-    assert slot_birth_plan(existing_slots=0, decision=decision, last=False, at_call_cap=True).newborn_count == 3
-    assert slot_birth_plan(existing_slots=0, decision=decision, last=True, at_call_cap=True).newborn_count == 0
+    plan = slot_birth_plan(existing_slots=0, decision=decision, last=True, at_call_cap=at_cap)
+    assert plan.newborn_count == decision.openings
+    assert plan.last == plan.cap_terminal == at_cap
+    for existing, proposal in [(1, decision), (0, OpeningDecision(.1, 0, .5))]:
+        stopped = slot_birth_plan(existing_slots=existing, decision=proposal, last=True, at_call_cap=at_cap)
+        assert stopped.last and not stopped.cap_terminal and stopped.newborn_count == 0
+
+
+def test_retry_requires_real_improvement():
     assert accepts_retry(old_log_probability=-math.inf, proposed_log_probability=-2, same_event=False, log_normaliser=-3, slots=2)
     assert not accepts_retry(old_log_probability=-2, proposed_log_probability=-2+1e-8, same_event=False, log_normaliser=-3, slots=2)
 

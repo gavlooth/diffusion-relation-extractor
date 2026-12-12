@@ -22,9 +22,16 @@ and strictly smaller than the current level. Levels use FP64, including the
 count posterior. Projection reserves a positive representable successor for
 every remaining machine call, even when the sigmoid saturates.
 The stop head predicts by how much another ordinary call is expected to change
-the finished answer's F1. It finishes when the prediction is zero or negative:
-at equal expected quality the shorter route wins (D10). The operational call
-ceiling remains independent and retains its separate exit and opening rule.
+the finished answer's F1. A zero or negative prediction finishes the trajectory
+when slots exist or the count proposal is zero. At equal expected quality the
+shorter available route wins (D10).
+
+The task has an unknown number of facts, so the circuit starts with no slots.
+When that state receives a positive count, the proposed slots must reach the
+circuit before a natural stop can end the trajectory. The circuit can still
+choose EMPTY for every slot (D8). A machine limit reached on that opening
+uses the existing call-cap completion. Once slots exist, later count proposals
+cannot prevent the learned stop. Training and extraction share this rule (D6).
 
 ## Forward-equivalent clock
 
@@ -51,7 +58,10 @@ Only a trusted complete inventory, including an explicitly empty one, can
 supply a stop label. First pick an own-trajectory call without inspecting its
 future. Each selected document draws one index from the nested retention
 candidates plus the initial call, excluding the last machine call. If the
-policy wants to stop sooner, probe that decision before drawing its answer.
+policy takes a natural stop sooner, probe that decision before drawing its
+answer. If the selected state has no slots and a positive proposal, finishing
+is unavailable. Skip that comparison without moving it to a later call. A
+call at the machine limit may complete a continuation but cannot start a probe.
 The retention sampler still attaches its own uniformly chosen realized call
 for the denoiser; that later choice has probability \(1/L\) on a trajectory
 of length \(L\) and does not decide which stop returns are used.
@@ -116,6 +126,13 @@ updates would project 38.41 seconds/update. The samples came from the earlier
 build. Current marginal cost and the worst shape remain unmeasured. One probe
 can execute up to \(1+T C\) calls before reuse, with \(T\) extraction
 trajectories and call cap \(C\). See the [H182 result](../../experiments/results/H182-stop-probe-gpu-budget.md).
+
+## History — stopping before the first opening
+
+The previous rule allowed any nonpositive advantage to end the trajectory,
+even before a positive count had reached the circuit. At step 12965 it
+suppressed all 60 first openings on the 15 full validation documents.
+See the [H184 comparison](../../experiments/results/H184-open-before-natural-stop.md).
 
 ## History — CPU timing projection
 

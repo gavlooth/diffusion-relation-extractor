@@ -243,9 +243,36 @@ def test_finish_now_does_not_advance_the_original_trajectory():
     assert torch.equal(process.generators[0].get_state(), key)
 
 
+@pytest.mark.parametrize(
+    "call, selected, existing, openings, stop, expected",
+    [
+        (0, 0, 0, 1, False, False),
+        (0, 0, 0, 0, True, True),
+        (1, 1, 1, 1, False, True),
+        (1, 2, 1, 1, True, True),
+        (1, 2, 1, 1, False, False),
+        (1, 0, 1, 1, True, False),
+        (3, 3, 1, 1, False, False),
+        (3, 3, 1, 1, True, False),
+    ],
+)
+def test_stop_probe_starts_only_where_both_actions_are_available(
+    call, selected, existing, openings, stop, expected,
+):
+    process = SimpleNamespace(calls=[call], counts=[existing], max_calls=4)
+    decision = OpeningDecision(float(openings), openings, .5)
+    birth = slot_birth_plan(existing_slots=existing, decision=decision, last=stop, at_call_cap=call == 3)
+    prepared = SimpleNamespace(decisions=[decision], births=[birth])
+    probe = StopProbe(0, selected)
+    assert probe.should_begin(process, prepared, 0) == expected
+
+
 def test_stop_loss_fits_the_signed_size_of_the_terminal_change():
+    from dre.train.objective import _resized
+
     model, process = small_process(13)
     process.max_calls = 3
+    _resized(process, [1])
     probe = StopProbe(0, 0)
     with torch.no_grad():
         model.trajectory_stop.readout.output.weight.zero_()
@@ -276,16 +303,20 @@ def test_shared_reverse_call_reads_the_learned_clock_and_last_call_choice():
         model.level_clock.readout.output.bias.fill_(math.log(3))
         model.trajectory_stop.readout.output.weight.zero_()
         model.trajectory_stop.readout.output.bias.fill_(1)
+        first = process.step()[0]
+        assert not first.births.last
+        assert len(first.drawn) == first.decision.openings > 0
+        assert first.decision.next_level == pytest.approx(.25)
         finish = process.prepare_call()
         assert finish.births[0].last and finish.births[0].newborn_count == 0
-        assert finish.decisions[0].next_level == pytest.approx(.25)
+        assert finish.decisions[0].next_level == pytest.approx(.25 ** 2)
         model.trajectory_stop.readout.output.bias.zero_()
         assert process.prepare_call().births[0].last
         model.trajectory_stop.readout.output.bias.fill_(-1)
         ordinary = process.prepare_call()
         assert not ordinary.births[0].last
-        assert ordinary.decisions[0].next_level == pytest.approx(.25)
-    assert process.calls == [0] and process.levels == [1.]
+        assert ordinary.decisions[0].next_level == pytest.approx(.25 ** 2)
+    assert process.calls == [1] and process.levels == pytest.approx([.25])
 
 
 def test_saturated_clock_keeps_a_strict_grid_through_the_machine_call_allowance():

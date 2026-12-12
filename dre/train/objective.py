@@ -431,9 +431,8 @@ def own_rollout(full, draws, documents, facts, probe=None):
     uniform choice uses only smaller indices. The largest choice the trajectory actually
     reaches is therefore uniform over its calls. Walk the candidates in ascending order,
     saving only the latest; after the largest choice there is no need to run farther.
-    The independent stop probe can use any reached candidate, including zero,
-    regardless of which candidate ultimately becomes the attached state. If the
-    policy wants to finish earlier, probe that decision before drawing its answer.
+    The independent stop probe compares actions at its selected call or an earlier
+    natural stop, provided both actions are available there.
     """
     rows = range(full.rows)
     candidates = [_own_call_candidates(draw.key, full.max_calls) if draw.own else [] for draw in draws]
@@ -463,9 +462,10 @@ def own_rollout(full, draws, documents, facts, probe=None):
                 # Retention cuts off at this state, not the policy. Start only
                 # the missing suffix from the exact parked RNG and memory.
                 own, pre = _probe_call(process, row)
-                if probe.finish is None:
+                if probe.should_begin(own, pre, 0):
                     probe.begin(own, pre)
-                probe.complete(own, pre)
+                if probe.finish is not None:
+                    probe.complete(own, pre)
         if selected:
             _save_rollout_rows(full, process, owners, selected)
         if not active:
@@ -477,11 +477,8 @@ def own_rollout(full, draws, documents, facts, probe=None):
         prepared = process.prepare_call()
         if probe is not None and probe.continued is None and probe.owner in owners:
             row = owners.index(probe.owner)
-            at_probe = process.calls[row] == probe.call
+            at_probe = probe.should_begin(process, prepared, row)
             last = prepared.births[row].last
-            if last and probe.finish is None and process.calls[row] + 2 <= process.max_calls:
-                probe.call = process.calls[row]
-                at_probe = True
             if at_probe or probe.finish is not None and last:
                 own, pre = _probe_call(process, row, prepared)
                 if at_probe:
