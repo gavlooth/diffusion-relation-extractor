@@ -373,9 +373,9 @@ def training(args, model, tokenizer, options, checkpoint, out):
                     yield
 
         @wraps(refine)
-        def count_calls(process, frame, prepared):
+        def count_calls(process, frame, prepared, **options):
             nonlocal completed, profiled_calls, pause_started
-            found = refine(process, frame, prepared)
+            found = refine(process, frame, prepared, **options)
             if own:
                 completed += 1
                 if measured.active:

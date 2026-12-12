@@ -85,7 +85,7 @@ def test_last_draw_never_changes_a_held_or_supplied_field_and_completes_hidden_f
         prepared = process.prepare_call()
         process.accepted_revisions = [0]
         content = model.denoise(process.encoded, process.state, process.slots, process.legal)
-        result = process.refine(content, prepared)[0]
+        (result,), _ = process.refine(content, prepared, read_facts=True)
     assert torch.equal(process.state.values[before >= 0], before[before >= 0])
     assert (process.state.values >= 0).all()
     assert result.births.last
@@ -105,7 +105,9 @@ def test_ordinary_keep_commits_a_due_role_as_one_proposal(role, start):
     model.keep.decision_output.bias.fill_(-1)
     model.keep.decision_output.bias[role] = 1
     model.keep.set_check_output.bias.fill_(1)
-    result = process.step()[0]
+    prepared = process.prepare_call()
+    process.apply_openings(prepared)
+    (result,), own = process.refine(process.content_frame(), prepared, read_facts=True, label_rows=(0,))
     assert not result.births.last
     assert result.drawn[0][0] == 1
     assert process.state.values[0, 0, start:start + 2].tolist() == result.drawn[0][start:start + 2]
@@ -114,7 +116,6 @@ def test_ordinary_keep_commits_a_due_role_as_one_proposal(role, start):
 
     # Check the feature law by sweeping the whole circuit under canonical
     # start and pair events, not by comparing two slot-query implementations.
-    own = result.keep
     evidence = result.condition[0].copy()
     base = condition_pass(result.frame.circuit, result.condition).forward.log_evidence[0]
     points = process.encoded.boundary_points[0]
@@ -150,7 +151,7 @@ def test_ordinary_keep_waits_after_a_start_replacement_or_pair_release(release_p
     process.state = FieldState(replacement, supplied)
     process.accepted_revisions = [1]
     frame = model.denoise(process.encoded, process.state, process.slots, process.legal)
-    result = process.refine(frame, prepared)[0]
+    (result,), _ = process.refine(frame, prepared, read_facts=True)
     assert result.drawn[0][0] == 1
     torch.testing.assert_close(process.state.values, replacement)
     assert process.step()[0].births.last
@@ -212,8 +213,17 @@ def test_fixed_transition_products_preserve_own_rollout_and_terminal_draws(monke
         original.setattr(Transfer, "_table", raw_table)
         own_rollout(reference, draws, documents, [[]])
         expected = reference.step()[0]
+    instances = []
+    initialize = Transfer.__init__
+
+    def remember(self, *args, **kwargs):
+        initialize(self, *args, **kwargs)
+        instances.append(self)
+
+    monkeypatch.setattr(Transfer, "__init__", remember)
     own_rollout(process, draws, documents, [[]])
     actual = process.step()[0]
+    assert len(instances) == 1
     assert process.calls == reference.calls == [3]
     assert actual.drawn == expected.drawn
     assert actual.scores == expected.scores
@@ -224,6 +234,51 @@ def test_fixed_transition_products_preserve_own_rollout_and_terminal_draws(monke
     for item in fields(process.state.soft):
         torch.testing.assert_close(getattr(process.state.soft, item.name),
                                    getattr(reference.state.soft, item.name), atol=0, rtol=0)
+
+
+@torch.no_grad()
+def test_training_refinement_omits_fact_scores_without_changing_the_reverse_call(monkeypatch):
+    from copy import deepcopy
+    from dataclasses import fields
+
+    from dre.extract import reverse
+    from dre.train.objective import _resized
+
+    model, process = small_process(7)
+    process.max_calls = 2
+    _resized(process, [2])
+    model.trajectory_stop.readout.output.weight.zero_()
+    model.trajectory_stop.readout.output.bias.fill_(-1)
+    process.state.values[0] = torch.tensor([[1, 0, 1, 2, 3], [1, -1, -1, 2, 3]])
+    process.state.supplied[0] = process.state.values[0] >= 0
+    reference = deepcopy(process)
+    queried = []
+
+    def count(pass_, queries):
+        queried.extend(query.slot for row in queries for query in row)
+        return slot_queries(pass_, queries)
+
+    monkeypatch.setattr(reverse, "slot_queries", count)
+    expected = reference.step()[0]
+    assert 0 in queried and expected.scores[0] > 0
+    original_queries = len(queried)
+    queried.clear()
+
+    prepared = process.prepare_call()
+    process.apply_openings(prepared)
+    results, examples = process.refine(process.content_frame(), prepared, label_rows=(0,))
+
+    assert results is None and 0 not in queried and 0 < len(queried) < original_queries
+    assert examples.slots == [(0, 1)]
+    assert examples.drawn[0] == expected.drawn[1]
+    assert process.previous_actions == reference.previous_actions
+    assert torch.equal(process.generators[0].get_state(), reference.generators[0].get_state())
+    for own, old in ((process.state.values, reference.state.values), (process.keep_memory, reference.keep_memory),
+                     (process.keep_decisions, reference.keep_decisions), (process.retry_values, reference.retry_values)):
+        torch.testing.assert_close(own, old, rtol=0, atol=0)
+    for item in fields(process.state.soft):
+        torch.testing.assert_close(getattr(process.state.soft, item.name),
+                                   getattr(reference.state.soft, item.name), rtol=0, atol=0)
 
 
 def test_both_feedback_calls_record_the_key_and_whether_the_start_was_sampled():
@@ -237,7 +292,7 @@ def test_both_feedback_calls_record_the_key_and_whether_the_start_was_sampled():
         process.apply_openings(prepared)
         frame = process.content_frame()
         opening = frame.state.soft
-        result = process.refine(frame, prepared)[0]
+        (result,), _ = process.refine(frame, prepared, read_facts=True)
     assert opening.end_key[0, 0, 0] == 0
     assert opening.end_key[0, 0, 1] >= 0
     assert opening.end_estimated[0, 0].tolist() == [False, True]
@@ -255,7 +310,7 @@ def test_each_output_score_is_the_same_circuits_exact_fact_probability():
         prepared = process.prepare_call()
         process.accepted_revisions = [0]
         frame = model.denoise(process.encoded, process.state, process.slots, process.legal)
-        result = process.refine(frame, prepared)[0]
+        (result,), _ = process.refine(frame, prepared, read_facts=True)
         pass_ = condition_pass(frame.circuit, frame.evidence())
         target = [Values((result.drawn[0][0],)), *frame.evidence()[0].fields[0][1:]]
         query = SlotQuery(0, target, frame.evidence()[0].fields[0])
@@ -285,10 +340,11 @@ def test_sampled_fact_score_rejects_bad_mass_but_allows_partition_roundoff(monke
         process.accepted_revisions = [0]
         frame = model.denoise(process.encoded, process.state, process.slots, process.legal)
         if value == 5e-7:
-            assert process.refine(frame, prepared)[0].scores == [1.]
+            (result,), _ = process.refine(frame, prepared, read_facts=True)
+            assert result.scores == [1.]
         else:
             with pytest.raises(ValueError, match="invalid canonical"):
-                process.refine(frame, prepared)
+                process.refine(frame, prepared, read_facts=True)
 
 
 @pytest.mark.parametrize(("evidence", "condition"), [(torch.inf, 0), (torch.nan, 0), (.1, 0), (0, -torch.inf), (-torch.inf, 0)])

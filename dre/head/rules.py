@@ -83,7 +83,7 @@ class RetryResult:
 
 
 @torch.no_grad()
-def retry_held_values(call, evidence, selected, uniforms, source=None):
+def retry_held_values(call, evidence, selected, uniforms, source=None, *, transfer=None):
     """Compare one old/new canonical event per document under its one released condition."""
     reduced, active = list(evidence), []
     for row, scope in enumerate(selected):
@@ -95,7 +95,7 @@ def retry_held_values(call, evidence, selected, uniforms, source=None):
             active.append(row)
     if not active:
         return [None] * call.documents, None
-    pass_ = condition_pass(call, reduced)
+    pass_ = condition_pass(call, reduced, transfer=transfer)
     if source is None:
         source = ProposalSource(None if call.canonical_alias is None else call.canonical_alias.cpu())
     draws = sample_listed(pass_, uniforms, source, call.slots)

@@ -118,6 +118,33 @@ def model():
     return found
 
 
+def observe_draws(monkeypatch, refine, observe):
+    """Report each continuing row's drawn proposals, committed fields and accepted revisions of a call."""
+    from dre.extract import reverse
+
+    original = reverse.sample_listed
+
+    def run(process, *args, **kwargs):
+        drawn = []
+
+        def capture(*arguments):
+            proposals = original(*arguments)
+            drawn.extend(proposals.host)
+            return proposals
+
+        before = list(process.done)
+        with monkeypatch.context() as sample:
+            sample.setattr(reverse, "sample_listed", capture)
+            result = refine(process, *args, **kwargs)
+        for row, values in enumerate(drawn):
+            if not before[row]:
+                observe(process.seeds[row], process.calls[row], values[:process.counts[row]],
+                        *process.previous_actions[row][1:])
+        return result
+
+    return run
+
+
 def terms(objective):
     return {name: getattr(objective.terms, name).detach() for name in
             ("content", "forward_hidden", "forward_extra", "count", "linker", "role_argument")}
@@ -253,9 +280,9 @@ def test_compacted_exposure_uses_the_surviving_rows_relation_domain(monkeypatch)
         return replace(pre, births=[replace(birth, last=row == 0, newborn_count=0)
                                     for row, birth in enumerate(pre.births)])
 
-    def observe_draw(self, frame, prepared):
+    def observe_draw(self, frame, prepared, **kwargs):
         observed.append(torch.isfinite(frame.circuit.potentials[0]).tolist())
-        return refine(self, frame, prepared)
+        return refine(self, frame, prepared, **kwargs)
 
     monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: [1])
     monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare_uneven)
@@ -285,15 +312,12 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
                   for birth, count, key, call in zip(pre.births, process.counts, process.seeds, process.calls, strict=True)]
         return replace(pre, births=births)
 
-    def refine(process, *args):
-        results = original_refine(process, *args)
-        history.extend((result.drawn, result.committed, result.accepted_revisions)
-                       for key, result in zip(process.seeds, results, strict=True)
-                       if key == keys["abcd"] and result is not None)
-        return results
+    def observe(key, call, drawn, committed, revisions):
+        if key == keys["abcd"]:
+            history.append((drawn, committed, revisions))
 
     monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
-    monkeypatch.setattr(objective.ReverseProcess, "refine", refine)
+    monkeypatch.setattr(objective.ReverseProcess, "refine", observe_draws(monkeypatch, original_refine, observe))
     monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: {11: [3, 1], 12: [1], 13: [3]}[key])
 
     @torch.no_grad()
@@ -394,7 +418,9 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
                                        process.model.no_relation, rows)
             parked = [(process.generators[row], process.generators[row].get_state())
                       for row in rows if not exposed[row]]
-            objective._record_keep(process.refine(content, prepared), documents, facts, paths, rows)
+            labelled = [row for row in rows if documents[row].fully_labelled]
+            _, examples = process.refine(content, prepared, label_rows=labelled)
+            objective._record_keep(examples, content, process.counts, facts, paths, rows)
             for generator, state in parked:
                 assert torch.equal(generator.get_state(), state)
             if process.state.soft is not None:
@@ -410,15 +436,12 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
     def run(rollout):
         snapshot, generated = [], []
 
-        def refine(process, *args):
-            results = refine_original(process, *args)
-            generated.extend((key, result.call, result.drawn, result.committed, result.accepted_revisions)
-                             for key, result in zip(process.seeds, results, strict=True) if result is not None)
-            return results
+        def observe(*sample):
+            generated.append(sample)
 
         def capture(process, *args):
             with monkeypatch.context() as detached:
-                detached.setattr(objective.ReverseProcess, "refine", refine)
+                detached.setattr(objective.ReverseProcess, "refine", observe_draws(monkeypatch, refine_original, observe))
                 paths = rollout(process, *args)
             state = process.state
             snapshot.extend((state.values.clone(), state.supplied.clone()))

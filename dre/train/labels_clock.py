@@ -137,14 +137,15 @@ def ordinary_call(process, prepared):
 
 
 @torch.no_grad()
-def run_call(process, prepared):
+def run_call(process, prepared, *, read_facts):
     process.apply_openings(prepared)
-    return process.refine(process.content_frame(), prepared)
+    results, _ = process.refine(process.content_frame(), prepared, read_facts=read_facts)
+    return results
 
 
 def _terminal_step(step):
     # Legal projection uses only the draw and circuit score.
-    step.frame, step.condition, step.keep = None, [], None
+    step.frame, step.condition = None, []
     return step
 
 
@@ -162,7 +163,7 @@ def finish_now(process, prepared):
         finished_birth = slot_birth_plan(existing_slots=process.counts[0], decision=prepared.decisions[0],
                                          last=True, at_call_cap=False)
         prepared = replace(prepared, births=[finished_birth])
-    return _terminal_step(run_call(finished, prepared)[0])
+    return _terminal_step(run_call(finished, prepared, read_facts=True)[0])
 
 
 def _held(process, row):
@@ -194,12 +195,11 @@ def finish_suffix(process, prepared, suffix=None, *, force_first=False):
         prepared = ordinary_call(process, prepared)
     while True:
         last = prepared.births[0].last
-        steps = run_call(process, prepared)
+        steps = run_call(process, prepared, read_facts=last)
         if suffix is not None:
             suffix.observe(process)
         if last:
             return _terminal_step(steps[0])
-        del steps
         prepared = process.prepare_call()
 
 

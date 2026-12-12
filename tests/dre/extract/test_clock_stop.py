@@ -147,17 +147,18 @@ def test_suffix_forces_one_ordinary_call_and_scores_the_policy_terminal_only(imp
         def content_frame(self):
             return self.state
 
-        def refine(self, frame, prepared):
+        def refine(self, frame, prepared, *, read_facts=False):
             assert frame is self.state
             self.calls[0] += 1
             self.done[0] = self.birth.last
             assert self.done[0] == (self.calls[0] == 3)
+            assert read_facts == self.done[0]
             self.previous_actions[0] = [0, 0, 1]  # Accepted retry, no birth.
             if not self.done[0]:
-                return [_draw(a, call=self.calls[0])]
+                return None, None
             self.exits[0] = "call_cap" if self.birth.cap_terminal else "natural_stop"
             out = _draw(a, b, call=3) if improves else _draw(a, call=3)
-            return [out]
+            return [out], None
 
     process = Process()
     suffix = StopSuffix(process.state.values[0].tolist())

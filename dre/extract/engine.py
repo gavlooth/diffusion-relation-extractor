@@ -226,7 +226,6 @@ class Extractor:
         def discard_frame(step):
             step.frame = None
             step.condition = []
-            step.keep = None
 
         while not all(process.done):
             now = time.monotonic()
