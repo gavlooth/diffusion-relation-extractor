@@ -304,6 +304,8 @@ describe("paired document decisions", () => {
       coherent_span_mix: [0, 0.5],
       local_attention_radius: [24, 32],
       future_setting: [true, false],
+      retries: [{ limit: 1 }, { limit: 2 }],
+      memory: [{ fraction: 0.8 }, { fraction: 0.5 }],
     };
     for (const [field, [left, right]] of Object.entries(settings)) {
       control[field] = left; treatment[field] = right;
@@ -318,11 +320,18 @@ describe("paired document decisions", () => {
     treatment.query_policy = { minimum_slots: 256, rounds: 10 };
     control.latency = { threads: 1, document_execution: "inline", total_wall_seconds: 10 };
     treatment.latency = { threads: 1, document_execution: "inline", total_wall_seconds: 20 };
+    control.memory = { host: { available_bytes: 100 }, cuda_allocator: { peak_committed_bytes: 50 } };
+    treatment.memory = { host: { available_bytes: 70 }, cuda_allocator: { peak_committed_bytes: 80 } };
+    control.retries = { attempted_groups: 0, accepted_groups: 0 };
+    treatment.retries = { attempted_groups: 5, accepted_groups: 3 };
     control.bundle = "/tmp/control";
     treatment.bundle = "/tmp/treatment";
     control.manifest = { checkpoint: 10 };
     treatment.manifest = { checkpoint: 11 };
     expect(decide(entry(), control, treatment).verdict).toBe("SURVIVES");
+    treatment.memory.cuda_allocator.limit = 200;
+    expect(() => decide(entry(), control, treatment)).toThrow("settings differ: memory");
+    delete treatment.memory.cuda_allocator.limit;
     treatment.latency.threads = 2;
     expect(() => decide(entry(), control, treatment)).toThrow("latency.threads");
   });

@@ -120,6 +120,17 @@ function assertComparableReports(test, control, treatment) {
     const legacy = test.report_schema_compatibility === "native-v3-v4";
     if (legacy && (![3, 4].includes(control.version) || ![3, 4].includes(treatment.version))) throw new Error("native-v3-v4 requires report version 3 or 4");
     const setting = (report, field) => {
+      // Python extraction records measured memory and revision counts beside its settings.
+      if (field === "memory" && report.memory?.host && report.memory?.cuda_allocator) {
+        const { available_bytes, system_total_bytes, process_rss_bytes, process_peak_rss_bytes, ...host } = report.memory.host;
+        const { committed_bytes, peak_committed_bytes, reserved_bytes, peak_reserved_bytes, ...cuda_allocator } = report.memory.cuda_allocator;
+        return { ...report.memory, host, cuda_allocator };
+      }
+      if (field === "retries" && Number.isInteger(report.retries?.attempted_groups)
+          && Number.isInteger(report.retries.accepted_groups)) {
+        const { attempted_groups, accepted_groups, ...settings } = report.retries;
+        return settings;
+      }
       if (legacy && field === "draws_per_round" && report[field] === undefined) {
         const samples = report.manifest?.ablation_switches?.joint_samples;
         if (typeof samples !== "string" || !/^[1-9]\d*$/.test(samples) || !Number.isSafeInteger(Number(samples))) throw new Error("Historical report needs manifest joint_samples to compare draws_per_round");
