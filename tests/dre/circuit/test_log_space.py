@@ -193,6 +193,11 @@ def test_gated_messages_match_the_dense_normalised_transition():
     forward = transfer.forward_message(0, message, gated.log[:, 0], norms)
     backward = transfer.backward_message(0, message, gated.log[:, 0], norms)
 
+    with torch.no_grad():
+        torch.testing.assert_close(transfer.forward_message(0, message, gated.log[:, 0], norms), forward, rtol=0, atol=0)
+        torch.testing.assert_close(transfer.backward_message(0, message, gated.log[:, 0], norms), backward,
+                                   rtol=0, atol=0)
+
     group = torch.arange(states, device='cuda') // (states // groups)
     centered = gate.double() - gate.detach().double().amax(-1, keepdim=True)
     dense = w[0].double() + centered[:, 0, group[:, None], group[None, :]]

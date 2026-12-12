@@ -21,6 +21,23 @@ def split_shift(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return x - shift, shift.squeeze(-1)
 
 
+def split_slot_shift(message, padded, *, emission=None, previous=None):
+    """Center a slot message, add zero scale for padding and optionally carry its previous message."""
+    if (message.is_cuda and message.numel() and not torch.is_grad_enabled()
+            and message.dtype in (torch.float32, torch.float64)
+            and (emission is None or emission.dtype == message.dtype)
+            and (previous is None or previous.dtype == message.dtype)):
+        from dre.circuit._cuda_product import shift_slot
+
+        return shift_slot(message, padded, emission, previous)
+    if emission is not None:
+        message = message + emission
+    centered, scale = split_shift(message)
+    if previous is not None:
+        centered = torch.where(padded.unsqueeze(-1), previous, centered)
+    return centered, scale.masked_fill(padded, 0.)
+
+
 def safe_log(x: torch.Tensor) -> torch.Tensor:
     """log x with exact −∞ and zero adjoint for nonpositive inputs."""
     return x.clamp_min(torch.finfo(x.dtype).tiny).log().masked_fill(x <= 0, NEG_INF)
