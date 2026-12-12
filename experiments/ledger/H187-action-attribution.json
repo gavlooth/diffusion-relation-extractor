@@ -1,0 +1,61 @@
+{
+  "id": "H187-action-attribution",
+  "created": "2026-12-12T13:49:45Z",
+  "status": "registered",
+  "claim": "At the degraded 13076 checkpoint, replacing the joint action weights alone by their 13007 initialization should restore several terminal F1 points by allowing more correct facts to survive.",
+  "mechanism": "The action scores select both how many slots to open and whether to finish. A drift toward very small counts or early finishes could limit recall even with useful count probabilities.",
+  "code_facts": [
+    "dre/extract/reverse.py:159–186 obtains count probabilities and memory before opening and computing the next level. dre/head/actions.py:47–60 chooses a legal count and finish decision. dre/model.py:210–250 migrates the former readout and initializes new projections."
+  ],
+  "cost_first": "H186 full GPU evaluation took 63.90 s and 6.649 GB. Reuse its original checkpoint report. One checkpointed pause, stop within the experiment time limit. No training changes.",
+  "design": "Use the same 15 H184 validation records, trusted inventory, seed and four trajectories with 256 slots and 320 calls. Use 13076 for all weights except actions.* in the treatment. Migrate 13007 ead45ff42b76ecb3fdfcb751183b26a33c414c35faa31708b68438bc4402d3cd via the deployed loader. Record replaced keys and actual serialized model hashes. Report assignments, exits, first and last quality, settled quality, fixed and rematched likelihood, predicted counts and executed choices. Diagnostic comparisons separately restore count including memory, clock, keep, chain circuit, remaining parameters and joint count plus actions. Split inherited readout and new residuals where time allows. Use paired document intervals. Partial or failed runs are unavailable. Check identical unselected tensors by construction, verify donor key inventory and matching evaluator settings, retain per-trajectory random keys.",
+  "interpretation": "Only the action reset has a directional verdict. Reject this rescue if the paired 95% F1 interval includes zero or favors current. Other contrasts are exploratory and effects can interact. This identifies sensitivity at 13076. Historical snapshots bracketing the drop are unavailable. A rescue cannot date the onset, establish training causality or justify deploying a hybrid.",
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "tp",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 16,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h187/current.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h187/actions.json"
+      },
+      "differs": [
+        "model"
+      ],
+      "report_identities": {
+        "control": {
+          "model_sha256": "e3b8ee221442768b73114f9875f5b7d823150c2212e6256d62134535807db709",
+          "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47",
+          "evaluator_sha256": "87b3ccd62d3bcdf4af3b7d15ee8f7597526bfb264ad009a4313e2c6841697aef"
+        },
+        "treatment": {
+          "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47",
+          "evaluator_sha256": "87b3ccd62d3bcdf4af3b7d15ee8f7597526bfb264ad009a4313e2c6841697aef"
+        }
+      }
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification review approved the checkpoint-conditional rescue with donor and recipient hashes, exact key accounting, matched evaluator and roster, fixed seed and draw addressing, count and exit traces, paired likelihood and F1. Treat all other swaps as descriptive. All substitutions are inference only."
+  },
+  "decision": null
+}
