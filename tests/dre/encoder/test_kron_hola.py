@@ -97,12 +97,12 @@ def reference_layer(layer, u, documents_per_row, config):
     return out
 
 
-def test_layer_equals_plain_sequential_reference():
-    """Documents several spans and chunks long, two per row, padding: the cache and every border are used."""
+@pytest.mark.parametrize("documents", ([[11, 7], [14]], [[3, 1], [2, 3], []], [[3, 4], [4], []]))
+def test_layer_equals_plain_sequential_reference(documents):
+    """Cover first-span attention and cached spans, mixed lengths and padding."""
     layer = small_layer()
-    documents = [[11, 7], [14]]
     layout = BatchLayout.packed(documents, tokens=19)
-    u = torch.randn(2, 19, SMALL["d_model"], dtype=torch.float64)
+    u = torch.randn(layout.batch, layout.tokens, SMALL["d_model"], dtype=torch.float64)
     with torch.no_grad():
         actual = layer(u, layout)
         expected = reference_layer(layer, u, documents, SMALL)
@@ -137,15 +137,16 @@ def test_cache_selection_equals_rust_merge_with_ties():
             assert positions[m, head][selected[m, head]].tolist() == expected
 
 
-def test_gradients_with_two_documents_in_a_row_and_padding():
+@pytest.mark.parametrize("documents", ([[9, 5], [10]], [[3, 2], [1, 3], []]))
+def test_gradients_with_two_documents_in_a_row_and_padding(documents):
     layer = small_layer(seed=2)
-    layout = BatchLayout.packed([[9, 5], [10]], tokens=15)
+    layout = BatchLayout.packed(documents, tokens=15)
     names = [name for name, _ in layer.named_parameters()]
 
     def function(u, *parameters):
         return torch.func.functional_call(layer, dict(zip(names, parameters)), (u, layout))
 
-    u = torch.randn(2, 15, SMALL["d_model"], dtype=torch.float64)
+    u = torch.randn(layout.batch, layout.tokens, SMALL["d_model"], dtype=torch.float64)
     assert_gradients(function, u, *[parameter.detach() for parameter in layer.parameters()])
 
 

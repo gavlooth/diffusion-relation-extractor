@@ -232,29 +232,42 @@ def select_cache(scores: torch.Tensor, spans: Chunks, capacity: int):
     return order, selected
 
 
-def hola_read(q, k, v, scores, sink, spans: Chunks, capacity: int):
+def hola_read(q, k, v, scores, sink, spans: Chunks, local_span: int, capacity: int):
     """HOLA exact read (`hola_reference.rs`); `q, k [B, T, H, K]`, `v [B, T, H, V]`, `sink [H]`.
 
     A query in a span sees the span's cache and the span's positions up to itself, plus a sink entry
     with learned logit and zero value. Returns `[M, L, H, V]` span-major.
     """
-    batch, tokens, heads, keys = q.shape
-    cached, selected = select_cache(scores, spans, capacity)
-    flat = (spans.row[:, None, None] * tokens + cached).flatten(0, 1)  # [M * H, capacity] per head
-    head = torch.arange(heads, device=q.device)[None, :, None].expand(len(spans.row), heads, capacity).flatten(0, 1)
-    at = (flat * heads + head).flatten()  # position and head of every cache entry, in `[B * T * H]`
-    cache_k = k.flatten(0, 2).index_select(0, at).unflatten(0, (-1, heads, capacity))  # [M, H, capacity, K]
-    cache_v = v.flatten(0, 2).index_select(0, at).unflatten(0, (-1, heads, capacity))
+    _, tokens, heads, keys = q.shape
+    cache_k = cache_v = None
+    if capacity and len(spans.counts) > 1:
+        cached, selected = select_cache(scores, spans, capacity)
+        flat = (spans.row[:, None, None] * tokens + cached).flatten(0, 1)  # [M * H, capacity] per head
+        head = torch.arange(heads, device=q.device)[None, :, None].expand(len(spans.row), heads, capacity)
+        at = (flat * heads + head.flatten(0, 1)).flatten()  # key positions in `[B * T * H]`
+        cache_k = k.flatten(0, 2).index_select(0, at).unflatten(0, (-1, heads, capacity))
+        cache_v = v.flatten(0, 2).index_select(0, at).unflatten(0, (-1, heads, capacity))
     span_q = spans.gather(q).transpose(1, 2)  # [M, H, L, K]
     span_k = spans.gather(k).transpose(1, 2)
     span_v = spans.gather(v).transpose(1, 2)
     scale = 1.0 / math.sqrt(keys)
-    from_cache = (span_q @ cache_k.transpose(-1, -2) * scale).masked_fill(~selected[:, :, None], -math.inf)
+    from_cache = None if cache_k is None else (span_q @ cache_k.transpose(-1, -2) * scale).masked_fill(
+        ~selected[:, :, None], -math.inf
+    )
     causal = torch.ones(spans.length, spans.length, dtype=torch.bool, device=q.device).tril()
     local = (span_q @ span_k.transpose(-1, -2) * scale).masked_fill(~causal, -math.inf)
     sink = sink.reshape(1, heads, 1, 1).expand(*local.shape[:-1], 1)
-    weights = torch.cat([from_cache, local, sink], -1).softmax(-1)
-    read = weights[..., :capacity] @ cache_v + weights[..., capacity:-1] @ span_v
+    if from_cache is None:
+        # Keep the sink and local scores in their original softmax columns. Shortening that
+        # reduction can change the floating-point probabilities, even when the removed mass is zero.
+        parts = [F.pad(local, (capacity, local_span - spans.length), value=-math.inf), sink]
+    else:
+        parts = [from_cache, local, sink]
+    weights = torch.cat(parts, -1).softmax(-1)
+    del parts
+    cache_read = None if cache_v is None else weights[..., :capacity] @ cache_v
+    local_read = weights[..., capacity:capacity + spans.length] @ span_v
+    read = local_read if cache_read is None else cache_read + local_read
     return read.transpose(1, 2)
 
 
@@ -289,7 +302,7 @@ class Direction(nn.Module):
         self.cache.sink = nn.Parameter(torch.zeros(heads))
 
     def forward(
-        self, x, layout, chunks: Chunks, spans: Chunks, capacity: int,
+        self, x, layout, chunks: Chunks, spans: Chunks, local_span: int, capacity: int,
         projection: BranchProjection | None = None, group_start: int = 0, reverse: bool = False,
     ):
         batch, tokens, _ = x.shape
@@ -328,7 +341,8 @@ class Direction(nn.Module):
         surprise = chunks.scatter(surprise, valid)
         # HOLA reads learned RMS norms of the pre-floor features and the pre-floor values.
         exact = hola_read(
-            self.cache.q_norm(raw_q), self.cache.k_norm(raw_k), raw_v, surprise, self.cache.sink, spans, capacity
+            self.cache.q_norm(raw_q), self.cache.k_norm(raw_k), raw_v, surprise, self.cache.sink, spans,
+            local_span, capacity,
         )
         mixed = hidden + spans.scatter(exact, valid) * torch.sigmoid(self.cache.gate)[:, None]
         gated = mixed * torch.sigmoid(gate + self.output_gate.bias).unflatten(-1, (heads, values))
@@ -358,11 +372,13 @@ class BidirKronHola(nn.Module):
         invalid = layout.invalid
         u = u.masked_fill(invalid, 0.0)
         chunks = Chunks.build(layout, self.numerical_tile, u.device)
-        spans = Chunks.build(layout, self.local_span, u.device)
+        longest = max((length for row in layout.documents_per_row for length in row), default=self.local_span)
+        # If all documents fit in one span, no real query can attend beyond the longest one.
+        spans = Chunks.build(layout, min(longest, self.local_span), u.device)
         projection = projection if projection is not None else BranchProjection()
-        forward = self.forward_direction(u, layout, chunks, spans, self.cache_capacity, projection)
+        forward = self.forward_direction(u, layout, chunks, spans, self.local_span, self.cache_capacity, projection)
         reverse = self.reverse_direction(
-            reverse_documents(u, layout), layout, chunks, spans, self.cache_capacity, projection,
+            reverse_documents(u, layout), layout, chunks, spans, self.local_span, self.cache_capacity, projection,
             self.forward_direction.heads, True,
         )
         joined = torch.cat([forward, reverse_documents(reverse, layout)], -1)
