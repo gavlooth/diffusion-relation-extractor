@@ -427,7 +427,8 @@ _ACTION_PROBES_PER_COMPLETE_OWN_ROW = 6.37 / ((101 / 37) * 14.678727341990452)
 def _select_action_probe(documents, order, draws, options, step, seed):
     """Make one split-independent choice for the logical update, before any rollout."""
     cap = options["max_calls"]
-    if cap < 2:
+    # The first call opens the inventory. The last allowed call must complete it.
+    if cap < 3:
         return None
     complete = [index for index, document in enumerate(documents) if document.fully_labelled]
     if not complete:
@@ -444,7 +445,9 @@ def _select_action_probe(documents, order, draws, options, step, seed):
         return None
     # Independent of the final length and of which member retention attaches.
     # Sharing the list (not the realized selection) lets us reuse its own work.
-    candidates = [0, *(call for call in _own_call_candidates(draw.key, cap) if call < cap - 1)]
+    candidates = [call for call in _own_call_candidates(draw.key, cap) if 0 < call < cap - 1]
+    if not candidates:
+        return None
     return ActionProbe(row, Random(random_key(draw.key, "action call")).choice(candidates))
 
 
@@ -692,6 +695,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
                              own_probability=own_probability(options, step))
              for index, document, gold in zip(order, selected, facts, strict=True)]
     probe = _select_action_probe(documents, order, draws, options, step, seed)
+    selected_action_call = probe.call + 1 if probe is not None else None
     keys = [DocumentCountKey.from_document(document.record["source"], document.record["language"],
                                            len(document.record["text"].encode("utf-8"))) for document in selected]
     allowed = [schema_label_indices(model.config, document.record["source"]) for document in selected]
@@ -844,6 +848,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         "level_clock_loss": float(clock_error.detach()) / logical_documents,
         "action_loss": float(action_error.detach()) / logical_documents,
         "clock_labelled": sum(label is not None for label in clock_labels),
+        "action_eligible_documents": sum(draw.own and doc.fully_labelled for draw, doc in zip(draws, selected)),
+        "selected_action_call": selected_action_call,
         "action_labelled": int(action_metrics is not None), "action_probe": action_metrics,
     }
     return BatchObjective(loss, terms, keep, event, frame.circuit, scored, metrics)

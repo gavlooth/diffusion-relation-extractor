@@ -153,9 +153,10 @@ def test_measured_action_probe_rate_selects_the_same_occurrence_after_a_split():
             occurrence = random.choice(complete)
             draw = draws[occurrence]
             if draw.own:
-                candidates = [0, *(call for call in _own_call_candidates(draw.key, cap) if call < cap - 1)]
-                expected = occurrence, Random(random_key(draw.key, "action call")).choice(candidates)
-                sampled.add(occurrence)
+                candidates = [call for call in _own_call_candidates(draw.key, cap) if 0 < call < cap - 1]
+                if candidates:
+                    expected = occurrence, Random(random_key(draw.key, "action call")).choice(candidates)
+                    sampled.add(occurrence)
             else:
                 forward_selections += 1
         assert select([0, 1, 2, 3], draws, step) == expected
@@ -163,6 +164,7 @@ def test_measured_action_probe_rate_selects_the_same_occurrence_after_a_split():
         split = [select(order, draws, step) for order in ([2, 0], [3], [1])]
         assert [probe for probe in split if probe is not None] == ([] if expected is None else [expected])
         assert select([0, 1, 2, 3], draws, step, max_calls=1) is None
+        assert select([0, 1, 2, 3], draws, step, max_calls=2) is None
     assert sampled == set(complete) and forward_selections
     assert getstate() == python_rng
     assert torch.equal(torch.get_rng_state(), torch_rng)

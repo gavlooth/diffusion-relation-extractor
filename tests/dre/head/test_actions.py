@@ -25,8 +25,8 @@ def test_joint_actions_and_clock_start_at_the_old_outputs():
 def test_opening_actions_preserve_finish_and_cap_rules_and_respect_legal_room():
     law = torch.tensor([
         [.2, .5, .3],   # Learned value can change an ordinary opening.
-        [.2, .5, .3],   # Zero and finish excluded while empty with positive mode.
-        [.7, .3, 0.],  # Empty with zero mode may finish.
+        [.2, .5, .3],   # Empty with a genuine singleton mode.
+        [.7, .3, 0.],  # Empty with zero mode finishes even with a positive action score.
         [.2, .5, .3],   # Finish wins a zero-valued tie.
         [.2, .5, .3],   # The posterior mode wins a continuation tie.
         [1., 0., 0.],  # Underflow is legal for n=1 but padding n=2 is not.
@@ -35,13 +35,13 @@ def test_opening_actions_preserve_finish_and_cap_rules_and_respect_legal_room():
         [.2, .5, .3],   # At the cap prefer a natural finish to a ceiling finish.
     ], dtype=torch.float64)
     scores = torch.tensor([
-        [0., 1., 2.], [5., -2., -1.], [-3., -2., -2.5], [-1., -1., 0.], [1., 1., 0.],
+        [0., 1., 2.], [5., -2., -1.], [-3., 2., -2.5], [-1., -1., 0.], [1., 1., 0.],
         [0., 1., 10.], [0., 1., 2.], [3., -1., 2.], [0., -1., 2.],
     ], dtype=torch.float64)
     existing = torch.tensor([1, 0, 0, 1, 1, 2, 1, 0, 1])
     cap = torch.tensor([False] * 6 + [True] * 3)
     counts, finish = choose_opening_actions(scores, law, existing, 3, cap)
-    assert counts.tolist() == [2, 2, 0, 1, 1, 1, 1, 1, 1]
+    assert counts.tolist() == [2, 1, 0, 1, 1, 1, 1, 1, 1]
     assert finish.tolist() == [False, False, True, True, False, False, False, False, True]
     for row in (6, 7, 8):
         plan = slot_birth_plan(existing_slots=int(existing[row]),
@@ -50,6 +50,15 @@ def test_opening_actions_preserve_finish_and_cap_rules_and_respect_legal_room():
         assert plan.last
         assert plan.cap_terminal == (row != 8)
         assert plan.newborn_count == int(row != 8)
+
+
+def test_initial_inventory_prevents_singleton_override_and_preserves_populated_choices():
+    law = torch.tensor([[.1, .2, .7], [.1, .2, .7], [.5, .5, 0.], [1., 0., 0.]])
+    scores = torch.tensor([[0., 9., 1.]]).expand(4, -1)
+    counts, finish = choose_opening_actions(scores, law, torch.tensor([0, 1, 0, 3]), 3,
+                                            torch.tensor([False, False, True, False]))
+    assert counts.tolist() == [2, 1, 0, 0]
+    assert finish.tolist() == [False, False, True, True]
 
 
 def test_action_gradients_reach_each_readout_and_openings_condition_the_clock():

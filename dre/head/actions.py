@@ -45,16 +45,15 @@ class ActionValues(nn.Module):
 
 @torch.no_grad()
 def choose_opening_actions(scores, law, existing, max_slots, at_call_cap):
-    """Return opening counts and whether to finish naturally, one pair per row."""
+    """Use the inventory before any slots exist, then score changes to existing slots."""
     mode = law.argmax(dim=-1)
-    compulsory_birth = (existing == 0) & (mode > 0)
+    empty = existing == 0
     choices = torch.arange(scores.shape[-1], device=scores.device)
-    legal = (choices <= (max_slots - existing)[:, None]) & ((choices > 0) | ~compulsory_birth[:, None])
+    legal = choices <= (max_slots - existing)[:, None]
     best_value, best_count = scores.masked_fill(~legal, -torch.inf).max(dim=-1)
     mode_value = scores.gather(1, mode[:, None]).squeeze(1)
-    prefer_mode = at_call_cap | (mode_value == best_value)
-    count = torch.where(prefer_mode, mode, best_count)
     value = torch.where(at_call_cap, mode_value, best_value)
-    finish = ~compulsory_birth & (value <= 0)
+    finish = torch.where(empty, mode == 0, value <= 0)
     # Finish and ceiling calls retain the ordinary count for counterfactual clock training.
-    return torch.where(finish, mode, count), finish
+    use_mode = empty | at_call_cap | finish | (mode_value == best_value)
+    return torch.where(use_mode, mode, best_count), finish

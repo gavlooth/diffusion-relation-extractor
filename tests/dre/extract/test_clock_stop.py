@@ -225,8 +225,9 @@ def test_readouts_do_not_mix_documents_or_trajectories():
 
 
 @pytest.mark.parametrize("call, selected, existing, mode, finish, expected", [
-    (0, 0, 0, 1, False, {2}),
-    (0, 0, 0, 0, True, {0, 1, 2}),
+    (0, 0, 0, 1, False, {None}),
+    (0, 0, 0, 0, True, {None}),
+    (0, 2, 0, 0, True, {None}),
     (1, 1, 1, 1, False, {-1, 0}),
     (1, 2, 1, 1, True, {0, 1}),
     (1, 2, 1, 1, False, {None}),
@@ -249,6 +250,42 @@ def test_probe_compares_distinct_legal_actions_at_the_selected_call_or_earlier_f
     action = probe.alternative_action(process, prepared, 0)
     assert action in expected
     assert action == probe.alternative_action(process, prepared, 0)
+
+
+@pytest.mark.parametrize("existing, expected_openings, finish", [(0, 0, True), (1, 1, False)])
+@torch.no_grad()
+def test_zero_count_mode_finishes_only_the_empty_row_when_actions_favor_growth(
+    monkeypatch, existing, expected_openings, finish,
+):
+    from dre.train.objective import _resized
+
+    model, process = small_process(23)
+    process.max_calls = 3
+    _resized(process, [existing])
+    if existing:
+        process.state.values[0, 0, 0] = model.no_relation
+    read = model.count.read
+
+    def zero_mode(inputs, memory):
+        logs, updated = read(inputs, memory)
+        logs.fill_(-10.)
+        logs[:, 0] = 0.
+        return logs.log_softmax(-1), updated
+
+    def favor_one(memory, scalars, law):
+        scores = torch.zeros_like(law)
+        scores[:, 1] = 1.
+        return scores
+
+    monkeypatch.setattr(model.count, "read", zero_mode)
+    monkeypatch.setattr(model.actions, "forward", favor_one)
+    prepared = process.prepare_call()
+    assert prepared.births[0].newborn_count == expected_openings
+    assert prepared.births[0].last == finish
+    if finish:
+        assert ActionProbe(0, 1).alternative_action(process, prepared, 0) is None
+        process.step()
+        assert process.exits == ["natural_stop"]
 
 
 def test_paired_finish_preserves_the_original_trajectory_and_fits_the_signed_difference():
@@ -278,10 +315,12 @@ def test_paired_finish_preserves_the_original_trajectory_and_fits_the_signed_dif
 
 def test_positive_alternative_recomputes_its_clock_and_learns_from_a_count_contrast(monkeypatch):
     from dre.train import labels_clock
-    from dre.train.objective import _probe_call
+    from dre.train.objective import _probe_call, _resized
 
     model, process = small_process(23)
     process.max_calls = 3
+    process.max_slots = 3
+    _resized(process, [1])
     probe = ActionProbe(0, 0)
     with torch.no_grad():
         model.actions.readout.output.weight.zero_()
@@ -303,7 +342,7 @@ def test_positive_alternative_recomputes_its_clock_and_learns_from_a_count_contr
         monkeypatch.setattr(labels_clock, "run_call", capture)
         probe.begin(*_probe_call(process, 0, prepared), alternative)
         assert calls[0] == (alternative, expected.item())
-        assert process.counts == process.calls == [0]
+        assert process.counts == [1] and process.calls == [0]
     loss = probe.loss(model, ActionLabel((0, 1, 1), (1, 0, 0)))
     loss.backward()
     assert model.actions.local_coefficients.weight.grad.abs().sum() > 0

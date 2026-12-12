@@ -23,9 +23,16 @@ and strictly smaller than the current level. Levels use FP64, including the
 count posterior. Projection reserves a positive representable successor for
 every remaining machine call, even when the sigmoid saturates.
 
-## Joint choice of finish, refinement and openings
+## Initial slots and later actions
 
-[H185](../../experiments/results/H185-joint-opening-actions.md) replaces the
+[H188](../initial_slot_count.md) gives the initial opening to the count
+network. Each row with zero existing slots uses the first maximum of its
+legal count distribution. A positive count opens that many slots. A zero
+count finishes naturally. The test uses physical slots because a corrupted
+training row at call zero can already contain survivors. A slot predicting
+EMPTY also counts as occupied. The circuit still decides every fact.
+
+Once slots exist, [H185](../../experiments/results/H185-joint-opening-actions.md) replaces the
 independent stop decision and automatic mode opening with one choice. FINISH
 has value zero. CONTINUE(0) refines the existing canvas. CONTINUE(n) opens n
 new slots and refines. All counts through the remaining room compete. The
@@ -41,9 +48,7 @@ embedding dot product is scaled by the square root of the memory width.
 These extra projections and the clock's opening projection start at zero,
 preserving the old mode score and level on checkpoint migration.
 
-With no slots and a positive mode, both FINISH and CONTINUE(0) are excluded.
-The circuit must see a positive opening and can still emit EMPTY everywhere
-(D8). Otherwise a tie at zero finishes (D10). Tied best continuations prefer
+On a populated row a tie at zero finishes (D10). Tied best continuations prefer
 the mode, then the smallest count. At the machine limit only the mode and
 legal finish compete. A natural finish opens nothing. A ceiling completion
 opens the mode. Both retain circuit revision and the final draw. Training
@@ -74,9 +79,12 @@ error. It does not use F1 to assign a diffusion level (D4/D5).
 
 ## Paired action supervision
 
-Select a fully labelled own trajectory and a call independently of its
-realized length. Use the first natural finish if it comes sooner. Never start
-a comparison at the machine limit or move a skipped comparison to a later call.
+Select a fully labelled own trajectory and draw among its positive exposure
+indices before the machine limit, independently of its realized length.
+Skip an empty candidate list. Use an earlier natural finish only when slots
+exist. This rule also applies to a trajectory whose ordinary exposure has
+already ended. Empty rows learn through the existing count likelihood
+where a complete inventory fits. Never move a skipped comparison to a later call.
 
 Remove the chosen action. A keyed draw chooses uniformly among the remaining
 legal kinds of action (finish, refine, open). For an opening, each possible
@@ -101,6 +109,14 @@ retains the H182 sampling lottery below. Two continuations can both need
 full suffixes, so the worst case before reuse is (T + 1) × C calls with T
 trajectories and a machine limit of C calls. The old timings cannot predict
 the current training cost.
+
+## History — joint choice on empty rows
+
+H185 also ranked opening counts on empty rows, excluding finish and
+zero-opening refinement when the mode was positive. The action lottery
+included call zero. [H187](../../experiments/results/H187-action-attribution.md)
+found that the learned scores overrode a larger mode with one slot
+on 32 of 60 initial calls. H188 replaces that part of H185.
 
 ## History — binary finish decision and mode openings
 

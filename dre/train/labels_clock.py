@@ -10,7 +10,7 @@ import torch
 from dre.extract.readout import f1, step_summary
 from dre.extract.reverse import random_key
 from dre.head.count import CountRecord
-from dre.head.rules import can_finish_now, slot_birth_plan
+from dre.head.rules import slot_birth_plan
 from dre.train.targets import placed_facts
 
 
@@ -196,18 +196,16 @@ class ActionProbe:
     def alternative_action(self, process, prepared, row):
         call = process.calls[row]
         birth = prepared.births[row]
-        if (self.alternative is not None or call + 1 >= process.max_calls
+        if (self.alternative is not None or not process.counts[row] or call + 1 >= process.max_calls
                 or not (call == self.call or call < self.call and birth.last)):
             return None
         chosen = -1 if birth.last else birth.newborn_count
         room = process.max_slots - process.counts[row]
-        inventory_mode = int(prepared.count_law[row].argmax().item())
-        may_finish = can_finish_now(process.counts[row], replace(prepared.decisions[row], openings=inventory_mode))
         logs = prepared.count_log_probabilities[row, :room + 1].detach().double()
         families = []
-        if may_finish and chosen != -1:
+        if chosen != -1:
             families.append(-1)
-        if may_finish and chosen != 0 and bool(logs[0].isfinite()):
+        if chosen != 0 and bool(logs[0].isfinite()):
             families.append(0)
         if room:
             counts = torch.arange(1, room + 1, device=logs.device)
@@ -263,7 +261,7 @@ class ActionProbe:
         return (alternate - chosen - label.advantage).square()
 
     def report(self, label):
-        return dict(call=self.call + 1, chosen_action=self.chosen_action,
+        return dict(call=self.call + 1, existing_slots=self.history[-1].inputs.slots, chosen_action=self.chosen_action,
                     alternative_action=self.alternative_openings, chosen_counts=label.chosen,
                     alternative_counts=label.alternative, advantage=label.advantage,
                     chosen_exit=self.chosen_exit, alternative_exit=self.alternative_exit,
