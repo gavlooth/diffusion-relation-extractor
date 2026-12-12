@@ -410,7 +410,7 @@ _ACTION_PROBES_PER_COMPLETE_OWN_ROW = 6.37 / ((101 / 37) * 14.678727341990452)
 
 def _select_action_probe(documents, order, draws, options, step, seed):
     """Make one split-independent choice for the logical update, before any rollout."""
-    cap = options["max_calls"]
+    cap = options.get("max_training_calls", options["max_calls"])
     # The first call opens the inventory. The last allowed call must complete it.
     if cap < 3:
         return None
@@ -662,7 +662,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     """The loss of the documents `physical` places, scaled by the whole logical batch."""
     logical_documents = len(documents) if logical_documents is None else logical_documents
     profile = (lambda name: nullcontext()) if profile is None else profile
-    max_slots, max_calls = options["max_slots"], options["max_calls"]
+    max_slots = options["max_slots"]
+    max_calls = options.get("max_training_calls", options["max_calls"])
     encoded, order, selected, offsets, boundaries = encode_microbatch(model, documents, physical, relations, pad_id, profile)
     rows = range(len(selected))
     with profile("targets"):

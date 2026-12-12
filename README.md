@@ -22,6 +22,10 @@ shown side by side in `paired_first_last`.
 
 ## Monitoring refinement
 
+Set `max_training_calls` in the training options to cap each training
+trajectory, including the terminal readout. It can be changed on resume.
+When omitted it uses `max_calls`, which also sets the validation limit.
+
 Each update in `metrics.jsonl` records `seconds`, `peak_memory_bytes`, `oom_retries`
 and a `refinement` summary. Training samples prefixes, so `mean_ordinary_calls`
 counts work per own-trajectory document, including zero-length prefixes.

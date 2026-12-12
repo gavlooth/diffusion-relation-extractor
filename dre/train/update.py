@@ -129,6 +129,9 @@ class Trainer:
     """The model with its two optimisers and the step they are at."""
 
     def __init__(self, model, tokenizer, options, limits, total_steps, step, seed, negatives=None, profile=True):
+        training_calls = options.get("max_training_calls", options["max_calls"])
+        if type(training_calls) is not int or not 1 <= training_calls <= options["max_calls"]:
+            raise ValueError("max_training_calls must be an integer from 1 through max_calls")
         self.model, self.tokenizer, self.options, self.limits = model, tokenizer, options, limits
         self.step, self.seed, self.negatives, self.profile = step, seed, negatives, profile
         self.total_steps = total_steps
@@ -296,7 +299,10 @@ class Trainer:
     def restore(self, snapshot: dict) -> dict:
         """Load a `snapshot()` value (read with `torch.load(..., weights_only=False)` from a trusted
         file) and return its loader state."""
-        if snapshot["version"] != 1 or snapshot["config"] != self.model.config or snapshot["options"] != self.options:
+        # A host may change the training call budget when resuming the same model.
+        saved_options = {key: value for key, value in snapshot["options"].items() if key != "max_training_calls"}
+        current_options = {key: value for key, value in self.options.items() if key != "max_training_calls"}
+        if snapshot["version"] != 1 or snapshot["config"] != self.model.config or saved_options != current_options:
             raise ValueError("the training snapshot was written under another configuration")
         if snapshot["schedule_end"] != self.schedule.end or snapshot["seed"] != self.seed:
             raise ValueError("the training snapshot was written under another schedule or seed")
