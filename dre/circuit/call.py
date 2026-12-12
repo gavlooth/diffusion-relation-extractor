@@ -13,7 +13,7 @@ multiplying the event's values. Every quantity is a log mass; −∞ is an exact
 """
 
 from dataclasses import dataclass, field
-from functools import cached_property
+from functools import cached_property, partial
 import os
 
 import torch
@@ -23,7 +23,7 @@ from dre.circuit.evidence import FIELDS, RELATION, ChainEvidence, Hidden, Point,
 from dre.circuit.keyed_end import KeyedEnds
 from dre.circuit.log_space import (NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum, split_shift,
                                   split_slot_shift, take_rows)
-from dre.circuit.transfer import Gates, Transfer, initial_law
+from dre.circuit.transfer import Gates, Transfer, forward_slot, initial_law
 
 
 @dataclass
@@ -549,25 +549,37 @@ class ChainCall:
         """
         if self.slots == 0:
             return Forward(inputs.empty.new_zeros(self.documents, dtype=torch.float64), [], [], inputs.empty, [])
+        start, start_shift, emission = self._start_forward(inputs, initial_flow, boundary)
+        entry, out, shifts = self._walk_forward(transfer, gated, self.padded(), start, start_shift, emission)
+        return self._finish_forward(entry, out, shifts, emission, boundary)
+
+    def _start_forward(self, inputs, initial_flow, boundary):
         x = initial_law(self.log_initial, self.initial_gates) if boundary is None else boundary[0]
         if initial_flow is not None:
             x = x + initial_flow
         x, start_shift = split_shift(x)
-        emission = log_add(inputs.positive, inputs.empty)
-        gates = gated.log[:, :, 0].unbind(1)
-        norms = gated.norm[:, :, 0].unbind(1)
-        emissions = emission.unbind(1)
-        pads = self.padded().unbind(1)
+        return x, start_shift, log_add(inputs.positive, inputs.empty)
+
+    @staticmethod
+    def _walk_forward(transfer, gated, padded, x, start_shift, emission):
+        axes = (gated.log[:, :, 0], gated.norm[:, :, 0], emission, padded)
+        move = partial(transfer.forward_message, 0)
         entry, out, shifts = [], [], [start_shift]
-        for q, (pad, local, gate, norm) in enumerate(zip(pads, emissions, gates, norms, strict=True)):
-            before = x
+        for q, (gate, norm, local, pad) in enumerate(zip(*(axis.unbind(1) for axis in axes), strict=True)):
             if q > 0:
-                x, shift = split_slot_shift(transfer.forward_message(0, x, gate, norm), pad)
-                shifts.append(shift)
-            entry.append(x)
-            x, shift = split_slot_shift(x, pad, emission=local, previous=before)
+                root, x, before_scale, shift = forward_slot(move, x, gate, norm, local, pad)
+                shifts.append(before_scale)
+            else:
+                root = x
+                x, shift = split_slot_shift(x, pad, emission=local, previous=x)
+            entry.append(root)
             shifts.append(shift)
             out.append(x)
+        return entry, out, shifts
+
+    @staticmethod
+    def _finish_forward(entry, out, shifts, emission, boundary):
+        x = out[-1]
         scale = torch.stack(shifts, 1).sum(1, dtype=torch.float64)
         if boundary is not None:
             end, shift = split_shift(boundary[1])

@@ -7,6 +7,7 @@ mass however far below the floating range it lies (`swept_log_posteriors`,
 """
 
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import groupby, islice
 
 import torch
@@ -15,9 +16,10 @@ from dre.circuit import programs
 from dre.circuit.call import ChainCall, Conditioned, Forward, Inputs, point_set_leaves
 from dre.circuit.draws import categorical
 from dre.circuit.evidence import FIELDS, RELATION, ChainEvidence, Hidden, Point, Points, Values
+from dre.circuit.graph_sweep import detached_sweeps
 from dre.circuit.log_space import (NEG_INF, finite, log_add, log_product, log_sum, scatter_log_sum, segment_log_sum,
-                                   segment_offsets, split_shift, split_slot_shift)
-from dre.circuit.transfer import Gates, Transfer
+                                   segment_offsets, split_shift)
+from dre.circuit.transfer import Gates, Transfer, backward_slot
 
 ROLE_FIELDS = ((1, 2), (3, 4))
 
@@ -95,30 +97,40 @@ def condition_pass(call: ChainCall, condition: list[ChainEvidence], evidence: li
 
 
 def _sweep(call, condition, evidence, conditioned, transfer, gated, inputs, boundary):
-    forward = call.forward(inputs, transfer, gated, boundary=boundary)
     documents, slots, states = call.documents, call.slots, call.states
     if not slots:
+        forward = call.forward(inputs, transfer, gated, boundary=boundary)
         empty = call.gates.new_empty(documents, 0, states)
         return ConditionPass(call, evidence, condition, conditioned, transfer, gated, inputs, forward, empty,
                              empty, forward.log_evidence.new_empty(documents, 0))
+    x, start_shift, emission = call._start_forward(inputs, None, boundary)
     end = call.gates.new_zeros(documents, states) if boundary is None else boundary[1]
     beta, end_shift = split_shift(end)
-    pads = call.padded().unbind(1)
-    gates = gated.log[:, :, 0].unbind(1)
-    norms = gated.norm[:, :, 0].unbind(1)
-    emissions = forward.emission.unbind(1)
-    after, shifts = [None] * slots, [end_shift]
-    for q in reversed(range(slots)):
-        after[q] = beta
-        if q > 0:
-            moved = transfer.backward_message(0, emissions[q] + beta, gates[q], norms[q])
-            # A padded slot is an identity: the last real slot meets `end` directly.
-            beta, shift = split_slot_shift(moved, pads[q], previous=beta)
-            shifts.append(shift)
-    entry_scale = torch.stack(forward.shifts[:-1], 1).cumsum(1, dtype=torch.float64)[:, ::2]
-    after_scale = torch.stack(shifts, 1).cumsum(1, dtype=torch.float64).flip((1,))
+    pads = call.padded()
+
+    replay = detached_sweeps(transfer, x, beta, gated, emission, pads)
+    if replay is None:
+        entry, out, shifts = call._walk_forward(transfer, gated, pads, x, start_shift, emission)
+        axes = (gated.log[:, :, 0], gated.norm[:, :, 0], emission, pads)
+        move = partial(transfer.backward_message, 0)
+        after, end_scales = [beta], [end_shift]
+        for gate, norm, local, pad in reversed(tuple(zip(*(axis.unbind(1)[1:] for axis in axes), strict=True))):
+            beta, scale = backward_slot(move, beta, gate, norm, local, pad)
+            after.append(beta)
+            end_scales.append(scale)
+        outside = torch.stack(after[::-1], 1)
+    else:
+        messages, first, first_scale = replay
+        entry = [x, *messages.entry.unbind(0)]
+        out = [first, *messages.out.unbind(0)]
+        shifts = [start_shift, first_scale, *messages.forward_scale.flatten(0, 1).unbind(0)]
+        end_scales = [end_shift, *reversed(messages.backward_scale.unbind(0))]
+        outside = torch.cat((messages.preceding.unsqueeze(1), messages.after.transpose(0, 1)), 1)
+    forward = call._finish_forward(entry, out, shifts, emission, boundary)
+    entry_scale = torch.stack(shifts[:-1], 1).cumsum(1, dtype=torch.float64)[:, ::2]
+    after_scale = torch.stack(end_scales, 1).cumsum(1, dtype=torch.float64).flip((1,))
     return ConditionPass(call, evidence, condition, conditioned, transfer, gated, inputs, forward,
-                         torch.stack(forward.entry, 1), torch.stack(after, 1), entry_scale + after_scale)
+                         torch.stack(entry, 1), outside, entry_scale + after_scale)
 
 
 def root_weight(pass_: ConditionPass) -> torch.Tensor:

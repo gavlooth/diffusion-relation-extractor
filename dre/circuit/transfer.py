@@ -13,7 +13,8 @@ from dataclasses import dataclass
 import torch
 from torch.utils.checkpoint import checkpoint
 
-from dre.circuit.log_space import NEG_INF, ProductTable, finite, log_product, log_sum, split_shift
+from dre.circuit.log_space import (NEG_INF, ProductTable, finite, log_product, log_sum, split_shift,
+                                  split_slot_shift)
 
 # Elements of one `[G, rows, S]` partial product (`chain_gated.rs:20`, 256 MiB in 32-bit).
 GATED_ELEMENTS = 1 << 26
@@ -27,6 +28,33 @@ def _subtract_normaliser(message, normaliser):
 
         return subtract_normaliser(message, normaliser)
     return (message - finite(normaliser)).masked_fill(normaliser.isinf() & ~message.isnan(), NEG_INF)
+
+
+def _transition_product(message, gates, table, groups, backward):
+    rows, states = message.shape
+    width = states // groups
+    grouped = message.reshape(rows, groups, width).transpose(0, 1)
+    partial = log_product(grouped, table)
+    if partial.is_cuda:
+        from dre.circuit._cuda_product import GatedSum
+
+        return GatedSum.apply(partial, gates, backward)
+    # Reduce the originating or destination group without copying the gates across states.
+    biases = (gates.transpose(1, 2) if backward else gates).transpose(0, 1)
+    return log_sum(partial.reshape(groups, rows, groups, width) + biases.unsqueeze(-1), 0).view(rows, states)
+
+
+def forward_slot(move, previous, gate, norm, emission, padded):
+    """Enter a slot, then include its emission while keeping padded rows fixed."""
+    entry, before_scale = split_slot_shift(move(previous, gate, norm), padded)
+    out, after_scale = split_slot_shift(entry, padded, emission=emission, previous=previous)
+    return entry, out, before_scale, after_scale
+
+
+def backward_slot(move, following, gate, norm, emission, padded):
+    """Move a slot's message into its predecessor; padding is an identity."""
+    moved = move(emission + following, gate, norm)
+    return split_slot_shift(moved, padded, previous=following)
 
 
 @dataclass
@@ -85,16 +113,7 @@ class Transfer:
         return Gates(log, norm.reshape(*log.shape[:-3], self.edges, self.states))
 
     def _block(self, edge: int, message: torch.Tensor, gates: torch.Tensor, backward: bool) -> torch.Tensor:
-        rows, g, b = message.shape[0], self.groups, self.width
-        grouped = message.reshape(rows, g, b).transpose(0, 1)
-        partial = log_product(grouped, self._table(edge, backward))
-        if partial.is_cuda:
-            from dre.circuit._cuda_product import GatedSum
-
-            return GatedSum.apply(partial, gates, backward)
-        # Reduce the originating or destination group without copying the gates across states.
-        biases = (gates.transpose(1, 2) if backward else gates).transpose(0, 1)
-        return log_sum(partial.reshape(g, rows, g, b) + biases.unsqueeze(-1), 0).view(rows, self.states)
+        return _transition_product(message, gates, self._table(edge, backward), self.groups, backward)
 
     def _chunked(self, edge: int, message: torch.Tensor, gates: torch.Tensor, backward: bool) -> torch.Tensor:
         rows = message.shape[0]

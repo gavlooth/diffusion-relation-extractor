@@ -1,5 +1,6 @@
 """Optimized draws retain the scalar stream, alias choices and evidence laws."""
 
+from collections import OrderedDict
 from dataclasses import fields, replace
 
 import pytest
@@ -7,6 +8,7 @@ import torch
 
 import draw_oracle
 import query_oracle
+from dre.circuit import graph_sweep
 from dre.circuit.draws import _draw_values, categorical, per_document, sample
 from dre.circuit.evidence import ChainEvidence, Point, Points, Values
 from dre.circuit.oracle import Toy
@@ -48,35 +50,49 @@ def batch_call(seed, dtype, soft=True, **shape):
             changes[field.name] = value
         elif isinstance(value, list) and value and isinstance(value[0], torch.Tensor):
             changes[field.name] = [torch.cat([v.to(dtype)] * 3, 0) if field.name in ('potentials', 'soft') else v.to(dtype) for v in value]
-    return toy, replace(call, counts=[2, 1, 0], **changes)
+    return toy, replace(call, counts=[toy.slots, toy.slots - 1, 0], **changes)
 
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_detached_cuda_sweep_preserves_chain_messages_and_padding(dtype):
-    _, call = batch_call(180, dtype, states=64, groups=8)
-    call = on_device(call, "cuda")
-    evidence = [ChainEvidence.hidden(count) for count in call.counts]
-    start = call.initial_gates.new_zeros(3, call.states)
-    end = start.clone()
-    start[1] = -torch.inf
-    end[2, 1] = torch.nan
-    boundary = start, end
-    transfer = call.transfer()
-    gated = transfer.gated(call.gates)
-    conditioned = call.conditioned(evidence)
-    inputs = call.inputs(evidence, conditioned, transfer, gated)
-    args = call, evidence, evidence, conditioned, transfer, gated, inputs, boundary
-    expected = _sweep(*args)
-    with torch.no_grad():
-        actual = _sweep(*args)
-    torch.testing.assert_close(
-        (actual.entry, actual.after, actual.outside_scale, actual.forward.log_evidence, actual.forward.out,
-         actual.forward.shifts),
-        (expected.entry, expected.after, expected.outside_scale, expected.forward.log_evidence, expected.forward.out,
-         expected.forward.shifts),
-        rtol=0, atol=0, equal_nan=True)
+def test_detached_cuda_sweep_preserves_messages_when_graph_is_reused(dtype, monkeypatch):
+    graphs = OrderedDict()
+    monkeypatch.setattr(graph_sweep, "_cache", graphs)
+
+    def inputs(seed, slots):
+        _, call = batch_call(seed, dtype, slots=slots, states=64, groups=8)
+        call = on_device(call, "cuda")
+        evidence = [ChainEvidence.hidden(count) for count in call.counts]
+        start = call.initial_gates.new_zeros(3, call.states)
+        end = start.clone()
+        start[1] = -torch.inf
+        end[2, 1] = torch.nan
+        transfer = call.transfer()
+        gated = transfer.gated(call.gates)
+        conditioned = call.conditioned(evidence)
+        leaves = call.inputs(evidence, conditioned, transfer, gated)
+        return call, evidence, evidence, conditioned, transfer, gated, leaves, (start, end)
+
+    def messages(sweep):
+        return (sweep.entry, sweep.after, sweep.outside_scale, sweep.forward.log_evidence, sweep.forward.out,
+                sweep.forward.shifts)
+
+    first, next_call = inputs(180, 19), inputs(181, 14)
+    eager = _sweep(*first), _sweep(*next_call)
+    with torch.inference_mode():
+        previous = _sweep(*first)
+    assert len(graphs) == 1
+    cached = next(iter(graphs.values()))
+    current = torch.cuda.current_stream()
+    stream = torch.cuda.Stream()
+    stream.wait_stream(current)
+    with torch.cuda.stream(stream), torch.no_grad():
+        latest = _sweep(*next_call)
+    current.wait_stream(stream)
+    assert list(graphs.values()) == [cached]
+    torch.testing.assert_close(tuple(map(messages, (previous, latest))), tuple(map(messages, eager)),
+                               rtol=0, atol=0, equal_nan=True)
 
 
 @pytest.mark.parametrize("offset", [-2048., -float(2**27)])
