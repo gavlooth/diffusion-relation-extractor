@@ -1,4 +1,4 @@
-# Level clock and last-call choice
+# Opening actions and diffusion level
 
 These are extra decoder adaptations to [S1](https://arxiv.org/html/2510.17206v2)
 and [S2](https://arxiv.org/html/2610.25723v1), not paper mechanisms. They read the
@@ -16,22 +16,42 @@ accepted revisions. The previous observations are raw counters, not a quiet-call
 flag. Two memory-width GELU layers precede the scalar output. Width follows the
 actual document-memory width; there is no narrower hidden layer or second memory.
 
-The clock predicts a decrement fraction. Its complement multiplies the current
+The clock also reads a learned projection of log(1 + openings). It predicts a
+decrement fraction. Its complement multiplies the current
 level. Only floating-point projection makes the result representably positive
 and strictly smaller than the current level. Levels use FP64, including the
 count posterior. Projection reserves a positive representable successor for
 every remaining machine call, even when the sigmoid saturates.
-The stop head predicts by how much another ordinary call is expected to change
-the finished answer's F1. A zero or negative prediction finishes the trajectory
-when slots exist or the count proposal is zero. At equal expected quality the
-shorter available route wins (D10).
 
-The task has an unknown number of facts, so the circuit starts with no slots.
-When that state receives a positive count, the proposed slots must reach the
-circuit before a natural stop can end the trajectory. The circuit can still
-choose EMPTY for every slot (D8). A machine limit reached on that opening
-uses the existing call-cap completion. Once slots exist, later count proposals
-cannot prevent the learned stop. Training and extraction share this rule (D6).
+## Joint choice of finish, refinement and openings
+
+[H185](../../experiments/results/H185-joint-opening-actions.md) replaces the
+independent stop decision and automatic mode opening with one choice. FINISH
+has value zero. CONTINUE(0) refines the existing canvas. CONTINUE(n) opens n
+new slots and refines. All counts through the remaining room compete. The
+unknown fact inventory keeps its own count likelihood and supplies a detached
+distribution p over this range.
+
+The score for n starts at the signed continuation estimate plus p(n) minus
+the largest mass. The learned correction reads the entire posterior as a
+weighted mean of count embeddings. Embeddings use log(1 + n) and whether n
+is zero. Memory and the posterior produce coefficients for the embedding
+and for the local mass, cumulative probability and remaining tail. The
+embedding dot product is scaled by the square root of the memory width.
+These extra projections and the clock's opening projection start at zero,
+preserving the old mode score and level on checkpoint migration.
+
+With no slots and a positive mode, both FINISH and CONTINUE(0) are excluded.
+The circuit must see a positive opening and can still emit EMPTY everywhere
+(D8). Otherwise a tie at zero finishes (D10). Tied best continuations prefer
+the mode, then the smallest count. At the machine limit only the mode and
+legal finish compete. A natural finish opens nothing. A ceiling completion
+opens the mode. Both retain circuit revision and the final draw. Training
+and extraction use the same choice (D6).
+
+The clock uses the selected continuation count. For a natural finish its
+ordinary training comparison uses the inventory mode. Each alternative
+continuation gets its own clock evaluation before any new slot is drawn.
 
 ## Forward-equivalent clock
 
@@ -52,7 +72,51 @@ The label inverts the resulting piecewise quadratic unresolved share, projects
 the level into \((0,t)\), and trains the next/current ratio by mean squared
 error. It does not use F1 to assign a diffusion level (D4/D5).
 
-## Terminal advantage
+## Paired action supervision
+
+Select a fully labelled own trajectory and a call independently of its
+realized length. Use the first natural finish if it comes sooner. Never start
+a comparison at the machine limit or move a skipped comparison to a later call.
+
+Remove the chosen action. A keyed draw chooses uniformly among the remaining
+legal kinds of action (finish, refine, open). For an opening, each possible
+inventory k distributes its mass uniformly among its positive prefixes.
+Thus count n receives the sum of p(k)/k over k ≥ n. Compute in log space,
+exclude the chosen count and renormalize. Skip if no alternative remains.
+
+Clone the pre-call row and draw stream. Run the alternative and follow the
+policy thereafter. Reuse executed policy calls for the chosen action and run
+the missing suffix. Score both terminal draws with the same independently
+completed siblings, proposed-entity linker, legal projection and evaluator.
+Fit the alternative score minus the chosen score to the corresponding signed
+difference in document F1 by squared error. Replay detached count inputs to
+train shared memory. Choices, count probabilities, suffixes and rewards
+carry no gradient. Count likelihood, denoising and paired revisions retain
+their own objectives (D4, D6, D8, D11).
+
+The action report uses −1 for finish and the opening count for continuation.
+It records both decisions, right/wrong/missed counts, exits, ceiling use,
+suffix lengths, reused calls and elapsed suffix and pooling time. H185
+retains the H182 sampling lottery below. Two continuations can both need
+full suffixes, so the worst case before reuse is (T + 1) × C calls with T
+trajectories and a machine limit of C calls. The old timings cannot predict
+the current training cost.
+
+## History — binary finish decision and mode openings
+
+The stop head predicts by how much another ordinary call is expected to change
+the finished answer's F1. A zero or negative prediction finishes the trajectory
+when slots exist or the count proposal is zero. At equal expected quality the
+shorter available route wins (D10).
+
+The task has an unknown number of facts, so the circuit starts with no slots.
+When that state receives a positive count, the proposed slots must reach the
+circuit before a natural stop can end the trajectory. The circuit can still
+choose EMPTY for every slot (D8). A machine limit reached on that opening
+uses the existing call-cap completion. Once slots exist, later count proposals
+cannot prevent the learned stop. Training and extraction share this rule (D6).
+
+### Terminal advantage
 
 Only a trusted complete inventory, including an explicitly empty one, can
 supply a stop label. First pick an own-trajectory call without inspecting its
@@ -100,7 +164,7 @@ and pooled-readout time, ordinary calls reused, births and accepted retries.
 For suffixes with no births it also counts revisits to held states; accepted
 retries on a repeated state alone do not improve the target.
 
-## Probe cost and sampling
+### Probe cost and sampling
 
 H182 uses a 6.37-second average allowance per logical update. The 37
 calibration updates, 12745–12781, averaged 101/37 complete own occurrences.

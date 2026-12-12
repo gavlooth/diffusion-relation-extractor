@@ -30,8 +30,8 @@ At the full-model level, [`RelationExtractor`](../../dre/model.py) exposes `enco
 | Part | Current interface and reference |
 |---|---|
 | Field query, H174 | [`FieldQuery`](field_query.md) reads each of the five D3 mixtures at its own learned scale and widens scalar kinds separately. The trained read is embedded at warm load. |
-| Count and document memory, parts 1–2 | [`DocumentMemory` and `CountNetwork`](document_memory.md) read pooled source/slot vectors and state observations. The document/trajectory GRU gives the missing-count law; its legal integer mode chooses births. `model.document_memory` is `model.count.document_memory`. |
-| Level clock and last-call choice, parts 3–4 | [`LevelClock` and `TrajectoryStop`](level_clock_and_stop.md) read that document memory and scalar observations outside the denoiser. They choose the next positive lower level and whether the upcoming call is the last. |
+| Count and document memory, parts 1–2 | [`DocumentMemory` and `CountNetwork`](document_memory.md) read pooled source/slot vectors and state observations. The document/trajectory GRU gives the missing-count law used to score openings. `model.document_memory` is `model.count.document_memory`. |
+| Opening actions and level clock, H185 | [`ActionValues` and `LevelClock`](level_clock_and_stop.md) use document memory outside the denoiser. The choice is finish, refine or open a legal number of slots. The clock reads the selected count to choose a positive lower level. |
 | Held-value choice, part 5 | [`RevisionNetwork`](held_value_choice.md) reads held and returned content, slot keep memory and `PreparedCall.document_memory`. It chooses a legal group to release; the circuit draws replacements and compares their event probabilities. |
 | Same-entity linker, H176 | [`SameEntityLinker`](linker_inputs.md) reads mention blocks at their own learned scales and widens lexical kinds separately. It groups mentions after the circuit; it does not choose facts or scores. |
 

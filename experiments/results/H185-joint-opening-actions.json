@@ -1,0 +1,59 @@
+{
+  "id": "H185-joint-opening-actions",
+  "test_index": 0,
+  "tier": 2,
+  "verdict": "SURVIVES",
+  "reasons": [
+    "all predicted signatures pass and no guardrail fails"
+  ],
+  "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47",
+  "n_documents": 15,
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 20261106,
+    "confidence": 0.95,
+    "unit": "canonical_document",
+    "interval": "percentile",
+    "zero_denominator": 0
+  },
+  "signature": [
+    {
+      "metric": "completion:count_reward_cross_seed",
+      "sources": [],
+      "direction": "up",
+      "control": 0,
+      "treatment": 0.018336962297720725,
+      "point_estimate": 0.018336962297720725,
+      "ci95": [
+        0.008823800659988404,
+        0.02867971284957409
+      ],
+      "n_documents": 15,
+      "min_effect": 0,
+      "passed": true,
+      "reasons": []
+    }
+  ],
+  "guardrails": [],
+  "entry_commit": "fd2fa6e725419fa3e231c09d304324413d816188",
+  "entry_sha256": "d39764ee2d1841056913d196381d04f6ddfe79db8fd2a3e31b44bd3e190a9041",
+  "report_inventory": {
+    "control": {
+      "sha256": "0606be474eee60bdc418764080c31e415308792aab38bcb61164f4c307e7d518",
+      "evaluator_sha256": "bfc02836a8a39bd5255e529429085a0d973741196d2fa40526967cc31978acee",
+      "model_sha256": "bb3a1aacd8267cacf84efd4020f27d033271b2c93ff25cf310ab5270a5bee597",
+      "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47"
+    },
+    "treatment": {
+      "sha256": "d62ba7abf31e7f40033dba1143ff8685d6db1355c5ad88def5296c3dcf8fcebd",
+      "evaluator_sha256": "bfc02836a8a39bd5255e529429085a0d973741196d2fa40526967cc31978acee",
+      "model_sha256": "bb3a1aacd8267cacf84efd4020f27d033271b2c93ff25cf310ab5270a5bee597",
+      "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47"
+    }
+  },
+  "reports": {
+    "control": "/home/christos/dre-scratch/port/h185-signal/admission/H185-joint-opening-actions/test-0/control/report.json",
+    "treatment": "/home/christos/dre-scratch/port/h185-signal/admission/H185-joint-opening-actions/test-0/treatment/report.json"
+  },
+  "decided_at": "2026-12-12T10:28:48.017Z"
+}

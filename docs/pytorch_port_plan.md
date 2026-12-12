@@ -63,8 +63,8 @@ The [30-block map](references/encoder_depth.md) keeps the early bank after block
 | circuit: the exact normalised joint over the five fields | A | implemented; [circuit in Python](references/circuit_in_python.md) |
 | soft-mask strength, circuit gates, forward exposure weight, feedback from earlier calls | A | protected by the source papers and D3, D4 |
 | keep network | A | built in H165 to H173 |
-| count and document memory | C | parts 1–2 merged: document/trajectory GRU, count law and legal-mode openings; [document memory](references/document_memory.md) |
-| level clock and stop choice | C | parts 3–4 merged, with the stop-training probe rate calibrated on archived GPU timings ([level clock and last-call choice](references/level_clock_and_stop.md), [H182 cost and coverage](../experiments/results/H182-stop-probe-gpu-budget.md)) |
+| count and document memory | C | The [document GRU](references/document_memory.md) predicts the missing-count distribution for the joint opening decision. |
+| opening actions and level clock | C | [H185 joint decision](references/level_clock_and_stop.md) implemented. The [H182 sampling rate](../experiments/results/H182-stop-probe-gpu-budget.md) needs new cost measurements for paired continuations. |
 | choice of a held value to try again | C | part 5 merged; [held-value choice](references/held_value_choice.md); circuit comparison still decides whether a replacement is accepted |
 | same-entity linker | B | merged H176; [linker inputs](references/linker_inputs.md) |
 
@@ -110,9 +110,9 @@ SentencePiece must be 0.2.1, the release the Rust build uses (0.2.3 splits one t
 3. **Field query H174 — done.** [Per-field scales and widened scalar reads](references/field_query.md), with the trained read embedded at load.
 4. **Linker inputs H176 — done.** [Per-block scales and widened lexical reads](references/linker_inputs.md), preserving loaded probabilities and groups.
 5. **Part 1, document/trajectory memory — done.** [GRU count memory](references/document_memory.md) replaces carried previous-call measures and eight signed differences.
-6. **Part 2, openings — done.** The [legal count-law mode](references/document_memory.md) replaces the expected-F1 tail cut and plus-one cap. Covered-state calibration is recorded in that note, with no generalisation result implied.
+6. **Part 2, openings — done.** The [missing-count law](references/document_memory.md) supplies the distribution used in part 4. Its mode sets the initial preference and the ordinary count at the machine limit.
 7. **Part 3, next level — done.** The [learned clock](references/level_clock_and_stop.md) replaces fixed halving and keeps FP64 levels positive and strictly decreasing.
-8. **Part 4, last-call choice — done.** The [learned stop readout](references/level_clock_and_stop.md) replaces the previous-quiet-call rule. Forced circuit completion and the separate machine ceiling remain.
+8. **Part 4, last-call choice — done.** [H185](references/level_clock_and_stop.md) scores finishing, refining and opening jointly. The clock reads the selected number of openings. Forced circuit completion and the separate machine ceiling remain.
 9. **Part 5, held-value choice — done.** [One learned legal group choice](references/held_value_choice.md) replaces fixed surprise ranking and the separate late reopening output. The circuit still draws and scores replacements.
 10. **GHC — done; speed work open.** [Grouped reads/writes](references/ghc.md) retain oHC and tied-load exactness. CPU component costs are recorded; they are not full GPU training timings.
 11. **30-block depth — done.** [Ten inserted identity blocks](references/encoder_depth.md); current operator counts are in the encoder table.
@@ -120,6 +120,7 @@ SentencePiece must be 0.2.1, the release the Rust build uses (0.2.3 splits one t
 
 ### Offline decisions and deployment requirements
 
+- **H185 survived the frozen comparison.** [Opening counts gave different terminal rewards](../experiments/results/H185-joint-opening-actions.md). Hardest-batch replay and a registered adaptation comparison remain before deployment.
 - **H181 survived.** The scoring-slot floor projects recovery of 530 complete-inventory facts within capacity. The current build still needs GPU measurements of the added keyed circuit work, update time and peak memory. [H181 decision](../experiments/ledger/H181-complete-inventory-scoring-slots.json)
 - **H182 survived.** The calibration projects 3.41 seconds per update for stop probes against the 6.37-second allowance. The four frozen newer updates average a projected 7.03 seconds per update. Measure probe cost on the current build, including replay and backward, and confirm the average on a comparable update mix. [H182 decision](../experiments/ledger/H182-stop-probe-gpu-budget.json)
 - **H183 was killed.** Older role proposals increased held-out revision-choice loss against both controls. [H183 decision](../experiments/ledger/H183-older-role-proposal-evidence.json)

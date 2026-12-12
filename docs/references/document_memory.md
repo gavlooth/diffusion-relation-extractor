@@ -3,7 +3,8 @@
 Extra adaptations to [S1](https://arxiv.org/html/2510.17206v2) and
 [S2](https://arxiv.org/html/2610.25723v1): a relation extractor must decide the
 size of an unknown fact set. A document-level GRU reads the current state to
-predict missing facts; its integer mode also chooses how many slots to open.
+predict missing facts. The [opening decision](level_clock_and_stop.md) reads
+the full distribution to choose how many slots to open or whether to finish.
 The recurrence is outside the denoiser and circuit (D3). Fields, EMPTY and
 scores still come from the circuit; source text, soft evidence, corruption,
 slot interaction and forced final completion are unchanged (D1–D8).
@@ -14,10 +15,10 @@ This replaces the count MLP's previous-call measures, eight signed differences,
 all their gates, rounded occupancy input, expected-F1 birth tail and plus-one
 birth cap. The two collision summaries remain: the short fit does not establish
 that pooled vectors replace them. The ceiling's **full tail cut is removed**;
-a ceiling call uses the same legal count mode as an ordinary call and then
+a ceiling call uses the legal count mode and then
 completes every slot. A natural final call still opens nothing. The ceiling
-and its reported exit remain machine limits. Clock and stopping have their
-own document-memory readouts, not extra count rules.
+and its reported exit remain machine limits. The clock reads document memory and the
+chosen number of openings.
 
 `DocumentMemory.initial(documents, device)` returns `[D,512]`.
 `advance(state, pooled_document, pooled_slots, scalars)` returns `[D,512]`.
