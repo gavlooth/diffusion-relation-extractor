@@ -85,15 +85,12 @@ class FieldMarginals:
 
 @torch.no_grad()
 def condition_pass(call: ChainCall, condition: list[ChainEvidence], evidence: list[ChainEvidence] | None = None,
-                   boundary: tuple[torch.Tensor, torch.Tensor] | None = None, *,
-                   transfer: Transfer | None = None) -> ConditionPass:
-    """Forward and backward sweep of `evidence` (default: the condition itself) under `condition`.
-
-    A caller can share one `transfer` of the call's own detached transition across passes."""
+                   boundary: tuple[torch.Tensor, torch.Tensor] | None = None) -> ConditionPass:
+    """Forward and backward sweep of `evidence` (default: the condition itself) under `condition`."""
     call = call.detached()
     evidence = condition if evidence is None else evidence
     conditioned = call.conditioned(condition)
-    transfer = call.transfer() if transfer is None else transfer
+    transfer = call.transfer()
     gated = transfer.gated(call.gates)
     inputs = call.inputs(evidence, conditioned, transfer, gated)
     return _sweep(call, condition, evidence, conditioned, transfer, gated, inputs, boundary)

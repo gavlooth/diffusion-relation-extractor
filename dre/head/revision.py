@@ -125,9 +125,8 @@ class RevisionExamples:
     inputs: torch.Tensor
     masks: torch.Tensor
     slots: list[tuple[int, int]]
-    held: torch.Tensor
-    supplied: torch.Tensor
-    counts: list[int]
+    held: list
+    supplied: list
 
 
 @dataclass
@@ -221,5 +220,7 @@ def revision_inputs(process, frame, document_memory, span_source):
     blocks.extend((memory, document_memory[row_at], flags, history, progress))
     free = ((present & ~supplied) * (1 << torch.arange(current.shape[1], device=device))).sum(-1)
     masks = torch.stack(_action_masks(free, (current[:, 0] >= 0) & (current[:, 0] != no_relation)), -1)
+    held = [[list(None if v < 0 else v for v in slot) for slot in row[:count]]
+            for row, count in zip(host_values.tolist(), process.counts, strict=True)]
     return RevisionExamples(torch.cat(blocks, -1).detach(), masks,
-                            [tuple(address) for address in addresses.tolist()], host_values, host_supplied, process.counts)
+                            [tuple(address) for address in addresses.tolist()], held, host_supplied.tolist())

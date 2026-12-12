@@ -6,7 +6,6 @@ previous circuit law at a held or sampled start through S1 soft masks (D2, D3, D
 """
 
 from dataclasses import dataclass, fields
-from functools import cached_property
 import hashlib
 import math
 from weakref import ref
@@ -16,7 +15,6 @@ import torch
 from dre.circuit.draws import per_document
 from dre.circuit.evidence import field_conjunction
 from dre.circuit.queries import ProposalSource, SlotQuery, condition_pass, proposal_log_probabilities, slot_queries
-from dre.circuit.transfer import Transfer
 from dre.head.count import CountContext
 from dre.head.keep import (KEEP_UNITS, SourceSpans, keep_inputs, keep_label_scores,
                            keep_slot_scalars, law_summaries)
@@ -72,6 +70,7 @@ class StepResult:
     frame: object
     condition: list
     births: object
+    keep: KeepExamples | None
     committed: int
     accepted_revisions: int
     decision: object
@@ -146,12 +145,6 @@ class ReverseProcess:
         return [torch.Generator(device=self.model.device).manual_seed(random_key(seed, site, call))
                 for seed, call in zip(self.seeds, self.calls, strict=True)]
 
-    @cached_property
-    def query_transfer(self):
-        """Reverse calls and their forks share the frozen intrinsic transition, not gates or evidence."""
-        circuit = self.model.chain_circuit
-        return Transfer(circuit.transition.detach(), circuit.gate_groups)
-
     def prepare_call(self):
         """Differentiable prepass and count pools; query-derived readings stay detached."""
         # Training can install a forward-corrupted state and its slot layout here.
@@ -160,8 +153,7 @@ class ReverseProcess:
         if self.legal.shape[:2] != self.slots.slot_valid.shape:
             self.legal = self._legal()
         frame = self.model.denoise(self.encoded, self.state, self.slots, self.legal)
-        prepass = (condition_pass(frame.circuit, self._evidence(frame), transfer=self.query_transfer)
-                   if any(self.counts) else None)
+        prepass = condition_pass(frame.circuit, self._evidence(frame)) if any(self.counts) else None
         for context, level, call in zip(self.contexts, self.levels, self.calls, strict=True):
             context.at_call(level, call)
         inputs, measures = self.model.count_inputs(frame, self.keys, self.contexts, self.max_slots,
@@ -226,8 +218,7 @@ class ReverseProcess:
             streams = [None if scope is None else torch.rand(per_document(count),
                 generator=torch.Generator().manual_seed(random_key(seed, 'revision', call)), dtype=torch.float64).tolist()
                 for scope, count, seed, call in zip(scopes, self.counts, self.seeds, self.calls, strict=True)]
-            retried, proposed = retry_held_values(frame.circuit, self._evidence(frame), scopes, streams, source,
-                                                  transfer=self.query_transfer)
+            retried, proposed = retry_held_values(frame.circuit, self._evidence(frame), scopes, streams, source)
             if self.retry_observer is not None:
                 self.retry_observer(retried)
             revisions = [int(result is not None and result.accepted) for result in retried]
@@ -251,7 +242,7 @@ class ReverseProcess:
         if any(count and enabled for count, enabled in zip(self.counts, feedback_rows, strict=True)):
             prepass = prepared.prepass
             if prepass is None:
-                prepass = condition_pass(frame.circuit, self._evidence(frame), transfer=self.query_transfer)
+                prepass = condition_pass(frame.circuit, self._evidence(frame))
             enabled = torch.tensor(feedback_rows, dtype=torch.bool, device=self.model.device)
             keys = None
             if not all(feedback_rows):
@@ -296,18 +287,14 @@ class ReverseProcess:
     def content_frame(self):
         return self.model.denoise(self.encoded, self.state, self.slots, self.legal)
 
-    def _proposal_queries(self, frame, pass_, samples, source, drawn, drawn_host, held, offered, active, terminal,
-                          read_facts):
-        """Score the complete offered set, and the sampled fact where the caller reads it, by exact queries."""
+    def _proposal_queries(self, frame, pass_, samples, source, drawn, drawn_host, held, offered, active, terminal):
+        """Score the sampled fact and the complete offered set by exact circuit queries."""
         empty = drawn[..., 0] == self.model.no_relation
         pairs = drawn[..., 1:].unflatten(-1, (2, 2))
         sizes = torch.tensor(list(map(len, self.boundaries)))[:, None, None, None]
+        fact = active & ~empty & (pairs < sizes).all((2, 3)) & (pairs[..., 0] < pairs[..., 1]).all(-1)
         joint = (offered.sum(-1) >= 2) & ~terminal
-        joint_complete = joint & (offered | (held >= 0)).all(-1)
-        # Training reads a fact's probability only where it is the whole offered joint event.
-        fact = ((active if read_facts else joint_complete) & ~empty & (pairs < sizes).all((2, 3))
-                & (pairs[..., 0] < pairs[..., 1]).all(-1))
-        joint_is_fact = joint_complete & fact
+        joint_is_fact = joint & fact & (offered | (held >= 0)).all(-1)
         addresses = torch.stack((joint & ~joint_is_fact, fact), -1).nonzero()
         queries = [[] for _ in self.counts]
         masks = offered.tolist()
@@ -329,15 +316,14 @@ class ReverseProcess:
             counts = at[0].new_tensor(self.counts)
             log_probabilities[at] = conditional_log_probability(
                 answers.log_evidence, answers.log_condition[at[0]], counts[at[0]], require_mass=at[2].bool())
-        scores = log_probabilities[..., 1].exp().masked_fill(~fact.to(self.model.device), 0.) if read_facts else None
+        scores = log_probabilities[..., 1].exp().masked_fill(~fact.to(self.model.device), 0.)
         together = torch.where(joint_is_fact.to(self.model.device), log_probabilities[..., 1], log_probabilities[..., 0])
         return together, scores, joint, log_probabilities.isnan().any().reshape(1)
 
     @torch.no_grad()
-    def refine(self, frame, prepared, *, label_rows=(), read_facts=False):
-        """Advance the call; read fact scores and keep labels only for the callers that use them."""
+    def refine(self, frame, prepared):
         evidence = self._evidence(frame)
-        pass_ = condition_pass(frame.circuit, evidence, transfer=self.query_transfer)
+        pass_ = condition_pass(frame.circuit, evidence)
         streams = [None if done else torch.rand(per_document(count), generator=generator, dtype=torch.float64).tolist()
                    for done, count, generator in zip(self.done, self.counts, self.generators, strict=True)]
         source, spans = self._source()
@@ -367,7 +353,7 @@ class ReverseProcess:
             offered[:, :old.shape[1], 2::2] &= ~(changed_start & ordinary)
         offered[..., 2::2] &= (held[..., 1::2] >= 0) | offered[..., 1::2]
         joint, scores, has_joint, invalid_scores = self._proposal_queries(
-            frame, pass_, samples, source, drawn, drawn_host, held, offered, active, terminal, read_facts)
+            frame, pass_, samples, source, drawn, drawn_host, held, offered, active, terminal)
 
         addresses = (active & ~terminal & (offered | ((held >= 0) & ~supplied)).any(-1)).nonzero()
         device = self.model.device
@@ -429,44 +415,33 @@ class ReverseProcess:
             self.keep_fresh[row_at, slot_at] = False
             self.keep_decisions[row_at, slot_at] = torch.where(offered_tensor, kept.to(frame.hidden.dtype) * 2 - 1, 0)
         totals = commit.sum((1, 2))
-        payload = [totals, invalid_scores]
-        if scores is not None:
-            payload.append(scores.flatten())
-        labels_at = None
-        if label_rows and len(addresses):
-            labelled = torch.zeros(self.rows, dtype=torch.bool)
-            labelled[list(label_rows)] = True
-            selected = labelled[addresses[:, 0]].nonzero().flatten()
-            if len(selected):
-                take = selected.to(device)
-                labels_at = addresses[selected]
-                prefixes, checked = read.prefixes[take], read.checked[take]
-                savings = keep_label_scores(read.step.logits[take], prefixes, checked, read.set_logits[take])
-                payload.append(savings.flatten())
-        readouts = torch.cat(payload).tolist()
-        if readouts[self.rows]:
+        payload = [totals, scores.flatten()]
+        if len(addresses):
+            savings = keep_label_scores(read.step.logits, read.prefixes, read.checked, read.set_logits)
+            payload.append(savings.flatten())
+        readouts = torch.cat([*payload, invalid_scores]).tolist()
+        if readouts.pop():
             raise ValueError("invalid canonical sampled-event score or condition")
-        start = self.rows + 1
-        if labels_at is not None:
-            first = start + (scores.numel() if scores is not None else 0)
+        if len(addresses):
+            first = self.rows + scores.numel()
             size = 1 << KEEP_UNITS
             label_scores = [readouts[i:i + size] for i in range(first, len(readouts), size)]
-            own_addresses = [tuple(address) for address in labels_at.tolist()]
+            own_addresses = [tuple(address) for address in addresses.tolist()]
             offers = [rel | ((ss or se) << 1) | ((os or oe) << 2)
-                      for rel, ss, se, os, oe in offered[labels_at[:, 0], labels_at[:, 1]].tolist()]
-            examples = KeepExamples(inputs[take], own_addresses, [drawn_host[row][slot] for row, slot in own_addresses],
-                                    offers, label_scores, prefixes, checked)
+                      for rel, ss, se, os, oe in offered[addresses[:, 0], addresses[:, 1]].tolist()]
+            examples = KeepExamples(inputs, own_addresses, [drawn_host[row][slot] for row, slot in own_addresses],
+                                    offers, label_scores, read.prefixes, read.checked)
         values = torch.where(commit, drawn_device, self.state.values) if any(readouts[:self.rows]) else self.state.values
-        results = [] if read_facts else None
+        results = []
         for row, birth in enumerate(prepared.births):
+            committed = int(readouts[row])
+            at = self.rows + row * width
+            drawn_row = drawn_host[row][:self.counts[row]]
+            row_scores = readouts[at:at + self.counts[row]]
             if not self.done[row]:
-                committed = int(readouts[row])
-                if results is not None:
-                    at = start + row * width
-                    count = self.counts[row]
-                    results.append(StepResult(self.calls[row] + 1, self.levels[row], drawn_host[row][:count],
-                        readouts[at:at + count], frame, evidence, birth, committed, self.accepted_revisions[row],
-                        prepared.decisions[row], row))
+                results.append(StepResult(self.calls[row] + 1, self.levels[row], drawn_row, row_scores, frame,
+                    evidence, birth, examples, committed, self.accepted_revisions[row],
+                    prepared.decisions[row], row))
                 self.previous_actions[row] = [birth.newborn_count, committed, self.accepted_revisions[row]]
                 self.levels[row] = birth.next_level
                 self.calls[row] += 1
@@ -474,15 +449,14 @@ class ReverseProcess:
                 if birth.last:
                     self.exits[row] = ('capacity' if self.capacity_reached[row] else
                                        'call_cap' if birth.cap_terminal else 'natural_stop')
-            elif results is not None:
+            else:
                 results.append(None)
         soft = frame.soft_mask(laws) if laws is not None else None
         self.state = FieldState(values, self.state.supplied, soft)
-        return results, examples
+        return results
 
     @torch.no_grad()
     def step(self):
         prepared = self.prepare_call()
         self.apply_openings(prepared)
-        results, _ = self.refine(self.content_frame(), prepared, read_facts=True)
-        return results
+        return self.refine(self.content_frame(), prepared)
