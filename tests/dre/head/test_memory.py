@@ -15,6 +15,17 @@ def test_memory_advance_has_correct_input_gradients():
     assert_gradients(memory.advance, state, document, slots, scalars)
 
 
+def test_current_read_retains_raw_scalars_and_full_pools():
+    memory = DocumentMemory(pooled_width=3, width=512)
+    document, slots = torch.randn(2, 3), torch.randn(2, 3)
+    scalars = torch.randn(2, len(MEMORY_SCALARS))
+    current = memory.inputs(document, slots, scalars)
+    assert [layer.out_features for layer in memory.scalar_lifts] == [128, 128, 128, 64, 64, 64, 128]
+    torch.testing.assert_close(current[:, :3], torch.nn.functional.rms_norm(document, (3,)))
+    torch.testing.assert_close(current[:, 3:6], torch.nn.functional.rms_norm(slots, (3,)))
+    torch.testing.assert_close(current[:, 6:6 + len(MEMORY_SCALARS)], scalars)
+
+
 def test_memory_replay_reaches_initial_state_and_earlier_reads():
     torch.manual_seed(9)
     memory = DocumentMemory(pooled_width=3, width=4).double()

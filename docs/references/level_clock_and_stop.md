@@ -8,12 +8,16 @@ Neither changes the last call's circuit revision, fresh draw or forced completio
 
 ## Inputs and outputs
 
-Each readout separately normalizes document memory. Each of twelve scalar
-observations has its own memory-width GELU embedding, summed with that memory:
-level, log call, room and slot shares, eligible hidden and held field shares,
+Each readout concatenates document memory, current document inputs, the legal
+count distribution and its GELU projection. It also retains the following
+observations alongside separate GELU projections of related groups.
+Level, log call, room and slot shares, eligible hidden and held field shares,
 missing-count zero mass, mean and variance, and log previous births, keeps and
-accepted revisions. The previous observations are raw counters, not a quiet-call
-flag. The clock uses two memory-width GELU layers and predicts a
+accepted revisions. Both readouts see how much the expected missing share
+and eligible hidden share fell on the previous call, and how much smaller
+each reduction was than the one before. Absent differences start at zero.
+New openings can increase hidden share, so these changes are evidence for
+the decision and never force a stop. The clock uses two memory-width GELU layers and predicts a
 decrement fraction. Its complement multiplies the current
 level. Only floating-point projection makes the result representably positive
 and strictly smaller than the current level. Levels use FP64, including the
@@ -31,7 +35,11 @@ EMPTY also counts as occupied. The circuit still decides every fact.
 
 Once slots exist, the legal count mode supplies the proposed opening count.
 The [private stop GRU](../stop_gru_plan.md) reads the detached features above
-and proposed next level. Positive predicted benefit continues, including
+and the clock's hidden vector, proposed next level and its GELU projection.
+Its previous state queries valid slot memories. The same attention weights
+read field-law statistics, keep logits and decisions, revision probabilities,
+attempted fields and acceptance. The keep network separately attends to other
+slots of the same trajectory, excluding itself. Positive predicted benefit continues, including
 refinement with zero openings. Other scores finish. Only continuing rows
 advance private memory. A machine limit still forces completion.
 

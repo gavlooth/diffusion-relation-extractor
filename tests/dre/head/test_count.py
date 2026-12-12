@@ -92,7 +92,7 @@ def test_history_replay_matches_live_reads_and_is_independent_by_document():
     current = model.document_memory.initial(1, "cpu")
     expected_loss = current.sum() * 0
     for record in records[0]:
-        logs, current = model.read([record.inputs], current)
+        logs, current, _ = model.read([record.inputs], current)
         expected_loss = expected_loss - logs[0, record.target]
     torch.testing.assert_close(state[:1], current)
     torch.testing.assert_close(loss[0], expected_loss)
@@ -101,7 +101,8 @@ def test_history_replay_matches_live_reads_and_is_independent_by_document():
     after, _, _ = model.replay(records)
     torch.testing.assert_close(state[0], after[0])
     attached = inputs(model, slots=2)
-    logs, _ = model.read([attached], state[:1])
+    logs, _, current = model.read([attached], state[:1])
+    assert current.shape == (1, model.document_memory.input_width)
     (-logs[0, 1] + loss[0]).backward()
     assert model.document_memory.initial_state.grad.abs().sum() > 0
     assert model.document_memory.recurrent.weight_hh.grad.abs().sum() > 0

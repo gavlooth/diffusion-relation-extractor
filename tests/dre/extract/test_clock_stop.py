@@ -140,7 +140,7 @@ def test_suffix_scores_the_policy_terminal_only(improves):
             decision = OpeningDecision(0., 0, .5)
             birth = slot_birth_plan(existing_slots=1, decision=decision, last=False,
                                     at_call_cap=self.calls[0] + 1 == self.max_calls)
-            return PreparedCall(None, [], [], None, None, [birth], [decision], None, None, None, None, None)
+            return PreparedCall(None, [], [], None, None, [birth], [decision], None, None, None, None, None, ())
 
         def apply_openings(self, prepared):
             self.birth = prepared.births[0]
@@ -182,10 +182,12 @@ def test_action_advantage_holds_the_sibling_answer_constant():
 @pytest.mark.parametrize('kind', [LevelClock, ActionValues])
 def test_readout_parameters_and_memory_have_correct_gradients(kind):
     torch.manual_seed(7)
-    head = kind(3).double()
+    head = (LevelClock(3, 2) if kind is LevelClock else ActionValues(3, 2, 2)).double()
     parameters = dict(head.named_parameters())
     flat = torch.cat([value.detach().flatten() for value in parameters.values()])
     scalars = torch.randn(2, len(DECISION_SCALARS), dtype=torch.double)
+    current = torch.randn(2, 2, dtype=torch.double)
+    law = torch.randn(2, 4, dtype=torch.double).softmax(-1)
 
     def run(values, memory):
         own, first = {}, 0
@@ -193,40 +195,49 @@ def test_readout_parameters_and_memory_have_correct_gradients(kind):
             own[name] = values[first:first + value.numel()].reshape(value.shape)
             first += value.numel()
         if kind is LevelClock:
-            return functional_call(head, own, (memory, [.7, .4], scalars, [3, 3]))
-        args = (torch.ones_like(memory), scalars, memory.new_tensor([.3, .7]), memory)
+            return functional_call(head, own, (memory, current, [.7, .4], scalars, law, [3, 3]))[0]
+        args = (torch.ones_like(memory), current, scalars, law, torch.ones_like(memory),
+                memory.new_tensor([.3, .7]), memory.new_ones(2, 1, 2), memory.new_ones(2, 1, 35),
+                torch.ones(2, 1, dtype=torch.bool), memory)
         return functional_call(head, own, args)[0]
 
     assert_gradients(run, flat, torch.randn(2, 3, dtype=torch.double))
 
 
 def test_learned_levels_are_strict_even_at_saturated_outputs_and_after_many_calls():
-    clock = LevelClock(3)
+    clock = LevelClock(3, 2)
     memory = torch.randn(2, 3)
     for bias in (-1e6, 1e6):
         with torch.no_grad():
             clock.readout.output.weight.zero_()
             clock.readout.output.bias.fill_(bias)
         levels = torch.tensor([1., math.ldexp(1., -320)], dtype=torch.double)
-        next_levels = clock(memory, levels, torch.zeros(2, len(DECISION_SCALARS)), [320, 320])
+        next_levels, _ = clock(memory, torch.zeros(2, 2), levels, torch.zeros(2, len(DECISION_SCALARS)),
+                               torch.ones(2, 1), [320, 320])
         assert ((next_levels > 0) & (next_levels < levels)).all()
 
 
 def test_readouts_do_not_mix_documents_or_trajectories():
     torch.manual_seed(11)
     memory = torch.randn(3, 7)
-    clock, actions = LevelClock(7), ActionValues(7)
+    clock, actions = LevelClock(7, 3), ActionValues(7, 3, 2)
     changed = memory.clone()
     changed[0] += torch.arange(7)
     scalars = torch.randn(3, len(DECISION_SCALARS))
-    torch.testing.assert_close(clock(memory, [.8, .6, .4], scalars, [3]*3)[1:],
-                               clock(changed, [.8, .6, .4], scalars, [3]*3)[1:])
-    levels = torch.rand(3)
-    scores, state = actions(memory, scalars, levels, None)
-    other, carry = actions(changed, scalars, levels, None)
+    current = torch.randn(3, 3)
+    law = torch.randn(3, 4).softmax(-1)
+    levels, hidden = clock(memory, current, [.8, .6, .4], scalars, law, [3]*3)
+    changed_levels, changed_hidden = clock(changed, current, [.8, .6, .4], scalars, law, [3]*3)
+    torch.testing.assert_close(levels[1:], changed_levels[1:])
+    torch.testing.assert_close(hidden[1:], changed_hidden[1:])
+    keep_slots, slot_features = torch.randn(3, 2, 2), torch.randn(3, 2, 35)
+    valid = torch.tensor([[True, True], [True, False], [False, False]])
+    args = (current, scalars, law, hidden, levels, keep_slots, slot_features, valid)
+    scores, state = actions(memory, *args, None)
+    other, carry = actions(changed, *args, None)
     torch.testing.assert_close(scores[1:], other[1:])
     torch.testing.assert_close(state[1:], carry[1:])
-    torch.testing.assert_close(scores[2:], actions(memory[2:], scalars[2:], levels[2:], None)[0])
+    torch.testing.assert_close(scores[2:], actions(memory[2:], *(value[2:] for value in args), None)[0])
 
 
 def test_probe_only_samples_reached_populated_calls_with_a_real_choice():
@@ -255,12 +266,13 @@ def test_zero_count_mode_finishes_only_the_empty_row_when_stopping_favors_contin
     read = model.count.read
 
     def zero_mode(inputs, memory):
-        logs, updated = read(inputs, memory)
+        logs, updated, current = read(inputs, memory)
         logs.fill_(-10.)
         logs[:, 0] = 0.
-        return logs.log_softmax(-1), updated
+        return logs.log_softmax(-1), updated, current
 
-    def favor_continuation(memory, scalars, next_level, previous):
+    def favor_continuation(memory, current, scalars, law, clock_hidden, next_level,
+                           keep_slots, slot_features, valid, previous):
         return memory.new_ones(memory.shape[0]), previous
 
     monkeypatch.setattr(model.count, "read", zero_mode)
@@ -302,9 +314,10 @@ def test_unknown_documents_have_no_clock_loss_and_memory_keeps_its_gradient():
     torch.manual_seed(17)
     memory = torch.randn(2, 4, requires_grad=True)
     scalars = torch.randn(2, len(DECISION_SCALARS))
-    clock = LevelClock(4)
+    clock = LevelClock(4, 2)
     levels = [.8, .6]
-    loss = clock_loss(clock(memory, levels, scalars, [3, 3]), levels, [ClockLabel(.3, 2, 5), None])
+    next_levels, _ = clock(memory, torch.randn(2, 2), levels, scalars, torch.ones(2, 1), [3, 3])
+    loss = clock_loss(next_levels, levels, [ClockLabel(.3, 2, 5), None])
     loss.sum().backward()
     assert memory.grad[0].abs().sum() > 0
     assert torch.equal(memory.grad[1], torch.zeros(4))
@@ -336,13 +349,14 @@ def test_shared_reverse_call_reads_the_learned_clock_and_last_call_choice():
 
 
 def test_saturated_clock_keeps_a_strict_grid_through_the_machine_call_allowance():
-    clock = LevelClock(3)
+    clock = LevelClock(3, 2)
     with torch.no_grad():
         clock.readout.output.weight.zero_()
         clock.readout.output.bias.fill_(1e6)
         memory, scalars = torch.zeros(1, 3), torch.zeros(1, len(DECISION_SCALARS))
-        current = torch.ones(1, dtype=torch.double)
+        current, law = torch.zeros(1, 2), torch.ones(1, 1)
+        level = torch.ones(1, dtype=torch.double)
         for remaining in range(320, 0, -1):
-            successor = clock(memory, current, scalars, [remaining])
-            assert 0 < float(successor) < float(current)
-            current = successor
+            successor, _ = clock(memory, current, level, scalars, law, [remaining])
+            assert 0 < float(successor) < float(level)
+            level = successor

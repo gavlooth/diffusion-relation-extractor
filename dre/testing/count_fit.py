@@ -33,7 +33,7 @@ def supported_examples(examples):
 def count_report(model, examples):
     inputs = [example["inputs"] for example in examples]
     previous = torch.cat([example["previous"] for example in examples])
-    logs, _ = model.read(inputs, previous)
+    logs, _, _ = model.read(inputs, previous)
     modes = logs.argmax(-1)
     counts = torch.arange(logs.shape[-1], dtype=logs.dtype, device=logs.device)
     expected = (logs.exp() * counts).sum(-1)
@@ -67,7 +67,7 @@ def fit_readout(model, examples, settings, updates):
     started = time.perf_counter()
     for update in range(updates):
         optimizer.zero_grad(set_to_none=True)
-        logs, _ = model.read(inputs, previous)
+        logs, _, _ = model.read(inputs, previous)
         losses = -logs.gather(1, targets[:, None]).squeeze(1)
         loss = torch.stack([losses[rows].mean() for rows in document_rows]).mean()
         loss.backward()

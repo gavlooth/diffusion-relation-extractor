@@ -12,6 +12,7 @@ import torch.nn.functional as F
 
 # Each scalar kind has its own lift. Indices refer to MEMORY_SCALARS below.
 MEMORY_KINDS = ((0, 1, 2, 13), (3, 4, 5), (6, 7, 8, 9, 10), (11,), (12,), (14, 15), (16, 17))
+MEMORY_LIFT_WIDTHS = (128, 128, 128, 64, 64, 64, 128)
 MEMORY_SCALARS = (
     "occupied_precision", "log_occupancy_variance", "occupied_share",
     "log_newborn_slots", "log_newborn_occupied", "newborn_occupied_share",
@@ -21,23 +22,29 @@ MEMORY_SCALARS = (
 )
 
 
+def scalar_lift_width(base_width, memory_width, input_width):
+    """Scale production lifts with the memory, keeping room for every input."""
+    return max(input_width, base_width * memory_width // 512)
+
+
 class DocumentMemory(nn.Module):
     """One state per document trajectory, with no cross-document aggregation.
 
     At head width 512, both pools have width 256 and scalars have width 18.
-    Each kind is widened to the total scalar width (18); the current read is
-    therefore 2*256 + 7*18 = 638 wide. Only the recurrent state is compressed:
-    its 512 channels match the slot memory. All intermediate lifts are at least
-    as wide as what they read. Vector blocks are RMS-normalised separately.
+    Raw scalars and lifted groups are both available alongside the two
+    separately RMS-normalised pools. Group widths give the compound occupancy
+    and collision observations more room than the single-value groups.
     """
 
     def __init__(self, pooled_width: int = 256, width: int = 512):
         super().__init__()
         self.width, self.pooled_width = width, pooled_width
-        self.scalar_width = len(MEMORY_SCALARS)
-        self.input_width = 2 * pooled_width + len(MEMORY_KINDS) * self.scalar_width
+        # Preserve room for all saved channels in each scalar group.
+        lift_widths = [scalar_lift_width(base, width, len(MEMORY_SCALARS)) for base in MEMORY_LIFT_WIDTHS]
+        self.input_width = 2 * pooled_width + len(MEMORY_SCALARS) + sum(lift_widths)
         self.initial_state = nn.Parameter(torch.zeros(width))
-        self.scalar_lifts = nn.ModuleList(nn.Linear(len(kind), self.scalar_width) for kind in MEMORY_KINDS)
+        self.scalar_lifts = nn.ModuleList(nn.Linear(len(kind), lift_width)
+                                         for kind, lift_width in zip(MEMORY_KINDS, lift_widths, strict=True))
         self.recurrent = nn.GRUCell(self.input_width, width)
 
     def initial(self, documents: int, device) -> torch.Tensor:
@@ -49,7 +56,7 @@ class DocumentMemory(nn.Module):
         slots = F.rms_norm(pooled_slots, (self.pooled_width,))
         lifted = [F.gelu(layer(scalars[:, list(kind)]))
                   for kind, layer in zip(MEMORY_KINDS, self.scalar_lifts, strict=True)]
-        return torch.cat((document, slots, *lifted), -1)
+        return torch.cat((document, slots, scalars, *lifted), -1)
 
     def advance_inputs(self, state, inputs):
         return self.recurrent(inputs, state)

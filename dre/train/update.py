@@ -21,7 +21,7 @@ import torch
 from dre.data.packing import plan_training_batch
 from dre.head.relation import definition_batch
 from dre.layout import RelationDefinitionChunkLayout
-from dre.train.objective import batch_objective
+from dre.train.objective import batch_objective, training_call_limit
 from dre.train.optimizer import (CircuitOptimizer, Schedule, adamw_names, clip_gradients, migrate_adamw,
                                  neural_optimizer, schedule_end, set_learning_rates)
 
@@ -34,6 +34,8 @@ def refinement_metrics(batches):
     stops = sum(batch["first_stops"] for batch in batches)
     probes = [batch["action_probe"] for batch in batches if batch["action_probe"] is not None]
     successors = [probe["next_stop"]["advantage"] for probe in probes if probe["next_stop"] is not None]
+    changes = [probe["next_stop"]["advantage"] - probe["advantage"]
+               for probe in probes if probe["next_stop"] is not None]
     rewards = [probe["advantage"] for probe in probes] + successors
     early = [probe["advantage"] for probe in probes if probe["call"] == 2 and probe["stopped"]]
     return dict(own_documents=len(calls), ordinary_calls=sum(calls),
@@ -44,6 +46,8 @@ def refinement_metrics(batches):
                 comparisons=len(rewards), positive=sum(x > 0 for x in rewards),
                 next_stop_comparisons=len(successors), next_stop_gains=sum(x > 0 for x in successors),
                 next_stop_losses=sum(x < 0 for x in successors),
+                diminishing_returns=sum(x < 0 for x in changes),
+                mean_change_in_f1_gain=sum(changes) / len(changes) if changes else None,
                 negative=sum(x < 0 for x in rewards), tied=rewards.count(0),
                 mean_f1_gain=sum(rewards) / len(rewards) if rewards else None,
                 first_stops_compared=len(early), first_stops_with_gain=sum(x > 0 for x in early),
@@ -129,7 +133,7 @@ class Trainer:
     """The model with its two optimisers and the step they are at."""
 
     def __init__(self, model, tokenizer, options, limits, total_steps, step, seed, negatives=None, profile=True):
-        training_calls = options.get("max_training_calls", options["max_calls"])
+        training_calls = training_call_limit(options)
         if type(training_calls) is not int or not 1 <= training_calls <= options["max_calls"]:
             raise ValueError("max_training_calls must be an integer from 1 through max_calls")
         self.model, self.tokenizer, self.options, self.limits = model, tokenizer, options, limits
@@ -267,7 +271,8 @@ class Trainer:
             "objective": sum(batch["objective"] for batch in microbatches),
             "loss": sum(batch["loss"] for batch in microbatches),
             "microbatches": microbatches, "seconds": time.perf_counter() - started,
-            "refinement": refinement_metrics(microbatches),
+            "refinement": dict(refinement_metrics(microbatches), call_limit=training_call_limit(self.options),
+                               forced_completions=sum(batch["forced_completions"] for batch in microbatches)),
             "oom_retries": retries, "microbatch_split": [[at for row in plan.placement for at in row] for plan in plans],
             "peak_memory_bytes": peak, "peak_reserved_bytes": reserved, "profile_seconds": dict(timer.seconds),
             "gradient_norm": norm, "unclipped_gradient_norm": unclipped_norm,
@@ -322,7 +327,7 @@ class Trainer:
             reasons = []
             if "span_band.tail" in fresh:
                 reasons.append("end leaves now condition on a canonical start")
-            if any(name.startswith("keep.") for name in warm_started):
+            if any(name.startswith("keep.") and name != "keep.digest_first.weight" for name in warm_started):
                 reasons.append("subject and object pointer pairs now each share one keep decision")
             if reasons:
                 circuit_report.update(pending="reset", reason=" and ".join(reasons))

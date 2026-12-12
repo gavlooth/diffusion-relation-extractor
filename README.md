@@ -24,7 +24,9 @@ shown side by side in `paired_first_last`.
 
 Set `max_training_calls` in the training options to cap each training
 trajectory, including the terminal readout. It can be changed on resume.
-When omitted it uses `max_calls`, which also sets the validation limit.
+The default is the smaller of 10 and `max_calls`. Validation still uses
+`max_calls`. The update summary reports `call_limit` and `forced_completions`
+for attached training calls. This limits each trajectory, not wall time.
 
 Each update in `metrics.jsonl` records `seconds`, `peak_memory_bytes`, `oom_retries`
 and a `refinement` summary. Training samples prefixes, so `mean_ordinary_calls`
@@ -43,6 +45,10 @@ When the first two eligible decisions both stop, `action_probe.next_stop`
 records the additional comparison. Overall comparison counts include it.
 `next_stop_comparisons`, `next_stop_gains` and `next_stop_losses` isolate its
 contribution. The first-stop counts still describe the original decision only.
+`mean_change_in_f1_gain` averages the second gain minus the first on paired
+comparisons. `diminishing_returns` counts negative changes, including cases
+where both calls helped. At inference, the clock and stop GRU observe changes
+in predicted missing facts and hidden fields. Gold F1 never enters their inputs.
 
 In `validation.jsonl`, `refinement.calls_per_document` lists each full trajectory's
 call count including its terminal readout. Check the exit counts alongside

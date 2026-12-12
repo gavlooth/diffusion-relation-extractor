@@ -147,7 +147,8 @@ _ROLLOUT_ROW_LISTS = (
     "keys", "seeds", "allowed_relations", "token_offsets", "boundaries", "generators", "contexts",
     "levels", "calls", "done", "previous_actions", "exits", "capacity_reached", "counts", "count_history",
 )
-_ROLLOUT_SLOT_TENSORS = ("keep_memory", "keep_fresh", "keep_decisions", "retry_values", "retry_fields", "retry_accepted")
+_ROLLOUT_SLOT_TENSORS = ("keep_memory", "keep_feedback", "revision_probabilities", "keep_fresh",
+                         "keep_decisions", "retry_values", "retry_fields", "retry_accepted")
 
 
 def _rollout_source(source, rows, index, boundaries):
@@ -207,6 +208,7 @@ def _rollout_rows(process, rows, index):
         setattr(result, name, take(getattr(process, name)))
     result.document_memory = process.document_memory.index_select(0, index)
     result.stop_memory = process.stop_memory.index_select(0, index)
+    result.previous_progress = process.previous_progress.index_select(0, index)
     if process.stop_history is not None:
         result.stop_history = [process.stop_history[row] for row in rows]
     return result
@@ -277,6 +279,7 @@ class _OpeningCall:
     stop_memory: torch.Tensor
     decision_scalars: torch.Tensor
     next_levels: torch.Tensor
+    stop_inputs: tuple
     prepass: object = None
 
 
@@ -291,7 +294,9 @@ def _opening_call(process, prepared, rows, index):
                         prepared.document_memory.index_select(0, index),
                         prepared.stop_memory.index_select(0, index),
                         prepared.decision_scalars.index_select(0, index),
-                        prepared.next_levels.index_select(0, index))
+                        prepared.next_levels.index_select(0, index),
+                        tuple(value.index_select(0, index) for value in prepared.stop_inputs)
+                        if process.stop_history is not None else ())
 
 
 def _copy_probe_row(process, row):
@@ -392,6 +397,7 @@ def _save_rollout_rows(full, process, owners, selected):
         scatter(getattr(full, name), getattr(process, name))
     full.document_memory.index_copy_(0, target, take(process.document_memory))
     full.stop_memory.index_copy_(0, target, take(process.stop_memory))
+    full.previous_progress.index_copy_(0, target, take(process.previous_progress))
 
 
 def _own_call_candidates(key, cap):
@@ -408,9 +414,15 @@ def _own_call_candidates(key, cap):
 _ACTION_PROBES_PER_COMPLETE_OWN_ROW = 6.37 / ((101 / 37) * 14.678727341990452)
 
 
+def training_call_limit(options):
+    # Operational budget including completion. Update 13187 reached 121 calls
+    # and cost 151 s. Reserve about ten seconds for extra calls at ~0.9 s each.
+    return options.get("max_training_calls", min(10, options["max_calls"]))
+
+
 def _select_action_probe(documents, order, draws, options, step, seed):
     """Make one split-independent choice for the logical update, before any rollout."""
-    cap = options.get("max_training_calls", options["max_calls"])
+    cap = training_call_limit(options)
     # The first call opens the inventory. The last allowed call must complete it.
     if cap < 3:
         return None
@@ -663,7 +675,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     logical_documents = len(documents) if logical_documents is None else logical_documents
     profile = (lambda name: nullcontext()) if profile is None else profile
     max_slots = options["max_slots"]
-    max_calls = options.get("max_training_calls", options["max_calls"])
+    max_calls = training_call_limit(options)
     encoded, order, selected, offsets, boundaries = encode_microbatch(model, documents, physical, relations, pad_id, profile)
     rows = range(len(selected))
     with profile("targets"):
@@ -738,6 +750,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     clock_error = clock_loss(pre.next_levels, levels, clock_labels).sum()
     with profile("soft_feedback"), torch.no_grad():
         process.apply_openings(pre, soft_feedback=[draw.soft for draw in draws], retry_rows=[draw.own for draw in draws])
+        forced_completions = sum(birth.cap_terminal for birth in pre.births)
         del pre
         _record_revision(process.revision_examples, selected, facts, revision_records, model.no_relation, rows)
     opened = process.counts
@@ -807,6 +820,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         "tokens": [document.token_count for document in selected],
         "own": [draw.own for draw in draws], "soft": [draw.soft for draw in draws], "levels": levels,
         "exposure_calls": list(process.calls), "rollout_calls": rollout_calls,
+        "forced_completions": forced_completions,
         "first_stop_decisions": sum(stop is not None for stop in first_stops),
         "first_stops": first_stops.count(True),
         "pre_opening_slots": before, "openings": openings, "post_opening_slots": opened, "slots": scoring,

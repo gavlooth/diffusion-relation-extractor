@@ -23,6 +23,8 @@ from dre.encoder.encoder import retired_rust_encoder_tensors
 from dre.head.count import CountNetwork, retired_rust_count_tensors
 from dre.head.keep import KeepNetwork
 from dre.head.linker import SameEntityLinker
+from dre.head.clock import LevelClock
+from dre.head.actions import ActionValues
 from dre.head.revision import RevisionNetwork
 from dre.head.state import FieldState, SlotLayout, SoftMask
 from dre.model import RelationExtractor
@@ -112,6 +114,8 @@ def model():
     found.count = CountNetwork(4, pool_heads=1, pooled_width=3, value_dim=4, latent=3, value_width=3)
     found.same_entity_linker = SameEntityLinker(4, hidden_width=3)
     found.revision = RevisionNetwork(4, found.keep.width, found.document_memory.width)
+    found.level_clock = LevelClock(4, found.document_memory.input_width)
+    found.actions = ActionValues(4, found.document_memory.input_width, found.keep.width)
     with torch.no_grad():
         for layer in (found.keep.decision_output, found.keep.set_check_output,
                       found.count.count_readout_output):
@@ -746,6 +750,7 @@ def test_refinement_summary_excludes_forward_rows_and_unobserved_stop_decisions(
     pair = batch(.25, True, 2)
     pair["action_probe"]["next_stop"] = dict(advantage=-.5)
     stats = refinement_metrics([pair])
+    assert stats["diminishing_returns"] == 1 and stats["mean_change_in_f1_gain"] == -.75
     assert stats["comparisons"] == 2 and stats["next_stop_losses"] == 1
     assert stats["first_stops_compared"] == 1 and stats["mean_f1_gain"] == -.125
 
@@ -946,6 +951,7 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
     initialized.update("denoiser.field_query." + name for name in found.denoiser.field_query.new_parameter_names())
     initialized.update(f"denoiser.field_query.{layer}.{part}" for layer in ("first", "second", "output") for part in ("weight", "bias"))
     initialized.add("span_band.tail")
+    initialized.add("keep.other_slots_query.weight")
     initialized.update(name for name, _ in found.named_parameters() if name.startswith(("level_clock.", "actions.", "revision.")))
     kinds = parameter_kinds(found)
     python = {}
@@ -958,6 +964,7 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
     width = found.keep.decision_output.weight.shape[1]
     rust["keep"] -= 2 * (width + 1) + 2 * found.keep.set_check_first.weight.shape[0]
     rust["keep"] += 2 * found.keep.widen_first[1].out_features  # one new score per role pair
+    rust["keep"] += found.keep.digest_first.out_features * sum(layer.in_features for layer in found.keep.widen_first)
     assert python == rust
 
 
@@ -978,3 +985,10 @@ def test_rates_equal_the_rust_runs_logged_rates():
         assert schedule.circuit_step(step) == pytest.approx(row["circuit_step"], rel=1e-9)
         if row["circuit_accumulation"]:
             assert row["circuit_accumulation"]["threshold"] == schedule.accumulation_targets
+
+
+def test_training_call_budget_respects_smaller_canvases_and_explicit_limits():
+    from dre.train.objective import training_call_limit
+    assert training_call_limit({"max_calls": 320}) == 10
+    assert training_call_limit({"max_calls": 3}) == 3
+    assert training_call_limit({"max_calls": 320, "max_training_calls": 6}) == 6

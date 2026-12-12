@@ -4,36 +4,55 @@ The count and stop decisions set the next canvas and whether to run another
 call. The circuit still determines fact contents and scores.
 """
 
+import math
+
 import torch
 from torch import nn
 from torch.nn import functional as F
 
-from dre.head.trajectory import MemoryInputs
+from dre.head.trajectory import DecisionInputs
 
 
-class FinishReadout(MemoryInputs):
-    def __init__(self, width):
-        super().__init__(width)
+class FinishReadout(DecisionInputs):
+    def __init__(self, width, current_width, keep_width, slot_feature_width):
+        super().__init__(width, current_width)
         self.next_level_lift = nn.Linear(1, width)
-        self.recurrent = nn.GRUCell(width, width)
+        self.slot_query = nn.Linear(width, keep_width)
+        self.recurrent = nn.GRUCell(self.input_width + 2 * width + 1 + keep_width + slot_feature_width, width)
         self.output = nn.Linear(width, 1)
 
-    def forward(self, memory, scalars, next_level, previous):
-        current = self.project(memory.detach(), scalars.detach())
-        current = current + F.gelu(self.next_level_lift(next_level.detach().to(current).unsqueeze(-1)))
-        state = self.recurrent(current, previous)
+    def forward(self, memory, current, scalars, law, clock_hidden, next_level,
+                keep_slots, slot_features, valid, previous):
+        inputs = self.project(memory.detach(), current.detach(), scalars.detach(), law)
+        level = next_level.detach().to(inputs).unsqueeze(-1)
+        if previous is None:
+            previous = torch.zeros_like(memory)
+        query = self.slot_query(previous)
+        keep_slots = keep_slots.detach().to(query).masked_fill(~valid.unsqueeze(-1), 0)
+        slot_features = slot_features.detach().to(query).masked_fill(~valid.unsqueeze(-1), 0)
+        scores = (keep_slots @ query.unsqueeze(-1)).transpose(1, 2) / math.sqrt(query.shape[-1])
+        scores = scores.masked_fill(~valid.unsqueeze(1), -torch.inf)
+        scores = scores.masked_fill(~valid.any(-1).reshape(-1, 1, 1), 0)
+        weights = scores.softmax(-1).masked_fill(~valid.unsqueeze(1), 0)
+        pooled_slots = (weights @ keep_slots).squeeze(1)
+        pooled_features = (weights @ slot_features).squeeze(1)
+        inputs = torch.cat((inputs, clock_hidden.detach().to(inputs), level, F.gelu(self.next_level_lift(level)),
+                            pooled_slots, pooled_features), -1)
+        state = self.recurrent(inputs, previous)
         return -self.output(state).squeeze(-1).double(), state
 
 
 class ActionValues(nn.Module):
     """Signed advantage of continuing with the count mode over finishing."""
 
-    def __init__(self, width):
+    def __init__(self, width, current_width, keep_width, slot_feature_width=35):
         super().__init__()
-        self.readout = FinishReadout(width)
+        self.readout = FinishReadout(width, current_width, keep_width, slot_feature_width)
 
-    def forward(self, memory, scalars, next_level, previous):
-        return self.readout(memory, scalars, next_level, previous)
+    def forward(self, memory, current, scalars, law, clock_hidden, next_level,
+                keep_slots, slot_features, valid, previous):
+        return self.readout(memory, current, scalars, law, clock_hidden, next_level,
+                            keep_slots, slot_features, valid, previous)
 
 
 @torch.no_grad()

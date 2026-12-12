@@ -26,6 +26,7 @@ from dre.head.clock import LevelClock
 from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey,
                             count_conditioning, count_scalars, retired_rust_count_tensors, state_measures)
 from dre.head.denoiser import Denoiser, DenoiserCall, TextBanks
+from dre.head.expand_weights import expand_weights
 from dre.head.keep import KEEP_PAIR_INPUT_WEIGHT, KeepNetwork, add_pair_input_weights, migrate_keep_tensors
 from dre.head.linker import SameEntityLinker
 from dre.head.pointer import PointerHead, position_features
@@ -184,8 +185,8 @@ class RelationExtractor(nn.Module):
         self.keep = KeepNetwork(hidden)
         self.count = CountNetwork(hidden)
         self.revision = RevisionNetwork(hidden, self.keep.width, self.document_memory.width)
-        self.level_clock = LevelClock(self.document_memory.width)
-        self.actions = ActionValues(self.document_memory.width)
+        self.level_clock = LevelClock(self.document_memory.width, self.document_memory.input_width)
+        self.actions = ActionValues(self.document_memory.width, self.document_memory.input_width, self.keep.width)
 
     @property
     def device(self):
@@ -222,6 +223,42 @@ class RelationExtractor(nn.Module):
         recurrent_names = {name for name in expected if name.startswith((
             "actions.readout.recurrent.", "actions.readout.next_level_lift.",
         ))}
+        expanded = "level_clock.readout.norm.weight" in tensors
+        if expanded:
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(self.config["train"]["sampling_seed"])
+                fresh.update(expand_weights(tensors, expected))
+                width, current = self.document_memory.width, self.document_memory.input_width
+                clock = LevelClock(width, current)
+                actions = ActionValues(width, current, self.keep.width)
+            for prefix, module in (("level_clock.", clock), ("actions.", actions)):
+                source = ("trajectory_stop." if prefix == "actions." and
+                          "trajectory_stop.readout.norm.weight" in tensors else prefix)
+                for layer in ["norm", *(f"scalar_lifts.{i}" for i in range(12))]:
+                    for part in ("weight", "bias"):
+                        name = source + "readout." + layer + "." + part
+                        shape = (width, 1) if part == "weight" and layer != "norm" else (width,)
+                        if name not in prepared or prepared.pop(name).shape != shape:
+                            raise ValueError(f"incomplete previous decision inputs: {name}")
+                for name, value in module.state_dict().items():
+                    if name.startswith(("readout.scalar_groups.", "readout.law_lift.", "readout.slot_query.")):
+                        if source + name in prepared:
+                            raise ValueError("the checkpoint mixes decision layouts")
+                        fresh[prefix + name] = value
+                        prepared[source + name] = value
+            for name, layer in (("level_clock.readout.first.weight", clock.readout.first.weight),
+                                ("actions.readout.recurrent.weight_ih", actions.readout.recurrent.weight_ih)):
+                if name.startswith("actions.") and not recurrent_names & tensors.keys():
+                    continue
+                if name not in tensors or tensors[name].shape != (layer.shape[0], width):
+                    raise ValueError(f"invalid previous decision matrix: {name}")
+                # The document memory is still first. New observations have independent columns.
+                weights = layer.detach().clone()
+                weights[:, :width] = tensors[name]
+                if name.startswith("actions."):
+                    start = actions.readout.input_width + width + 1
+                    weights[:, start:start + width] = tensors[name]
+                fresh[name] = weights
         if not recurrent_names & tensors.keys():
             prior_stop = any(name.startswith("trajectory_stop.") for name in tensors)
             prefix = "trajectory_stop." if prior_stop else "actions."
@@ -239,7 +276,7 @@ class RelationExtractor(nn.Module):
                     "count_coefficients.bias", "local_coefficients.weight", "local_coefficients.bias",
                 ))
                 retired.update({"level_clock.opening_lift.weight", "level_clock.opening_lift.bias"})
-            prior_actions = {name for name in tensors if name.startswith((
+            prior_actions = {name for name in prepared if name.startswith((
                 "trajectory_stop.", "actions.", "level_clock.opening_lift.",
             ))}
             if prior_actions != old_readout | retired:
@@ -250,10 +287,11 @@ class RelationExtractor(nn.Module):
                 renamed = {prefix + name.removeprefix("actions."): name for name in retained}
                 for old, new in renamed.items():
                     prepared[new] = prepared.pop(old)
+                renamed = {old: new for old, new in renamed.items() if old in tensors}
             # Use identical fresh weights for extraction and resume, independent of other draws.
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(self.config["train"]["sampling_seed"])
-                initialized = ActionValues(self.document_memory.width).state_dict()
+                initialized = ActionValues(self.document_memory.width, self.document_memory.input_width, self.keep.width).state_dict()
             fresh.update({name: initialized[name.removeprefix("actions.")] for name in fresh_actions})
         prepared.update(fresh)
         if prepared.keys() != expected.keys():
@@ -291,6 +329,7 @@ class RelationExtractor(nn.Module):
             raise ValueError(f'empty retained snapshot tensors: {empty}')
         tensors = {name: value for name, value in tensors.items() if name not in ignored}
         initialized = {"encoder." + name for name in self.encoder.new_parameter_names()}
+        initialized.add("keep.other_slots_query.weight")
         initialized.update("revision." + name for name, _ in self.revision.named_parameters())
         linker_initialized = {"same_entity_linker." + name for name in self.same_entity_linker.new_parameter_names()}
         initialized.update(linker_initialized)

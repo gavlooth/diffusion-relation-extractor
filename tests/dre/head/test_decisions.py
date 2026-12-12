@@ -15,7 +15,7 @@ from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentC
                             count_scalars, state_measures)
 from dre.head.keep import (KeepNetwork, KeepStep, keep_input_hidden, keep_input_width, keep_level_column,
                            keep_loss, keep_loss_term, keep_slot_scalars, law_summaries,
-                           migrate_keep_tensors, others_mean, set_loss)
+                           migrate_keep_tensors, set_loss)
 from dre.head.rules import OpeningDecision, accepts_retry, slot_birth_plan
 from dre.testing.gradients import assert_gradients
 
@@ -121,7 +121,6 @@ def test_documents_do_not_influence_each_others_keep_or_count_laws():
     after = keep(x, previous, groups)
     torch.testing.assert_close(before.state[:2], after.state[:2])
     torch.testing.assert_close(before.decided[:2], after.decided[:2])
-    torch.testing.assert_close(others_mean(previous, groups)[:2], previous[:2].flip(0))
     count = CountNetwork(3, pool_heads=2, pooled_width=4, value_dim=4, latent=3, value_width=4)
     with torch.no_grad():
         count.count_readout_output.weight.normal_(0, .2)
@@ -135,6 +134,20 @@ def test_documents_do_not_influence_each_others_keep_or_count_laws():
     values[0, 2] += 100
     torch.testing.assert_close(pools, count.pool(values, valid, slots=True))
     assert torch.equal(pools[1], torch.zeros_like(pools[1]))
+
+
+def test_keep_attention_selects_previous_states_in_the_same_document():
+    keep = KeepNetwork(1, width=1, digest=1, scalar_width=1)
+    previous = torch.tensor([[100.], [500.], [0.], [777.], [1.]])
+    groups = torch.tensor([3, 5, 3, 9, 3])
+    digest = torch.ones_like(previous)
+    mean = keep.attend_to_other_slots(digest, previous, groups)
+    torch.testing.assert_close(mean, torch.tensor([[.5], [0.], [50.5], [0.], [50.]]))
+    with torch.no_grad():
+        keep.other_slots_query.weight.fill_(1)
+    selected = keep.attend_to_other_slots(digest, previous, groups)
+    expected = torch.tensor([[1 / (1 + math.exp(-1))], [0.], [100.], [0.], [100.]])
+    torch.testing.assert_close(selected, expected)
 
 
 def test_keep_loss_derivative_at_zero_and_weighted_set_loss():

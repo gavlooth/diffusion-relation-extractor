@@ -25,14 +25,21 @@ def test_count_mode_and_finish_are_separate_and_respect_legal_room():
 
 
 def test_finish_differentiates_through_private_history_only():
-    model = ActionValues(8)
+    model = ActionValues(8, 24, 6, 4)
     memory = torch.randn(3, 8, requires_grad=True)
+    current = torch.randn(3, 24, requires_grad=True)
     scalars = torch.randn(3, len(DECISION_SCALARS), requires_grad=True)
+    law = torch.full((3, 7), 1 / 7, requires_grad=True)
+    clock = torch.randn(3, 8, requires_grad=True)
     level = torch.rand(3, dtype=torch.float64, requires_grad=True)
-    _, history = model(memory, scalars, level, None)
+    slots = torch.randn(3, 3, 6, requires_grad=True)
+    features = torch.randn(3, 3, 4, requires_grad=True)
+    valid = torch.tensor([[False, False, False], [True, False, False], [True, True, True]])
+    inputs = (memory, current, scalars, law, clock, level, slots, features, valid)
+    _, history = model(*inputs, None)
     history.retain_grad()
-    advantage, _ = model(memory, scalars, level, history)
-    without_history, _ = model(memory, scalars, level, None)
+    advantage, _ = model(*inputs, history)
+    without_history, _ = model(*inputs, None)
     assert advantage.shape == (3,)
     assert advantage.dtype == torch.float64
     assert not torch.equal(advantage, without_history)
@@ -40,17 +47,44 @@ def test_finish_differentiates_through_private_history_only():
     assert history.grad.abs().sum() > 0
     assert model.readout.recurrent.weight_hh.grad.abs().sum() > 0
     assert model.readout.next_level_lift.weight.grad.abs().sum() > 0
-    assert memory.grad is None
-    assert scalars.grad is None
-    assert level.grad is None
+    assert model.readout.slot_query.weight.grad.abs().sum() > 0
+    assert all(value.grad is None for value in inputs[:-1])
+
+
+def test_finish_masks_padding_and_reads_empty_canvases():
+    model = ActionValues(8, 24, 6, 4)
+    inputs = (torch.rand(2, 8), torch.rand(2, 24), torch.rand(2, len(DECISION_SCALARS)),
+              torch.ones(2, 1), torch.rand(2, 8), torch.rand(2))
+    slots = torch.randn(2, 3, 6)
+    features = torch.randn(2, 3, 4)
+    valid = torch.zeros(2, 3, dtype=torch.bool)
+    padded = model(*inputs, slots, features, valid, None)
+    empty = model(*inputs, slots[:, :0], features[:, :0], valid[:, :0], None)
+    torch.testing.assert_close(padded, empty)
 
 
 def test_clock_retains_remaining_fraction_and_memory_gradient():
-    clock = LevelClock(8)
+    clock = LevelClock(8, 24)
     memory = torch.randn(4, 8, requires_grad=True)
+    current = torch.randn(4, 24, requires_grad=True)
     scalars = torch.randn(4, len(DECISION_SCALARS))
-    expected = torch.sigmoid(-clock.readout(memory, scalars).double())
-    ratios = clock.ratio(memory, scalars)
-    torch.testing.assert_close(ratios, expected, rtol=0, atol=0)
-    ratios.sum().backward()
+    law = torch.ones(4, 1, requires_grad=True)
+    levels = torch.full((4,), .75, dtype=torch.float64)
+    logits, expected_hidden = clock.readout(memory, current, scalars, law)
+    next_levels, hidden = clock(memory, current, levels, scalars, law, [5] * 4)
+    torch.testing.assert_close(next_levels, levels * torch.sigmoid(-logits.double()), rtol=0, atol=0)
+    torch.testing.assert_close(hidden, expected_hidden)
+    next_levels.sum().backward()
     assert memory.grad.abs().sum() > 0
+    assert current.grad.abs().sum() > 0
+    assert law.grad is None
+
+
+def test_slowdown_compares_successive_reductions_and_ignores_absent_history():
+    from dre.head.trajectory import refinement_progress
+    scalars = torch.zeros(3, len(DECISION_SCALARS) - 4)
+    scalars[:, [7, 4]] = torch.tensor([.25, .125])
+    previous = torch.tensor([[.375, .5, .25, .125]]).expand(3, -1)
+    progress = refinement_progress(scalars, previous, [0, 1, 2])
+    torch.testing.assert_close(progress[:, -4:], torch.tensor([
+        [0., 0., 0., 0.], [.125, .375, 0., 0.], [.125, .375, .125, -.25]]))

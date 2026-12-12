@@ -17,8 +17,8 @@ birth cap. The two collision summaries remain: the short fit does not establish
 that pooled vectors replace them. The ceiling's **full tail cut is removed**;
 a ceiling call uses the legal count mode and then
 completes every slot. A natural final call still opens nothing. The ceiling
-and its reported exit remain machine limits. The clock reads document memory and the
-chosen number of openings.
+and its reported exit remain machine limits. The clock reads document memory,
+current inputs and the legal missing-count distribution.
 
 `DocumentMemory.initial(documents, device)` returns `[D,512]`.
 `advance(state, pooled_document, pooled_slots, scalars)` returns `[D,512]`.
@@ -34,10 +34,11 @@ The 18 scalar inputs, in order, are:
 
 Occupancy `(0,1,2,13)`, newborn `(3,4,5)`, resolution `(6..10)`, level `(11)`,
 call `(12)`, document `(14,15)` and collision `(16,17)` each have a separate
-lift to 18 channels, derived from the total scalar width. The current read is
-`2*256 + 7*18 = 638` wide. The state width matches the 512-channel slot memory;
-no information-loss evidence requiring a wider recurrent state was obtained.
-The count readout concatenates current read and state: `1150 → 1150 → 1150 → 64`.
+GELU projection. Compound observations use 128 channels and simpler groups
+use 64 to keep the recurrent input affordable. Concatenating the pools, all
+18 original values and the projections gives 1,234 channels. The 512-channel
+state and current inputs feed the count readout together through two layers
+of width 1,746 and a 64-channel output.
 The retained Fourier value basis and forward-thinning negative-binomial
 posterior give one exactly normalised law over `0..remaining room`. The level
 metadata uses FP64 so a positive learned level cannot silently become zero.

@@ -212,7 +212,7 @@ class ActionProbe:
         self.slots = stop.counts[0]
         self.history = [
             *stop.stop_history[0],
-            (prepared.document_memory.detach(), prepared.decision_scalars.detach(), prepared.next_levels.detach()),
+            tuple(value.detach() for value in prepared.stop_inputs),
         ]
         self.reused_calls = continuation.calls[0] - self.call
         self.continuation_openings = prepared.decisions[0].openings
@@ -233,9 +233,7 @@ class ActionProbe:
                 if continuation_prepared.births[0].last:
                     branch = copy_row(continuation, 0)
                     branch.stop_history = None
-                    self.next_inputs = (continuation_prepared.document_memory.detach(),
-                                        continuation_prepared.decision_scalars.detach(),
-                                        continuation_prepared.next_levels.detach())
+                    self.next_inputs = tuple(value.detach() for value in continuation_prepared.stop_inputs)
                     started = perf_counter()
                     self.continue_again = finish_suffix(branch, ordinary_call(branch, continuation_prepared))
                     self.extra_seconds = perf_counter() - started
@@ -247,8 +245,8 @@ class ActionProbe:
 
     def loss(self, model, label):
         state = None
-        for memory, scalars, next_level in self.history:
-            advantage, state = model.actions(memory, scalars, next_level, state)
+        for inputs in self.history:
+            advantage, state = model.actions(*inputs, state)
         self.predicted_advantage = advantage[0].detach()
         error = (advantage[0] - label.advantage).square()
         if label.next_advantage is None:

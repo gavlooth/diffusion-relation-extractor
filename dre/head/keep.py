@@ -75,15 +75,6 @@ def load_linear(layer, tensors, prefix):
         copy_tensor(layer.bias, tensors, prefix + ".bias")
 
 
-def others_mean(states: torch.Tensor, groups: torch.Tensor) -> torch.Tensor:
-    """Mean of other slots' previous states, separately in each document/trajectory."""
-    _, at = torch.unique(groups, return_inverse=True)
-    totals = states.new_zeros((int(at.max()) + 1 if at.numel() else 0, states.shape[-1]))
-    totals = totals.index_add(0, at, states)
-    sizes = torch.bincount(at, minlength=totals.shape[0])[at].unsqueeze(-1)
-    return (totals[at] - states) / (sizes - 1).clamp_min(1) * (sizes > 1)
-
-
 @dataclass
 class KeepStep:
     logits: torch.Tensor
@@ -109,10 +100,12 @@ class KeepNetwork(nn.Module):
             setattr(self, name, RmsNorm(hidden, 1e-5))
         self.widen_first = nn.ModuleList(nn.Linear(size, scalar_width) for _, size in KEEP_KINDS)
         self.widen_second = nn.ModuleList(nn.Linear(scalar_width, scalar_width) for _ in KEEP_KINDS)
-        self.digest_first = nn.Linear(6 * hidden + len(KEEP_KINDS) * scalar_width, digest)
+        self.digest_first = nn.Linear(6 * hidden + len(KEEP_KINDS) * scalar_width + KEEP_SCALARS, digest)
         self.digest_second = nn.Linear(digest, width)
         self.memory = nn.GRUCell(width, width)
         self.initial = nn.Parameter(torch.zeros(width))
+        self.other_slots_query = nn.Linear(width, width, bias=False)
+        nn.init.zeros_(self.other_slots_query.weight)
         self.decision_first = nn.Linear(3 * width, width)
         self.decision_second = nn.Linear(width, width)
         self.decision_output = nn.Linear(width, KEEP_UNITS)
@@ -127,6 +120,24 @@ class KeepNetwork(nn.Module):
         """Stored rows, replacing newborn rows with the learned initial vector."""
         return torch.where(fresh.unsqueeze(-1), self.initial, states)
 
+    def attend_to_other_slots(self, digest, previous, groups):
+        """Read previous states from other slots in the same document/trajectory."""
+        if not len(previous):
+            return previous
+        ordered, order = groups.sort(stable=True)
+        sizes = ordered.unique_consecutive(return_counts=True)[1].tolist()
+        queries = self.other_slots_query(digest)[order]
+        blocks = []
+        for query, states in zip(queries.split(sizes), previous[order].split(sizes), strict=True):
+            if len(states) == 1:
+                blocks.append(torch.zeros_like(states))
+                continue
+            other_slots = ~torch.eye(len(states), device=states.device, dtype=torch.bool)
+            states = states[None, None]
+            pooled = F.scaled_dot_product_attention(query[None, None], states, states, attn_mask=other_slots)
+            blocks.append(pooled[0, 0].to(previous.dtype))
+        return torch.empty_like(previous).index_copy(0, order, torch.cat(blocks))
+
     def forward(self, inputs: torch.Tensor, previous: torch.Tensor, groups: torch.Tensor) -> KeepStep:
         inputs = inputs.detach()
         norms = (self.slot_norm, self.relation_norm, self.subject_norm, self.object_norm)
@@ -137,9 +148,10 @@ class KeepNetwork(nn.Module):
         kinds = scalars.split([size for _, size in KEEP_KINDS], -1)
         blocks.extend(F.gelu(second(F.gelu(first(kind))))
                       for first, second, kind in zip(self.widen_first, self.widen_second, kinds))
+        blocks.append(scalars)
         digest = F.gelu(self.digest_second(F.gelu(self.digest_first(torch.cat(blocks, -1)))))
         state = self.memory(digest, previous)
-        decision = torch.cat((state, others_mean(previous, groups), digest), -1)
+        decision = torch.cat((state, self.attend_to_other_slots(digest, previous, groups), digest), -1)
         decided = F.gelu(self.decision_second(F.gelu(self.decision_first(decision))))
         return KeepStep(self.decision_output(decided), state, decided)
 
@@ -181,11 +193,15 @@ class KeepNetwork(nn.Module):
             if name in ("decision_output", "set_check_first"):
                 copy_tensor(module.weight, paired, prefix + name + ".weight")
                 copy_tensor(module.bias, paired if name == "decision_output" else tensors, prefix + name + ".bias")
+            elif name == "digest_first":
+                key = prefix + name + ".weight"
+                copy_tensor(module.weight, {key: F.pad(tensors[key].T, (0, KEEP_SCALARS))}, key)
+                copy_tensor(module.bias, tensors, prefix + name + ".bias")
             elif name == "widen_first.1":
                 copy_tensor(module.weight, {KEEP_PAIR_INPUT_WEIGHT: add_pair_input_weights(
                     tensors[prefix + KEEP_PAIR_INPUT_WEIGHT].T)}, KEEP_PAIR_INPUT_WEIGHT)
                 copy_tensor(module.bias, tensors, prefix + name + ".bias")
-            elif isinstance(module, nn.Linear):
+            elif isinstance(module, nn.Linear) and name != "other_slots_query":
                 load_linear(module, tensors, prefix + name)
             elif isinstance(module, RmsNorm):
                 copy_tensor(module.gamma, tensors, prefix + name + ".gamma")
@@ -204,7 +220,8 @@ class KeepNetwork(nn.Module):
             with torch.no_grad():
                 getattr(self.memory, "weight_" + part).copy_(torch.cat(weights))
                 getattr(self.memory, "bias_" + part).copy_(torch.cat(biases))
-        return sum(tensors[name].numel() - value.numel() for name, value in paired.items()) - 2 * self.widen_first[1].out_features
+        removed = sum(tensors[name].numel() - value.numel() for name, value in paired.items())
+        return removed - 2 * self.widen_first[1].out_features - KEEP_SCALARS * self.digest_first.out_features
 
 
 def keep_loss(logits, labels, weights):

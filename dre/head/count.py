@@ -227,7 +227,7 @@ class CountNetwork(nn.Module):
         values = self.count_value_out(F.gelu(self.count_value_in(fourier)))
         prior = self.document_count_prior([x.key for x in inputs])
         logits = missing_count_prior_logits(prior, filled, level, support, counts) + state @ values.t()
-        return logits.log_softmax(-1), memory
+        return logits.log_softmax(-1), memory, current
 
     def forward(self, inputs: list[CountLawInput], previous=None):
         if not inputs:
@@ -243,7 +243,7 @@ class CountNetwork(nn.Module):
             state = self.document_memory.initial(1, self.count_prior_sources.device)
             loss, count = state.new_zeros(()), 0
             for record in records:
-                logs, state = self.read([record.inputs], state)
+                logs, state, _ = self.read([record.inputs], state)
                 if record.target is not None:
                     loss = loss - logs[0, record.target]
                     count += 1
