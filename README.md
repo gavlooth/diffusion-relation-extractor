@@ -35,6 +35,10 @@ after an early stop helped on the sampled draws. A missing comparison gives a
 null mean. Each microbatch's `action_probe` records the decision, predicted
 advantage, actual advantage and both sets of counts. Positive advantage favors
 continuation. These are training labels and can vary with the draws.
+When the first two eligible decisions both stop, `action_probe.next_stop`
+records the additional comparison. Overall comparison counts include it.
+`next_stop_comparisons`, `next_stop_gains` and `next_stop_losses` isolate its
+contribution. The first-stop counts still describe the original decision only.
 
 In `validation.jsonl`, `refinement.calls_per_document` lists each full trajectory's
 call count including its terminal readout. Check the exit counts alongside

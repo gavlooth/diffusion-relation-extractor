@@ -1,0 +1,59 @@
+{
+  "id": "H192-next-stop-label",
+  "test_index": 0,
+  "tier": 2,
+  "verdict": "SURVIVES",
+  "reasons": [
+    "all predicted signatures pass and no guardrail fails"
+  ],
+  "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47",
+  "n_documents": 15,
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 20261106,
+    "confidence": 0.95,
+    "unit": "canonical_document",
+    "interval": "percentile",
+    "zero_denominator": 0
+  },
+  "signature": [
+    {
+      "metric": "tp",
+      "sources": [],
+      "direction": "up",
+      "control": 0,
+      "treatment": 10,
+      "point_estimate": 10,
+      "ci95": [
+        6,
+        13
+      ],
+      "n_documents": 15,
+      "min_effect": 0,
+      "passed": true,
+      "reasons": []
+    }
+  ],
+  "guardrails": [],
+  "entry_commit": "0feaa5a421456433858aa49005ef2e83d82ddeac",
+  "entry_sha256": "3aeb9429d9b2b412025f45ecba3480e6468a9a813f814a7f6b160d3fe42a3f52",
+  "report_inventory": {
+    "control": {
+      "sha256": "62626aa07dab24850772f028567c3740fae9bea9b9ad890d43086043239cfb58",
+      "evaluator_sha256": "a7946fa851aea0f3f0901092d8626294f6ce4621f00223106ebad44caae9f41a",
+      "model_sha256": "9d96caced6904e40e7fa5fd5d8da0666f17e39d2801e3bb68ad52de064308340",
+      "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47"
+    },
+    "treatment": {
+      "sha256": "6f52faecd2af7797f38a58cf951db2b197b26c306b9a2f5bbf9ca294b982a6d5",
+      "evaluator_sha256": "a7946fa851aea0f3f0901092d8626294f6ce4621f00223106ebad44caae9f41a",
+      "model_sha256": "b27b3ad2c4c0d5281f60645f75d69c062524dd650600b6dcaf53305dffdca4d3",
+      "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47"
+    }
+  },
+  "reports": {
+    "control": "/home/christos/dre-scratch/port/h192/run/H192-next-stop-label/test-0/control/report.json",
+    "treatment": "/home/christos/dre-scratch/port/h192/run/H192-next-stop-label/test-0/treatment/report.json"
+  },
+  "decided_at": "2026-12-12T19:19:12.983Z"
+}

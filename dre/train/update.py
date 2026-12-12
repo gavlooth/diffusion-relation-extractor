@@ -33,14 +33,17 @@ def refinement_metrics(batches):
     decisions = sum(batch["first_stop_decisions"] for batch in batches)
     stops = sum(batch["first_stops"] for batch in batches)
     probes = [batch["action_probe"] for batch in batches if batch["action_probe"] is not None]
-    rewards = [probe["advantage"] for probe in probes]
+    successors = [probe["next_stop"]["advantage"] for probe in probes if probe["next_stop"] is not None]
+    rewards = [probe["advantage"] for probe in probes] + successors
     early = [probe["advantage"] for probe in probes if probe["call"] == 2 and probe["stopped"]]
     return dict(own_documents=len(calls), ordinary_calls=sum(calls),
                 mean_ordinary_calls=sum(calls) / len(calls) if calls else None,
                 max_ordinary_calls=max(calls, default=None),
                 first_stop_decisions=decisions, first_stops=stops,
                 first_stop_rate=stops / decisions if decisions else None,
-                comparisons=len(probes), positive=sum(x > 0 for x in rewards),
+                comparisons=len(rewards), positive=sum(x > 0 for x in rewards),
+                next_stop_comparisons=len(successors), next_stop_gains=sum(x > 0 for x in successors),
+                next_stop_losses=sum(x < 0 for x in successors),
                 negative=sum(x < 0 for x in rewards), tied=rewards.count(0),
                 mean_f1_gain=sum(rewards) / len(rewards) if rewards else None,
                 first_stops_compared=len(early), first_stops_with_gain=sum(x > 0 for x in early),

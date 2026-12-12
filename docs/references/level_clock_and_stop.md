@@ -62,6 +62,15 @@ the mode from copies of that state with identical sibling draws. Replaying
 the selected prefix trains the private GRU by squared error on final pooled
 F1 after continuation minus final pooled F1 after immediate finish.
 
+[H192](../../experiments/results/H192-next-stop-label.md) adds an example
+when the first populated decision stops and the ordinary continuation would
+stop again at the next decision. If another ordinary call is legal, copy the
+successor state and draw stream. Compare the same terminal result used above
+with continuation from that copy under the policy. Reuse the siblings and
+the private recurrent prefix. Average both squared errors, including ties,
+so one sampled occurrence keeps its original weight. This training-only
+adaptation leaves natural extraction and forced completion unchanged.
+
 ## History — joint opening scores and paired action supervision
 
 Once slots exist, [H185](../../experiments/results/H185-joint-opening-actions.md) replaces the

@@ -287,7 +287,7 @@ def test_paired_finish_preserves_the_original_trajectory_and_fits_the_signed_dif
         prepared = process.prepare_call()
         values = process.state.values.clone()
         key = process.generators[0].get_state()
-        probe.complete(_copy_probe_row(process, 0), _copy_probe_row(process, 0), prepared.births[0])
+        probe.complete(_copy_probe_row(process, 0), _copy_probe_row(process, 0), prepared.births[0], _copy_probe_row)
     assert probe.finish_now.call == 1 and probe.continue_at_mode.call == 3
     assert process.calls == [0] and torch.equal(process.state.values, values)
     assert torch.equal(process.generators[0].get_state(), key)

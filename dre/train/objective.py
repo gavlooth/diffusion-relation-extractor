@@ -339,7 +339,8 @@ def _score_probe(process, probe, document):
     ontology = Ontology(model.config)
     projector = source_projector(model, ontology, _limits(model.config), 'proposed_entities')
     project = projector(document.record, document.tokens, encoded.h_final, process.boundaries[row])
-    label = action_label(document, ontology, project, probe.finish_now, probe.continue_at_mode, siblings)
+    label = action_label(document, ontology, project, probe.finish_now, probe.continue_at_mode, siblings,
+                         probe.continue_again)
     return label, perf_counter() - began
 
 
@@ -484,7 +485,7 @@ def own_rollout(full, draws, documents, facts, probe=None):
                 probe.selected = _copy_probe_row(process, row)
             if prepared.births[row].last and probe.selected is not None:
                 # The trajectory already followed the mode up to this terminal call.
-                probe.complete(probe.selected, _copy_probe_row(process, row), prepared.births[row])
+                probe.complete(probe.selected, _copy_probe_row(process, row), prepared.births[row], _copy_probe_row)
                 probe.selected = None
         continuing = [row for row, birth in enumerate(prepared.births) if not birth.last]
         if len(continuing) != process.rows:

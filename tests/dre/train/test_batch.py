@@ -343,8 +343,9 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
 
 
 @pytest.mark.parametrize("choices", [[], [1]])
+@pytest.mark.parametrize("cap", [3, 4])
 @torch.no_grad()
-def test_own_rollout_samples_populated_stop_even_without_room_for_openings(monkeypatch, choices):
+def test_own_rollout_samples_populated_stop_even_without_room_for_openings(monkeypatch, choices, cap):
     from dre.head.count import DocumentCountKey
     from dre.head.rules import slot_birth_plan
     from dre.train import objective
@@ -354,7 +355,7 @@ def test_own_rollout_samples_populated_stop_even_without_room_for_openings(monke
     encoded, _, _, offsets, boundaries = encode_microbatch(
         found, documents, Microbatch(((0,),), 8, 3, False), torch.randn(3, 4), 0, lambda _: nullcontext())
     process = objective.ReverseProcess(found, encoded, [DocumentCountKey(None, None, 1.)], [11],
-                                       [{0, 1, 2}], 1, 3, offsets, boundaries)
+                                       [{0, 1, 2}], 1, cap, offsets, boundaries)
     original_prepare = objective.ReverseProcess.prepare_call
 
     def prepare(process):
@@ -377,6 +378,23 @@ def test_own_rollout_samples_populated_stop_even_without_room_for_openings(monke
     assert probe.reused_calls == 0
     assert probe.continuation_openings == 0
     assert probe.finish_now.births.last and probe.continue_at_mode.births.last
+    assert (probe.finish_now.call, probe.continue_at_mode.call) == (2, 3)
+    if cap == 3:
+        assert probe.continue_again is None
+        return
+    assert probe.continue_again.call == 4
+    from dre.train.labels_clock import ActionLabel
+    label = ActionLabel((0, 0, 1), (1, 0, 0), (1, 0, 0))
+    with torch.enable_grad():
+        loss = probe.loss(found, label)
+        loss.backward()
+    report = probe.report(label)
+    assert report["next_stop"]["advantage"] == 0
+    assert report["next_stop"]["finish_now_counts"] == report["continuation_counts"]
+    expected = ((report["predicted_advantage"] - 1) ** 2 + report["next_stop"]["predicted_advantage"] ** 2) / 2
+    assert loss.item() == pytest.approx(expected)
+    assert found.actions.readout.recurrent.weight_hh.grad.abs().sum() > 0
+    assert found.level_clock.readout.output.weight.grad is None
 
 
 def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monkeypatch):
@@ -717,7 +735,7 @@ def test_refinement_summary_excludes_forward_rows_and_unobserved_stop_decisions(
     def batch(reward, stopped, call):
         return dict(own=[False, True, True], rollout_calls=[0, 0, call - 1],
                     first_stop_decisions=1, first_stops=int(stopped and call == 2),
-                    action_probe=dict(advantage=reward, stopped=stopped, call=call))
+                    action_probe=dict(advantage=reward, stopped=stopped, call=call, next_stop=None))
 
     stats = refinement_metrics([batch(.25, True, 2), batch(-.5, True, 3), batch(0., False, 2)])
     assert stats["own_documents"] == 6 and stats["ordinary_calls"] == 4
@@ -725,6 +743,11 @@ def test_refinement_summary_excludes_forward_rows_and_unobserved_stop_decisions(
     assert stats["positive"] == stats["negative"] == stats["tied"] == 1
     assert stats["first_stops_compared"] == stats["first_stops_with_gain"] == 1
     assert stats["mean_f1_gain_after_first_stop"] == .25
+    pair = batch(.25, True, 2)
+    pair["action_probe"]["next_stop"] = dict(advantage=-.5)
+    stats = refinement_metrics([pair])
+    assert stats["comparisons"] == 2 and stats["next_stop_losses"] == 1
+    assert stats["first_stops_compared"] == 1 and stats["mean_f1_gain"] == -.125
 
 
 def test_no_count_clock_or_action_labels_leave_their_adam_state_unchanged(monkeypatch):
@@ -741,7 +764,9 @@ def test_no_count_clock_or_action_labels_leave_their_adam_state_unchanged(monkey
     first, = training.update(documents)["microbatches"]
     assert first["action_labelled"] == 1
     probe = first["action_probe"]
-    assert first["action_loss"] == pytest.approx((probe["predicted_advantage"] - probe["advantage"]) ** 2)
+    labels = [probe] if probe["next_stop"] is None else [probe, probe["next_stop"]]
+    errors = [(label["predicted_advantage"] - label["advantage"]) ** 2 for label in labels]
+    assert first["action_loss"] == pytest.approx(sum(errors) / len(errors))
     parameters = [found.level_clock.readout.output.weight, found.actions.readout.output.weight,
                   found.count.count_readout_output.weight, found.count.document_memory.initial_state]
     before = [(parameter.detach().clone(), training.neural.state[parameter]["step"].clone())

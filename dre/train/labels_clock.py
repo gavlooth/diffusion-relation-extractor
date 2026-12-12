@@ -162,13 +162,19 @@ def finish_suffix(process, prepared):
 class ActionLabel:
     finish_now: tuple[int, int, int]
     continue_at_mode: tuple[int, int, int]
+    continue_again: tuple[int, int, int] | None = None
 
     @property
     def advantage(self):
         return f1(*self.continue_at_mode) - f1(*self.finish_now)
 
+    @property
+    def next_advantage(self):
+        if self.continue_again is not None:
+            return f1(*self.continue_again) - f1(*self.continue_at_mode)
 
-def action_label(document, ontology, project, finish_now, continue_at_mode, siblings):
+
+def action_label(document, ontology, project, finish_now, continue_at_mode, siblings, continue_again=None):
     """Score paired emitted answers using the same sibling draws and legal projector."""
     if document.trusted_facts is None:
         return None
@@ -179,7 +185,8 @@ def action_label(document, ontology, project, finish_now, continue_at_mode, sibl
         answer = project([own, *siblings]).result
         return tuple(step_summary(record, answer, ontology, gold)[0]['counts'])
 
-    return ActionLabel(scored(finish_now), scored(continue_at_mode))
+    return ActionLabel(scored(finish_now), scored(continue_at_mode),
+                       None if continue_again is None else scored(continue_again))
 
 
 @dataclass
@@ -189,6 +196,7 @@ class ActionProbe:
     lottery: Random
     eligible_calls: int = 0
     selected: object = None
+    continue_again: object = None
 
     def select(self, process, row):
         if not process.counts[row] or process.calls[row] + 1 >= process.max_calls:
@@ -197,7 +205,7 @@ class ActionProbe:
         return self.lottery.randrange(self.eligible_calls) == 0
 
     @torch.no_grad()
-    def complete(self, stop, continuation, terminal_birth):
+    def complete(self, stop, continuation, terminal_birth, copy_row):
         began = perf_counter()
         prepared = stop.prepare_call()
         self.call = stop.calls[0]
@@ -208,7 +216,7 @@ class ActionProbe:
         ]
         self.reused_calls = continuation.calls[0] - self.call
         self.continuation_openings = prepared.decisions[0].openings
-        stop.stop_history = continuation.stop_history = None
+        stop.stop_history = None
         birth = slot_birth_plan(existing_slots=self.slots, decision=prepared.decisions[0],
                                last=True, at_call_cap=False)
         self.finish_now = finish_suffix(stop, replace(prepared, births=[birth]))
@@ -217,6 +225,22 @@ class ActionProbe:
         else:
             # The sampled decision was the natural stop. Branch from its exact prepass.
             continuation_prepared = ordinary_call(continuation, prepared)
+            # H192 supervises the successor of the first populated stop. Never
+            # recurse on the new branch or override a forced final call.
+            if self.call == 1 and continuation.calls[0] + 2 < continuation.max_calls:
+                run_call(continuation, continuation_prepared)
+                continuation_prepared = continuation.prepare_call()
+                if continuation_prepared.births[0].last:
+                    branch = copy_row(continuation, 0)
+                    branch.stop_history = None
+                    self.next_inputs = (continuation_prepared.document_memory.detach(),
+                                        continuation_prepared.decision_scalars.detach(),
+                                        continuation_prepared.next_levels.detach())
+                    started = perf_counter()
+                    self.continue_again = finish_suffix(branch, ordinary_call(branch, continuation_prepared))
+                    self.extra_seconds = perf_counter() - started
+                    self.extra_exit = branch.exits[0]
+        continuation.stop_history = None
         self.continue_at_mode = finish_suffix(continuation, continuation_prepared)
         self.continuation_exit = continuation.exits[0]
         self.seconds = perf_counter() - began
@@ -226,10 +250,23 @@ class ActionProbe:
         for memory, scalars, next_level in self.history:
             advantage, state = model.actions(memory, scalars, next_level, state)
         self.predicted_advantage = advantage[0].detach()
-        return (advantage[0] - label.advantage).square()
+        error = (advantage[0] - label.advantage).square()
+        if label.next_advantage is None:
+            return error
+        next_advantage, _ = model.actions(*self.next_inputs, state)
+        self.next_prediction = next_advantage[0].detach()
+        # Both decisions share one sampled document's weight, including ties.
+        return torch.stack((error, (next_advantage[0] - label.next_advantage).square())).mean()
 
     def report(self, label):
+        successor = None
+        if label.next_advantage is not None:
+            successor = dict(call=self.call + 2, predicted_advantage=float(self.next_prediction),
+                             advantage=label.next_advantage, continuation_counts=label.continue_again,
+                             finish_now_counts=label.continue_at_mode, exit=self.extra_exit,
+                             terminal_call=self.continue_again.call, seconds=self.extra_seconds)
         return dict(call=self.call + 1, eligible_calls=self.eligible_calls, existing_slots=self.slots,
+                    next_stop=successor,
                     stopped=self.reused_calls == 0, predicted_advantage=float(self.predicted_advantage),
                     continuation_openings=self.continuation_openings, finish_now_counts=label.finish_now,
                     continuation_counts=label.continue_at_mode, advantage=label.advantage,
