@@ -83,10 +83,7 @@ class Denoiser(nn.Module):
         relation_values, token_values, byte_values, inactive_values, revealed_interactions = state.revealed_inputs(
             support, relations.shape[0], no_relation, source_values, offset_features)
         revealed = state.revealed
-        closed = (revealed[..., 0] & state.values[..., 0].eq(no_relation))
-        for field in range(4):
-            inactive_index = support.boundary_counts[slots.document_index.clamp_min(0)] + 1
-            closed = closed | (revealed[..., field + 1] & state.values[..., field + 1].eq(inactive_index))
+        closed = (revealed[..., 0] & state.values[..., 0].eq(no_relation)) | inactive_values.bool().any(-1)
         query, field_input, field, contrast, strength, start_embeddings = self.field_query(
             relations, relation_values, token_values, byte_values, inactive_values, revealed_interactions,
             revealed, state.supplied, state.soft, source_values,
