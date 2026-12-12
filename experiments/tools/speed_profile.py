@@ -288,7 +288,7 @@ def inference(args, model, tokenizer, options, out):
     torch.set_num_threads(4)  # dre.extract.run default
     with torch.no_grad():
         relations = model.encode_relations(model.config['ontology']['relations'], tokenizer)
-    observer = rules.RetryInteractions()
+    observer = rules.RetryCounts()
 
     def run(measured, patches, trace, cpu):
         engine = Extractor(model, tokenizer, options, relations=relations,
