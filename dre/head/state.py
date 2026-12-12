@@ -1,12 +1,10 @@
 """Slot ownership and the soft state of each annotation field."""
 
-from dataclasses import dataclass
-from itertools import groupby
-from operator import itemgetter
+from dataclasses import dataclass, replace
 
 import torch
 
-from dre.head.pointer import POINTER_TILE_BYTES
+from dre.head.revealed_endpoints import EndpointAliases, RevealedEndpointCache, RevealedMoment
 
 
 @dataclass(frozen=True)
@@ -83,6 +81,20 @@ class SourceSupport:
     document_ends: torch.Tensor  # [D], inclusive
     byte_classes: int
     tokens: int
+    endpoint_aliases: EndpointAliases | None = None
+
+    def __post_init__(self):
+        if self.endpoint_aliases is None:
+            object.__setattr__(self, "endpoint_aliases",
+                               EndpointAliases.from_dense(self.alias, self.boundary_counts, self.alias.device))
+
+    def select_documents(self, take, layout):
+        """Take or repeat document rows while retaining their canonical boundary addresses."""
+        return replace(self, alias=take(self.alias), boundary_counts=take(self.boundary_counts),
+                       document_rows=layout.document_rows, document_starts=layout.document_start,
+                       document_ends=layout.document_end,
+                       endpoint_aliases=replace(self.endpoint_aliases,
+                                                first_boundary=take(self.endpoint_aliases.first_boundary)))
 
     @classmethod
     def from_layout(cls, layout, token_offsets, byte_classes=None, device=None, valid_offsets=None):
@@ -115,7 +127,8 @@ class SourceSupport:
         return cls(aliases.to(device), torch.tensor(counts, dtype=torch.long, device=device),
                    torch.tensor(rows, dtype=torch.long, device=device),
                    torch.tensor(starts, dtype=torch.long, device=device),
-                   torch.tensor(ends, dtype=torch.long, device=device), classes, layout.tokens)
+                   torch.tensor(ends, dtype=torch.long, device=device), classes, layout.tokens,
+                   EndpointAliases.from_dense(aliases, counts, device))
 
     def boundary_alias(self, width: int | None = None) -> torch.Tensor:
         """Circuit map [D, local token width incl. NONE, C], -1 for no alias."""
@@ -319,7 +332,8 @@ class FieldState:
             raise ValueError("padding slots cannot hold fields")
 
     def revealed_inputs(self, support: SourceSupport, labels: int, no_relation: int,
-                        source_values: torch.Tensor, offset_features: torch.Tensor):
+                        source_values: torch.Tensor, offset_features: torch.Tensor, *,
+                        cache: RevealedEndpointCache | None = None):
         """Return relation one-hot, endpoint token/byte masses and joint endpoint moments."""
         batch, queries, _ = self.values.shape
         tokens, classes = support.tokens, support.byte_classes
@@ -342,29 +356,31 @@ class FieldState:
         endpoint_byte[..., 0] = none
         inactive = (values == counts + 1).to(source_values.dtype)
         entries = ((values >= 0) & (values < counts)).nonzero()
-        rows, slots, _ = entries.unbind(-1)
-        owned = torch.cat((entries, documents[rows, slots, None]), -1).tolist()
-        # Allow for the hit mask, its int64 count input, and masses before and after division.
-        bytes_per_alias = torch.bool.itemsize + torch.int64.itemsize + 2 * source_values.element_size()
-        bytes_per_endpoint = tokens * classes * bytes_per_alias
-        endpoints_per_tile = max(1, POINTER_TILE_BYTES // max(1, bytes_per_endpoint))
-        first = 0
-        for doc, group in groupby(owned, itemgetter(3)):
-            positions = list(group)
-            for start in range(0, len(positions), endpoints_per_tile):
-                active = positions[start:start + endpoints_per_tile]
-                last = first + len(active)
-                row, slot, field = entries[first:last].unbind(-1)
-                hits = support.alias[doc] == values[row, slot, field][:, None, None]
-                mass = hits.to(source_values.dtype) / hits.sum((1, 2), keepdim=True).clamp_min(1)
-                endpoint_token[row, slot, field, :tokens] = mass.sum(-1)
-                endpoint_byte[row, slot, field] = mass.sum(-2)
-                # Preserve the contraction and gradient accumulation order of each endpoint.
-                for probability, (row_at, slot_at, field_at, _) in zip(mass.unbind(), active, strict=True):
-                    endpoint_interactions[row_at, slot_at, field_at] = torch.einsum(
-                        "tc,tr,cr->r", probability, source_values[row_at, :tokens, :rank],
-                        offset_features[:classes, :rank])
-                first = last
+        if not entries.numel():
+            return relation, endpoint_token, endpoint_byte, inactive, endpoint_interactions
+
+        rows, slots, fields = entries.unbind(-1)
+        aliases = support.endpoint_aliases
+        keys = aliases.first_boundary[documents[rows, slots]] + values[rows, slots, fields]
+        sorted_keys, order = keys.sort(stable=True)
+        unique, occurrences = sorted_keys.unique_consecutive(return_counts=True)
+        source_rows = rows[order[occurrences.cumsum(0) - occurrences]]
+        if cache is None:
+            cache = RevealedEndpointCache(source_values, offset_features, aliases)
+        revealed = cache.for_tensors(source_values, offset_features, aliases)
+        revealed.fill(aliases, unique, source_rows, source_values, offset_features, tokens, classes, rank)
+
+        at, owner, alias_count = aliases.points(keys)
+        token, byte = aliases.token[at], aliases.byte[at]
+        output = ((rows * queries + slots) * 4 + fields)[owner]
+        token_mass, byte_mass = revealed.marginals[at].unbind(-1)
+        endpoint_token.flatten().scatter_reduce_(0, output * (tokens + 1) + token, token_mass, reduce="amax")
+        endpoint_byte.flatten().scatter_reduce_(0, output * classes + byte, byte_mass, reduce="amax")
+        moments = revealed.moments[keys]
+        if torch.is_grad_enabled() and (source_values.requires_grad or offset_features.requires_grad):
+            probability = source_values.new_ones(owner.numel()) / alias_count[owner]
+            moments = RevealedMoment.apply(moments, source_values, offset_features, rows, owner, token, byte, probability)
+        endpoint_interactions[rows, slots, fields] = moments
         return relation, endpoint_token, endpoint_byte, inactive, endpoint_interactions
 
     def bind_layout(self, layout: SlotLayout):

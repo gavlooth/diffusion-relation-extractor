@@ -28,6 +28,7 @@ from dre.head.denoiser import Denoiser, DenoiserCall, TextBanks
 from dre.head.keep import KEEP_PAIR_INPUT_WEIGHT, KeepNetwork, add_pair_input_weights, migrate_keep_tensors
 from dre.head.linker import SameEntityLinker
 from dre.head.pointer import PointerHead, position_features
+from dre.head.revealed_endpoints import RevealedEndpointCache
 from dre.head.relation import GateScores, RelationDefinitionPool, RelationScores, encode_relation_definitions
 from dre.head.revision import RevisionNetwork
 from dre.head.span import SpanBand, SpanPrior, SpanPriorOutput
@@ -65,6 +66,7 @@ class EncodedSource:
     boundary_alias: torch.Tensor
     boundary_alias_host: list
     boundary_points: list[dict[int, tuple[Point, ...]]]
+    revealed_endpoints: RevealedEndpointCache
 
 
 @dataclass
@@ -330,12 +332,14 @@ class RelationExtractor(nn.Module):
             boundary_points.append({boundary: tuple(values) for boundary, values in points.items()})
         return EncodedSource(h_early, h_final, layout, support, relations, banks,
                              values, priors, support.byte_outside(layout), support.byte_outside(layout, starts_only=True),
-                             offset, torch.cat(pooled), alias, alias_host, boundary_points)
+                             offset, torch.cat(pooled), alias, alias_host, boundary_points,
+                             RevealedEndpointCache(values, offset, support.endpoint_aliases))
 
 
     def denoise(self, encoded: EncodedSource, state: FieldState, slots: SlotLayout, relation_legal):
         core = self.denoiser(state, slots, encoded.banks, encoded.support, encoded.relations,
-                             encoded.source_values, encoded.offset_features, self.pointer.masks, self.no_relation)
+                             encoded.source_values, encoded.offset_features, self.pointer.masks, self.no_relation,
+                             endpoint_cache=encoded.revealed_endpoints)
         token, byte, source, values, _ = self.pointer(core.slot_vectors, encoded.h_final, encoded.layout,
             slots.slot_document, core.start_embeddings, tuple(x.to(core.slot_vectors.dtype) for x in core.start_revealed),
             core.start_token_revealed, encoded.byte_outside, encoded.span_prior.token_priors,

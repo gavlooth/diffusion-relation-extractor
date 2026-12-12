@@ -12,7 +12,7 @@ from dre.circuit.queries import SlotQuery, condition_pass, slot_queries
 from dre.circuit.evidence import Points, Values
 from dre.data.documents import Document, GoldRelation
 from dre.encoder.encoder import grown_config
-from dre.extract.engine import Extractor, provided_pairs, source_support
+from dre.extract.engine import Extractor, provided_pairs, source_support, trajectory_sources
 from dre.extract.reverse import ReverseProcess, random_key
 from dre.head.count import DocumentCountKey
 from dre.head.state import FieldState, SlotLayout
@@ -411,6 +411,31 @@ def test_engine_keeps_the_intermediate_growth_free_gold_frame(monkeypatch):
     assert first_fact["fact"] == last_fact["fact"] == (0, 1, 1)
     assert first_fact["rematched_slot"] == first_fact["fixed_slot"] == last_fact["fixed_slot"] == 0
     assert math.isfinite(first_fact["fixed_log_p"]) and math.isfinite(last_fact["fixed_log_p"])
+
+
+@torch.no_grad()
+def test_revealed_endpoint_inputs_reuse_the_right_source_after_trajectory_duplication():
+    torch.manual_seed(12)
+    model = RelationExtractor(tiny_config()).double().eval()
+    texts = ["abc", "def"]
+    tokenized = [FakeTokens(text) for text in texts]
+    layout, support, _, _ = source_support(tokenized, texts, model.device)
+    encoded = model.encode(torch.tensor(np.stack([tokens.ids for tokens in tokenized])), layout, support,
+                           torch.randn(3, 4, dtype=torch.double))
+    values = torch.tensor([[[1, 1, 2, 0, 1]], [[2, 0, 1, 1, 2]]])
+
+    def endpoint_inputs(source, held):
+        state = FieldState(held, torch.zeros_like(held, dtype=torch.bool)).bind_layout(
+            SlotLayout.from_counts([1] * source.layout.batch, source.layout))
+        return state.revealed_inputs(source.support, 3, 0, source.source_values, source.offset_features,
+                                     cache=source.revealed_endpoints)
+
+    original = endpoint_inputs(encoded, values)
+    assert not torch.equal(original[-1][0], original[-1][1])
+    trajectories = trajectory_sources(encoded, 3)
+    duplicated = endpoint_inputs(trajectories, values.repeat_interleave(3, 0))
+    for found, expected in zip(duplicated, original, strict=True):
+        assert torch.equal(found, expected.repeat_interleave(3, 0))
 
 
 @torch.no_grad()

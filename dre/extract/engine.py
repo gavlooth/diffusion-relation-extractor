@@ -92,19 +92,21 @@ def trajectory_sources(encoded, trajectories):
     def rows(tensor):
         return tensor.index_select(0, index)
 
-    support = replace(encoded.support, alias=rows(encoded.support.alias),
-                      boundary_counts=rows(encoded.support.boundary_counts), document_rows=layout.document_rows,
-                      document_starts=layout.document_start, document_ends=layout.document_end)
+    support = encoded.support.select_documents(rows, layout)
     banks = replace(encoded.banks, early=tuple(map(rows, encoded.banks.early)),
                     final=tuple(map(rows, encoded.banks.final)))
     priors = replace(encoded.span_prior, band=rows(encoded.span_prior.band),
                      token_priors=list(map(rows, encoded.span_prior.token_priors)))
+    values = rows(encoded.source_values)
     return replace(encoded, h_early=rows(encoded.h_early), h_final=rows(encoded.h_final), layout=layout,
-                   support=support, banks=banks, source_values=rows(encoded.source_values), span_prior=priors,
+                   support=support, banks=banks, source_values=values, span_prior=priors,
                    byte_outside=rows(encoded.byte_outside), start_byte_outside=rows(encoded.start_byte_outside),
                    count_pool=rows(encoded.count_pool),
                    boundary_alias=rows(encoded.boundary_alias), boundary_alias_host=[encoded.boundary_alias_host[i] for i in own],
-                   boundary_points=[encoded.boundary_points[i] for i in own])
+                   boundary_points=[encoded.boundary_points[i] for i in own],
+                   revealed_endpoints=encoded.revealed_endpoints.select_rows(
+                       encoded.source_values, encoded.offset_features, values, encoded.offset_features,
+                       support.endpoint_aliases))
 
 
 @dataclass
