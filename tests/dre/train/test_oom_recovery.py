@@ -9,6 +9,7 @@ import torch
 from dre.data.packing import query_axis_bucket
 from dre.encoder.encoder import Encoder, EncoderSettings
 from dre.encoder.schedule import OperatorKind
+from dre.layout import RelationDefinitionChunkLayout
 from dre.train import update
 from test_batch import document, model, trainer
 
@@ -50,6 +51,7 @@ def test_relation_replay_matches_retained_dropout_gradient(monkeypatch, retry):
             gate.fill_(0.5)
         training = packed_trainer(found, 0)
         chunk, = training.relation_chunks
+        assert isinstance(chunk[3], RelationDefinitionChunkLayout)
         adjoint = torch.tensor([[0.08, -0.02, 0.04, -0.01], [0.03, 0.05, -0.03, 0.01],
                                 [-0.06, 0.02, -0.07, 0.04]])
         names = ("encoder.backbone.blocks.0.operator.output_gate", "relation_definitions.pool.weight")

@@ -91,3 +91,7 @@ class BatchLayout:
     @classmethod
     def one_document_per_row(cls, lengths, tokens: int, device=None) -> "BatchLayout":
         return cls.packed([[length] for length in lengths], tokens, device)
+
+
+class RelationDefinitionChunkLayout(BatchLayout):
+    """Ontology definition texts encoded by one trainer call."""

@@ -20,7 +20,7 @@ import torch
 
 from dre.data.packing import plan_training_batch
 from dre.head.relation import definition_batch
-from dre.layout import BatchLayout
+from dre.layout import RelationDefinitionChunkLayout
 from dre.train.objective import batch_objective
 from dre.train.optimizer import (CircuitOptimizer, Schedule, adamw_names, clip_gradients, migrate_adamw,
                                  neural_optimizer, schedule_end, set_learning_rates)
@@ -63,8 +63,9 @@ def relation_chunks(model, tokenizer, token_budget):
         end = min(first + rows, inputs.shape[0])
         selected = (positions >= first * width) & (positions < end * width)
         start, stop = int(owners[selected].min()), int(owners[selected].max()) + 1
+        chunk_layout = RelationDefinitionChunkLayout.packed(layout.documents_per_row[first:end], width, model.device)
         chunks.append((inputs[first:end], positions[selected] - first * width, owners[selected] - start,
-                       BatchLayout.packed(layout.documents_per_row[first:end], width, model.device), start, stop))
+                       chunk_layout, start, stop))
     return chunks
 
 

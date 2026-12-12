@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from dre.encoder.kron_hola import BidirKronHola, Chunks, select_cache
-from dre.layout import BatchLayout
+from dre.layout import BatchLayout, RelationDefinitionChunkLayout
 from dre.testing.gradients import assert_gradients
 from dre.testing.reference import case, reference_dir, weights
 
@@ -97,15 +97,26 @@ def reference_layer(layer, u, documents_per_row, config):
     return out
 
 
-@pytest.mark.parametrize("documents", ([[11, 7], [14]], [[3, 1], [2, 3], []], [[3, 4], [4], []]))
-def test_layer_equals_plain_sequential_reference(documents):
+@pytest.mark.parametrize(("layout_type", "documents", "span_width"), (
+    (BatchLayout, [[11, 7], [14]], 4),
+    (BatchLayout, [[3, 1], [2, 3], []], 4),
+    (RelationDefinitionChunkLayout, [[3, 1], [2, 3], []], 3),
+    (RelationDefinitionChunkLayout, [[3, 4], [4], []], 4),
+))
+def test_layer_equals_plain_sequential_reference(layout_type, documents, span_width):
     """Cover first-span attention and cached spans, mixed lengths and padding."""
     layer = small_layer()
-    layout = BatchLayout.packed(documents, tokens=19)
+    layout = layout_type.packed(documents, tokens=19)
     u = torch.randn(layout.batch, layout.tokens, SMALL["d_model"], dtype=torch.float64)
-    with torch.no_grad():
+    widths = []
+
+    def observe_span_width(_direction, args):
+        widths.append(args[3].length)
+
+    with torch.no_grad(), layer.forward_direction.register_forward_pre_hook(observe_span_width):
         actual = layer(u, layout)
         expected = reference_layer(layer, u, documents, SMALL)
+    assert widths == [span_width]
     assert (actual - expected).abs().max().item() < 1e-12
 
 
@@ -137,10 +148,13 @@ def test_cache_selection_equals_rust_merge_with_ties():
             assert positions[m, head][selected[m, head]].tolist() == expected
 
 
-@pytest.mark.parametrize("documents", ([[9, 5], [10]], [[3, 2], [1, 3], []]))
-def test_gradients_with_two_documents_in_a_row_and_padding(documents):
+@pytest.mark.parametrize(("layout_type", "documents"), (
+    (BatchLayout, [[9, 5], [10]]),
+    (RelationDefinitionChunkLayout, [[3, 2], [1, 3], []]),
+))
+def test_gradients_with_two_documents_in_a_row_and_padding(layout_type, documents):
     layer = small_layer(seed=2)
-    layout = BatchLayout.packed(documents, tokens=15)
+    layout = layout_type.packed(documents, tokens=15)
     names = [name for name, _ in layer.named_parameters()]
 
     def function(u, *parameters):

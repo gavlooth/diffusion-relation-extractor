@@ -39,7 +39,7 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-from dre.layout import BatchLayout
+from dre.layout import BatchLayout, RelationDefinitionChunkLayout
 from dre.encoder.streams import BranchProjection
 
 
@@ -240,7 +240,8 @@ def hola_read(q, k, v, scores, sink, spans: Chunks, local_span: int, capacity: i
     """
     _, tokens, heads, keys = q.shape
     cache_k = cache_v = None
-    if capacity and len(spans.counts) > 1:
+    # A shorter physical span is used only when every document fits in its first span.
+    if capacity and spans.length == local_span:
         cached, selected = select_cache(scores, spans, capacity)
         flat = (spans.row[:, None, None] * tokens + cached).flatten(0, 1)  # [M * H, capacity] per head
         head = torch.arange(heads, device=q.device)[None, :, None].expand(len(spans.row), heads, capacity)
@@ -372,9 +373,13 @@ class BidirKronHola(nn.Module):
         invalid = layout.invalid
         u = u.masked_fill(invalid, 0.0)
         chunks = Chunks.build(layout, self.numerical_tile, u.device)
-        longest = max((length for row in layout.documents_per_row for length in row), default=self.local_span)
-        # If all documents fit in one span, no real query can attend beyond the longest one.
-        spans = Chunks.build(layout, min(longest, self.local_span), u.device)
+        span_width = self.local_span
+        if isinstance(layout, RelationDefinitionChunkLayout):
+            # Changing the product shapes can change fp32 rounding. Keep the source geometry
+            # so source scores enter the training draws in the same arithmetic.
+            longest = max((length for row in layout.documents_per_row for length in row), default=span_width)
+            span_width = min(span_width, longest)
+        spans = Chunks.build(layout, span_width, u.device)
         projection = projection if projection is not None else BranchProjection()
         forward = self.forward_direction(u, layout, chunks, spans, self.local_span, self.cache_capacity, projection)
         reverse = self.reverse_direction(
