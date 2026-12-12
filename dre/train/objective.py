@@ -477,6 +477,10 @@ def own_rollout(full, draws, documents, facts, probe=None):
             row = owners.index(probe.owner)
             if probe.select(process, row):
                 probe.selected = _copy_probe_row(process, row)
+            if prepared.births[row].last and probe.selected is not None:
+                # The trajectory already followed the mode up to this terminal call.
+                probe.complete(probe.selected, _copy_probe_row(process, row), prepared.births[row])
+                probe.selected = None
         continuing = [row for row, birth in enumerate(prepared.births) if not birth.last]
         if len(continuing) != process.rows:
             # The search may have continued past this row's selected prefix.
@@ -513,9 +517,6 @@ def own_rollout(full, draws, documents, facts, probe=None):
         _record_keep(results, documents, facts, trajectories, owners)
         del prepared, content, results
 
-    if probe is not None and probe.selected is not None:
-        probe.complete(probe.selected, _copy_probe_row(probe.selected, 0))
-        probe.selected = None
     full.slots = SlotLayout.from_counts(full.counts, full.encoded.layout)
     full.legal = full._legal()
     return trajectories, revision_records, rollout_calls

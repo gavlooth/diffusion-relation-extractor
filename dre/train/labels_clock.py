@@ -170,6 +170,8 @@ class ActionLabel:
 
 def action_label(document, ontology, project, finish_now, continue_at_mode, siblings):
     """Score paired emitted answers using the same sibling draws and legal projector."""
+    if document.trusted_facts is None:
+        return None
     record = document.record
     gold = [(s, o, ontology.native_label(record['source'], r)) for s, o, r in document.trusted_facts]
 
@@ -195,7 +197,8 @@ class ActionProbe:
         return self.lottery.randrange(self.eligible_calls) == 0
 
     @torch.no_grad()
-    def complete(self, stop, continuation):
+    def complete(self, stop, continuation, terminal_birth):
+        began = perf_counter()
         prepared = stop.prepare_call()
         self.call = stop.calls[0]
         self.slots = stop.counts[0]
@@ -203,13 +206,18 @@ class ActionProbe:
             *stop.stop_history[0],
             (prepared.document_memory.detach(), prepared.decision_scalars.detach(), prepared.next_levels.detach()),
         ]
-        began = perf_counter()
+        self.reused_calls = continuation.calls[0] - self.call
+        self.continuation_openings = prepared.decisions[0].openings
+        stop.stop_history = continuation.stop_history = None
         birth = slot_birth_plan(existing_slots=self.slots, decision=prepared.decisions[0],
                                last=True, at_call_cap=False)
         self.finish_now = finish_suffix(stop, replace(prepared, births=[birth]))
-        continuation_prepared = ordinary_call(continuation, continuation.prepare_call())
+        if self.reused_calls:
+            continuation_prepared = replace(continuation.prepare_call(), births=[terminal_birth])
+        else:
+            # The sampled decision was the natural stop. Branch from its exact prepass.
+            continuation_prepared = ordinary_call(continuation, prepared)
         self.continue_at_mode = finish_suffix(continuation, continuation_prepared)
-        self.continuation_openings = continuation_prepared.births[0].newborn_count
         self.continuation_exit = continuation.exits[0]
         self.seconds = perf_counter() - began
 
@@ -223,6 +231,6 @@ class ActionProbe:
         return dict(call=self.call + 1, eligible_calls=self.eligible_calls, existing_slots=self.slots,
                     continuation_openings=self.continuation_openings, finish_now_counts=label.finish_now,
                     continuation_counts=label.continue_at_mode, advantage=label.advantage,
-                    continuation_exit=self.continuation_exit,
+                    continuation_exit=self.continuation_exit, reused_calls=self.reused_calls,
                     continuation_cap_terminal=self.continue_at_mode.births.cap_terminal,
                     continuation_suffix_calls=self.continue_at_mode.call - self.call, seconds=self.seconds)

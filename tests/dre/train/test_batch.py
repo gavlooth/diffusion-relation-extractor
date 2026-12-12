@@ -312,6 +312,11 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
         probe = objective.ActionProbe(documents.index(target), Random(11)) if with_probe else None
         torch_rng = torch.get_rng_state()
         objective.own_rollout(process, draws, documents, gold, probe)
+        if probe is not None:
+            assert probe.eligible_calls == 2
+            assert probe.call == 1 and probe.reused_calls == 1
+            # Two ordinary calls, one immediate finish and one terminal readout.
+            assert len(history) == 4
         assert torch.equal(torch.get_rng_state(), torch_rng)
         row = documents.index(target)
         assert process.calls[row] == 1
@@ -324,7 +329,6 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
         assert clocks[row] is not None
         answers = None
         if probe is not None:
-            assert probe.eligible_calls == 2
             answers = (probe.call, probe.finish_now.drawn, probe.continue_at_mode.drawn, list(history))
         return stream, (values, clocks[row]), answers
 
@@ -370,6 +374,7 @@ def test_own_rollout_samples_populated_stop_even_without_room_for_openings(monke
     assert process.calls == [len(choices)]
     assert process.counts == [len(choices)]
     assert probe.eligible_calls == 1 and probe.call == 1
+    assert probe.reused_calls == 0
     assert probe.continuation_openings == 0
     assert probe.finish_now.births.last and probe.continue_at_mode.births.last
 
