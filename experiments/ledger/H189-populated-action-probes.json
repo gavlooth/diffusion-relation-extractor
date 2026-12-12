@@ -1,0 +1,36 @@
+{
+  "id": "H189-populated-action-probes",
+  "created": "2026-12-12T14:29:00Z",
+  "status": "registered",
+  "claim": "The empty-slot rejection removes first-call comparisons from the physically identified subset of recorded action labels. We expect a decrease in first-call share, from roughly one in ten to zero. This is a conditional routing check, and may be too sparse for the interval to exclude zero.",
+  "mechanism": "H188 removes the separately injected zero from the keyed action-call candidate list. The surviving positive requests are still strictly before the machine limit. Both active and parked comparisons reject an actual pre-call state with no physical slots, including an early substitution. Keep denoiser exposure and the document lottery unchanged. Replay only the deterministic empty-slot rejection on existing labels. Conditional on retaining a positive request, deleting the injected zero renormalizes the unchanged positive selection probabilities; the logs cannot recover the realized requests or rewards after renormalization.",
+  "source": {
+    "path": "/home/christos/dre-scratch/port/h189/source.jsonl",
+    "sha256": "cc2bce6bc274641a7d6758bd43dfacb5139ee42c42be906513eb79738f16e9cc",
+    "production_commit": "d7aca0d8",
+    "steps": [13007, 13086]
+  },
+  "confounders": [
+    "The production rows record effective one-based comparison calls, not selected request indices or states on skipped attempts.",
+    "Own trajectories begin empty. For a later effective call, classify physical occupancy only when the attached state records its pre-opening count at the same zero-based exposure index. Keep later non-aligned states unknown.",
+    "The bootstrap unit is the logged occurrence, identified by update and logical position, because source document identities are unavailable. It cannot cover repeated source documents, chronology or different checkpoints.",
+    "This offline filter measures label composition and known losses only. Later states may differ with H188 and the replacement requests and rewards are unavailable."
+  ],
+  "signature": [{"metric": "precision", "direction": "down", "min_effect": 0}],
+  "guardrails": [{"metric": "fp", "direction": "not_down", "tolerance": 0}],
+  "report_mapping": "The decide.mjs count adapter uses tp for a retained first-call label and fp for a retained, physically confirmed later label. Precision is their first-call share. Both arms include the same physically classified occurrences, with zero counts on a rejected treatment occurrence. Unknown physical counts stay outside the pair and are reported separately. An aligned later empty label contributes to neither share denominator and is counted separately.",
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 1,
+      "control": {"kind": "report", "path": "/home/christos/dre-scratch/port/h189/control.json"},
+      "treatment": {"kind": "report", "path": "/home/christos/dre-scratch/port/h189/treatment.json"}
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent review required the actual effective comparison call, call-aligned attached counts to certify occupancy on later probes, explicit unknowns and skips, and separate interpretation of structural label share and unrealized label yield."
+  },
+  "decision": null
+}
