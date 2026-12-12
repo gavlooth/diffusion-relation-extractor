@@ -1,0 +1,78 @@
+[
+  {
+    "id": "H187-action-attribution",
+    "test_index": 0,
+    "tier": 2,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47",
+    "n_documents": 15,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "f1",
+        "sources": [],
+        "direction": "up",
+        "control": 0.10462776659959759,
+        "treatment": 0.31149301825993553,
+        "point_estimate": 0.20686525166033792,
+        "ci95": [
+          0.13196326819045756,
+          0.28772390209977866
+        ],
+        "n_documents": 15,
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "tp",
+        "sources": [],
+        "direction": "not_down",
+        "control": 26,
+        "treatment": 145,
+        "point_estimate": 119,
+        "ci95": [
+          80,
+          162
+        ],
+        "n_documents": 15,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "d308ec39d6d0887a4d34b4fd6d8062efa4610191",
+    "entry_sha256": "11e44649db326f8dd3463af133944254dda126cee727dab9ce4fad4d40a03982",
+    "report_inventory": {
+      "control": {
+        "sha256": "bb843021fdf35f333d222b4b361a98b53ea101ba8c96a20aecc861896ee9bb49",
+        "evaluator_sha256": "87b3ccd62d3bcdf4af3b7d15ee8f7597526bfb264ad009a4313e2c6841697aef",
+        "model_sha256": "e3b8ee221442768b73114f9875f5b7d823150c2212e6256d62134535807db709",
+        "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47"
+      },
+      "treatment": {
+        "sha256": "24dae81e662376960912038226e4195597a81f3b867b4ecc443a807b21dd348a",
+        "evaluator_sha256": "87b3ccd62d3bcdf4af3b7d15ee8f7597526bfb264ad009a4313e2c6841697aef",
+        "model_sha256": "b93deea78510668fbc605ca8f16fd418496f8223531cf67b87f0026ff48ba9a4",
+        "cohort_sha256": "1fdecfc6a005d05ce44f216f479662fb21de47cce9889999ae3caf287de09d47"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/port/h187/checks/run/H187-action-attribution/test-0/control/report.json",
+      "treatment": "/home/christos/dre-scratch/port/h187/checks/run/H187-action-attribution/test-0/treatment/report.json"
+    },
+    "decided_at": "2026-12-12T13:57:04.319Z"
+  }
+]
