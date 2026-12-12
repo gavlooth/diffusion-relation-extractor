@@ -70,7 +70,8 @@ def test_relation_replay_matches_retained_dropout_gradient(monkeypatch, retry):
                 torch.rand(())  # Intervening draws, as from a train-mode source encoder.
             loss = (relations * adjoint).sum() * (count / logical_documents)
             return SimpleNamespace(loss=loss, flows=lambda: None, terms=SimpleNamespace(per_document=loss),
-                                   metrics={"slots": [0]})
+                                   metrics=dict(slots=[0], own=[False] * count, rollout_calls=[0] * count,
+                                                first_stop_decisions=0, first_stops=0, action_probe=None))
 
         failed = False
 

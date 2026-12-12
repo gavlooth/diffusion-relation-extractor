@@ -421,7 +421,7 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
             process.done = [not use for use in exposed]
             if not any(exposed):
                 process.done = [False] * process.rows
-                return paths, revision_paths, list(process.calls)
+                return paths, revision_paths, list(process.calls), [None] * process.rows
             before = process.state
             prepared = process.prepare_call()
             for row, values in enumerate(before.values.tolist()):
@@ -711,6 +711,22 @@ def test_unlabelled_content_does_not_move_parameters_or_adam_moments(monkeypatch
         assert not torch.equal(found.same_entity_linker.mlp.first.weight, before["same_entity_linker.mlp.first.weight"])
 
 
+def test_refinement_summary_excludes_forward_rows_and_unobserved_stop_decisions():
+    from dre.train.update import refinement_metrics
+
+    def batch(reward, stopped, call):
+        return dict(own=[False, True, True], rollout_calls=[0, 0, call - 1],
+                    first_stop_decisions=1, first_stops=int(stopped and call == 2),
+                    action_probe=dict(advantage=reward, stopped=stopped, call=call))
+
+    stats = refinement_metrics([batch(.25, True, 2), batch(-.5, True, 3), batch(0., False, 2)])
+    assert stats["own_documents"] == 6 and stats["ordinary_calls"] == 4
+    assert stats["first_stop_rate"] == pytest.approx(1/3)
+    assert stats["positive"] == stats["negative"] == stats["tied"] == 1
+    assert stats["first_stops_compared"] == stats["first_stops_with_gain"] == 1
+    assert stats["mean_f1_gain_after_first_stop"] == .25
+
+
 def test_no_count_clock_or_action_labels_leave_their_adam_state_unchanged(monkeypatch):
     from dre.train import objective
 
@@ -724,6 +740,8 @@ def test_no_count_clock_or_action_labels_leave_their_adam_state_unchanged(monkey
     documents = [document("abcdef", facts=((0, 1, 1), (1, 2, 2)))]
     first, = training.update(documents)["microbatches"]
     assert first["action_labelled"] == 1
+    probe = first["action_probe"]
+    assert first["action_loss"] == pytest.approx((probe["predicted_advantage"] - probe["advantage"]) ** 2)
     parameters = [found.level_clock.readout.output.weight, found.actions.readout.output.weight,
                   found.count.count_readout_output.weight, found.count.document_memory.initial_state]
     before = [(parameter.detach().clone(), training.neural.state[parameter]["step"].clone())
@@ -734,6 +752,8 @@ def test_no_count_clock_or_action_labels_leave_their_adam_state_unchanged(monkey
     batch, = result["microbatches"]
     assert batch["count_targets"] == [None] and batch["missing_beyond_capacity"] == [True]
     assert batch["clock_labelled"] == batch["action_labelled"] == 0
+    assert result["refinement"]["mean_f1_gain"] is None
+    assert result["refinement"]["first_stop_rate"] is None
     assert result["loss"] > 0 and result["gradient_norm"] > 0
     for parameter, (weight, step) in zip(parameters, before, strict=True):
         torch.testing.assert_close(parameter, weight, rtol=0, atol=0)

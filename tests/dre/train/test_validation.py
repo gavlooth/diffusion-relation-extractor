@@ -85,8 +85,12 @@ def test_validation_rows_attest_actual_trusted_scoring_coverage(tmp_path, monkey
     seen = "one-hash" if matched else "two-hash"
     diffusion = dict(trusted_intersection={"redocred": {"record_hashes_and_counts": [[seen, 3]]}},
                      paired_first_last=None, paired_settled_terminal=None)
+    documents = [dict(id="one", diffusion=dict(trajectories=[dict(calls=2, exit="natural_stop"),
+                                                               dict(calls=6, exit="call_cap")])),
+                 dict(id="two", diffusion=dict(trajectories=[]))]
     report = dict(cohort=dict(sha256="cohort"), trusted_inventory_sha256="inventory", evaluator_sha256="evaluator",
                   modes={"proposed_entities": dict(overall=dict(diffusion=diffusion), documents_evaluated=2,
+                                                   documents=documents,
                                                    recall_and_exhaustive_precision=coverage)}, memory={})
 
     @contextmanager
@@ -100,6 +104,9 @@ def test_validation_rows_attest_actual_trusted_scoring_coverage(tmp_path, monkey
                               identity, lambda: False)
     assert (row["step"], row["cohort"], row["cohort_sha256"], row["roster_sha256"]) == (17, "quick", "cohort", "roster")
     if matched:
+        assert row["refinement"] == dict(trajectories=2, calls=8, mean_calls_per_trajectory=4, max_calls=6,
+                                         exits={"natural_stop": 1, "call_cap": 1},
+                                         calls_per_document=[dict(id="one", calls=[2, 6]), dict(id="two", calls=[])])
         assert row["trusted_scoring_documents"] == 1
         assert row["scoring_coverage"] == coverage and "error" not in row
     else:

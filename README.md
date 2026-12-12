@@ -20,6 +20,27 @@ of its own last run before validating again. A stop request skips or interrupts 
 `validation.jsonl`, compare rows with the same `cohort` and `cohort_sha256`; the first and last calls are
 shown side by side in `paired_first_last`.
 
+## Monitoring refinement
+
+Each update in `metrics.jsonl` records `seconds`, `peak_memory_bytes`, `oom_retries`
+and a `refinement` summary. Training samples prefixes, so `mean_ordinary_calls`
+counts work per own-trajectory document, including zero-length prefixes.
+`first_stop_rate` uses only rows that actually reached the first populated
+decision with time left to continue. Pool `first_stops` and `first_stop_decisions`
+across updates before dividing.
+
+The paired comparisons count positive, negative and tied changes in emitted F1.
+`first_stops_with_gain` out of `first_stops_compared` measures how often continuing
+after an early stop helped on the sampled draws. A missing comparison gives a
+null mean. Each microbatch's `action_probe` records the decision, predicted
+advantage, actual advantage and both sets of counts. Positive advantage favors
+continuation. These are training labels and can vary with the draws.
+
+In `validation.jsonl`, `refinement.calls_per_document` lists each full trajectory's
+call count including its terminal readout. Check the exit counts alongside
+first and terminal F1, fixed-target and rematched gold log probabilities, and
+their paired intervals in `paired_first_last`.
+
 ## Code and retained tooling
 
 - `dre/encoder/`, `dre/head/`, `dre/circuit/`: the current model.

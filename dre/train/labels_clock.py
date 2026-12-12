@@ -225,10 +225,12 @@ class ActionProbe:
         state = None
         for memory, scalars, next_level in self.history:
             advantage, state = model.actions(memory, scalars, next_level, state)
+        self.predicted_advantage = advantage[0].detach()
         return (advantage[0] - label.advantage).square()
 
     def report(self, label):
         return dict(call=self.call + 1, eligible_calls=self.eligible_calls, existing_slots=self.slots,
+                    stopped=self.reused_calls == 0, predicted_advantage=float(self.predicted_advantage),
                     continuation_openings=self.continuation_openings, finish_now_counts=label.finish_now,
                     continuation_counts=label.continue_at_mode, advantage=label.advantage,
                     continuation_exit=self.continuation_exit, reused_calls=self.reused_calls,

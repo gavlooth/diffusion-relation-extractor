@@ -26,6 +26,27 @@ from dre.train.optimizer import (CircuitOptimizer, Schedule, adamw_names, clip_g
                                  neural_optimizer, schedule_end, set_learning_rates)
 
 
+def refinement_metrics(batches):
+    """Count observed training prefixes separately from paired terminal rewards."""
+    calls = [count for batch in batches for own, count in zip(batch["own"], batch["rollout_calls"], strict=True)
+             if own]
+    decisions = sum(batch["first_stop_decisions"] for batch in batches)
+    stops = sum(batch["first_stops"] for batch in batches)
+    probes = [batch["action_probe"] for batch in batches if batch["action_probe"] is not None]
+    rewards = [probe["advantage"] for probe in probes]
+    early = [probe["advantage"] for probe in probes if probe["call"] == 2 and probe["stopped"]]
+    return dict(own_documents=len(calls), ordinary_calls=sum(calls),
+                mean_ordinary_calls=sum(calls) / len(calls) if calls else None,
+                max_ordinary_calls=max(calls, default=None),
+                first_stop_decisions=decisions, first_stops=stops,
+                first_stop_rate=stops / decisions if decisions else None,
+                comparisons=len(probes), positive=sum(x > 0 for x in rewards),
+                negative=sum(x < 0 for x in rewards), tied=rewards.count(0),
+                mean_f1_gain=sum(rewards) / len(rewards) if rewards else None,
+                first_stops_compared=len(early), first_stops_with_gain=sum(x > 0 for x in early),
+                mean_f1_gain_after_first_stop=sum(early) / len(early) if early else None)
+
+
 class Timings:
     """Seconds per named part; the device is synchronised at both ends of a part when `enabled`."""
 
@@ -240,6 +261,7 @@ class Trainer:
             "objective": sum(batch["objective"] for batch in microbatches),
             "loss": sum(batch["loss"] for batch in microbatches),
             "microbatches": microbatches, "seconds": time.perf_counter() - started,
+            "refinement": refinement_metrics(microbatches),
             "oom_retries": retries, "microbatch_split": [[at for row in plan.placement for at in row] for plan in plans],
             "peak_memory_bytes": peak, "peak_reserved_bytes": reserved, "profile_seconds": dict(timer.seconds),
             "gradient_norm": norm, "unclipped_gradient_norm": unclipped_norm,

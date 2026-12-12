@@ -99,6 +99,21 @@ def paired_quality(pair, first):
     return summary
 
 
+def refinement_metrics(documents):
+    """Count complete validation trajectories, including the terminal readout."""
+    trajectories = [t for doc in documents for t in doc["diffusion"]["trajectories"]]
+    calls = [t["calls"] for t in trajectories]
+    exits = {}
+    for trajectory in trajectories:
+        reason = trajectory["exit"]
+        exits[reason] = exits.get(reason, 0) + 1
+    return dict(trajectories=len(calls), calls=sum(calls),
+                mean_calls_per_trajectory=sum(calls) / len(calls) if calls else None,
+                max_calls=max(calls, default=None), exits=exits,
+                calls_per_document=[dict(id=doc["id"], calls=[t["calls"] for t in doc["diffusion"]["trajectories"]])
+                                    for doc in documents])
+
+
 def validate(args, options, checkpoint, step, cohort, manifest, identity, stopped):
     started = time.monotonic()
     expected = identity["cohorts"][cohort]
@@ -143,6 +158,7 @@ def validate(args, options, checkpoint, step, cohort, manifest, identity, stoppe
                     or complete != expected["trusted_records"]):
                 raise ValueError("validation evaluator scored a different cohort or trusted coverage")
             row.update(paired_first_last=paired_quality(diffusion["paired_first_last"], "first"),
+                       refinement=refinement_metrics(proposed["documents"]),
                        paired_settled_terminal=paired_quality(diffusion["paired_settled_terminal"], "settled"),
                        trusted_scoring_documents=len(complete),
                        scoring_coverage=proposed["recall_and_exhaustive_precision"],

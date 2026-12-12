@@ -443,9 +443,10 @@ def own_rollout(full, draws, documents, facts, probe=None):
     trajectories = [[] for _ in rows]
     revision_records = [[] for _ in rows]
     keep_lengths, revision_lengths, rollout_calls = ([0] * full.rows for _ in range(3))
+    first_stops = [None] * full.rows
     owners = [row for row in rows if candidates[row] or probe is not None and row == probe.owner]
     if not owners:
-        return trajectories, revision_records, rollout_calls
+        return trajectories, revision_records, rollout_calls, first_stops
 
     process, _ = _compact(full, owners)
     # The attached initial state must keep its own context and untouched draw stream.
@@ -473,6 +474,10 @@ def own_rollout(full, draws, documents, facts, probe=None):
             owners = [owners[row] for row in active]
 
         prepared = process.prepare_call()
+        for row, owner in enumerate(owners):
+            # A sampled training prefix can end before the first legal stop decision.
+            if process.calls[row] == 1 and process.counts[row] and process.calls[row] + 1 < process.max_calls:
+                first_stops[owner] = prepared.births[row].last
         if probe is not None and probe.owner in owners:
             row = owners.index(probe.owner)
             if probe.select(process, row):
@@ -519,7 +524,7 @@ def own_rollout(full, draws, documents, facts, probe=None):
 
     full.slots = SlotLayout.from_counts(full.counts, full.encoded.layout)
     full.legal = full._legal()
-    return trajectories, revision_records, rollout_calls
+    return trajectories, revision_records, rollout_calls, first_stops
 
 
 def _record_keep(results, documents, facts, trajectories, owners):
@@ -676,13 +681,13 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     process = ReverseProcess(model, detached_source(encoded), keys, [draw.key & ((1 << 63) - 1) for draw in draws],
                              allowed, max_slots, max_calls, offsets, boundaries)
     with profile("own_trajectory"), torch.no_grad():
-        trajectories, revision_records, rollout_calls = own_rollout(process, draws, selected, facts, probe)
+        trajectories, revision_records, rollout_calls, first_stops = own_rollout(process, draws, selected, facts, probe)
     action_metrics, action_error = None, encoded.h_final.new_zeros(())
     if probe is not None and probe.eligible_calls:
         with profile("action_readout"), torch.no_grad():
             advantage, readout_seconds = _score_probe(process, probe, selected[probe.owner])
-            action_metrics = probe.report(advantage) | {"pool_seconds": readout_seconds, "row": probe.owner}
         action_error = probe.loss(model, advantage)
+        action_metrics = probe.report(advantage) | {"pool_seconds": readout_seconds, "row": probe.owner}
 
     # One state for both kinds of row: an own row's saved state, a forward row's corrupted clean fields.
     process.encoded = encoded
@@ -800,6 +805,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         "tokens": [document.token_count for document in selected],
         "own": [draw.own for draw in draws], "soft": [draw.soft for draw in draws], "levels": levels,
         "exposure_calls": list(process.calls), "rollout_calls": rollout_calls,
+        "first_stop_decisions": sum(stop is not None for stop in first_stops),
+        "first_stops": first_stops.count(True),
         "pre_opening_slots": before, "openings": openings, "post_opening_slots": opened, "slots": scoring,
         "scoring_slots_added": [slots - count for slots, count in zip(scoring, opened, strict=True)],
         "fully_labelled": [document.fully_labelled for document in selected],
