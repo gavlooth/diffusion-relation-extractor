@@ -209,6 +209,9 @@ class CountNetwork(nn.Module):
     def read(self, inputs: list[CountLawInput], previous):
         current = self.memory_inputs(inputs)
         memory = self.document_memory.advance_inputs(previous, current)
+        return self._readout(inputs, current, memory), memory
+
+    def _readout(self, inputs, current, memory):
         pooled = inputs[0].pooled
         filled = pooled.new_tensor([x.filled for x in inputs])
         levels = [x.level for x in inputs]
@@ -227,7 +230,7 @@ class CountNetwork(nn.Module):
         values = self.count_value_out(F.gelu(self.count_value_in(fourier)))
         prior = self.document_count_prior([x.key for x in inputs])
         logits = missing_count_prior_logits(prior, filled, level, support, counts) + state @ values.t()
-        return logits.log_softmax(-1), memory
+        return logits.log_softmax(-1)
 
     def forward(self, inputs: list[CountLawInput], previous=None):
         if not inputs:
@@ -243,9 +246,11 @@ class CountNetwork(nn.Module):
             state = self.document_memory.initial(1, self.count_prior_sources.device)
             loss, count = state.new_zeros(()), 0
             for record in records:
-                logs, state = self.read([record.inputs], state)
+                inputs = [record.inputs]
+                current = self.memory_inputs(inputs)
+                state = self.document_memory.advance_inputs(state, current)
                 if record.target is not None:
-                    loss = loss - logs[0, record.target]
+                    loss = loss - self._readout(inputs, current, state)[0, record.target]
                     count += 1
             states.append(state)
             losses.append(loss)

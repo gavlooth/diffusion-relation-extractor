@@ -186,6 +186,7 @@ def _rollout_source(source, rows, index, boundaries):
 def _rollout_rows(process, rows, index):
     """Continue just these rows, moving their existing generators and history with them."""
     result = copy(process)
+    result.query_transfer = process.query_transfer
     for name in _ROLLOUT_ROW_LISTS:
         original = getattr(process, name)
         setattr(result, name, [original[row] for row in rows])
@@ -214,6 +215,7 @@ class _OpeningFrame:
 
     def __init__(self, frame, process, rows, index):
         self._frame, self._index = frame, index
+        self._rows = rows
         self.encoded, self.state, self.slots = process.encoded, process.state, process.slots
         self.documents = [replace(frame.documents[old], row=new) for new, old in enumerate(rows)]
         self._width = self.state.values.shape[1]
@@ -227,7 +229,13 @@ class _OpeningFrame:
         return self._take(self._frame.hidden[:, :self._width])
 
     evidence = ModelCall.evidence
-    observations = ModelCall.observations
+
+    @cached_property
+    def observations(self):
+        # Compaction selects the same held fields that the prepass already read.
+        return tuple(value[self._rows, :self._width] for value in self._frame.observations)
+
+    observed_values = ModelCall.observed_values
 
     field_laws = ModelCall.field_laws
     soft_mask = ModelCall.soft_mask
@@ -308,7 +316,7 @@ def _clock_targets(process, prepared, facts, draws, documents):
         own.contexts = [copy(context) for context in own.contexts]
         own.generators = [generator.clone_state() for generator in own.generators]
         opening = ordinary_call(own, _opening_call(own, prepared, rows, index))
-        run_call(own, opening)
+        run_call(own, opening, read_facts=False)
         held, supplied = own.state.values.tolist(), own.state.supplied.tolist()
         for i, row in enumerate(rows):
             count = own.counts[i]
@@ -499,7 +507,7 @@ def own_rollout(full, draws, documents, facts, probe=None):
                     del revision_records[owner][revision_lengths[owner]:]
         if not continuing:
             break
-        held = process.state.values.tolist() if any(documents[owners[row]].fully_labelled for row in continuing) else None
+        held = prepared.frame.observed_values if any(documents[owners[row]].fully_labelled for row in continuing) else None
         for row in continuing:
             owner = owners[row]
             inputs = prepared.count_inputs[row]
@@ -520,38 +528,38 @@ def own_rollout(full, draws, documents, facts, probe=None):
             content = process.content_frame()
         _record_revision(process.revision_examples, documents, facts, revision_records, process.model.no_relation,
                          owners)
-        results = process.refine(content, prepared)
+        label_rows = [row for row, owner in enumerate(owners) if documents[owner].fully_labelled]
+        _, examples = process.refine(content, prepared, label_rows=label_rows)
         if probe is not None and probe.finish is not None and probe.continued is None and probe.owner in owners:
             probe.suffix.observe(process, owners.index(probe.owner))
             probe.reused_calls += 1
-        _record_keep(results, documents, facts, trajectories, owners)
-        del prepared, content, results
+        _record_keep(examples, content, process.counts, facts, trajectories, owners)
+        del prepared, content, examples
 
     full.slots = SlotLayout.from_counts(full.counts, full.encoded.layout)
     full.legal = full._legal()
     return trajectories, revision_records, rollout_calls
 
 
-def _record_keep(results, documents, facts, trajectories, owners):
-    examples = next((result.keep for result in results if result is not None and result.keep is not None), None)
+def _record_keep(examples, frame, counts, facts, trajectories, owners):
+    """Label the keep examples of the labelled rows; they arrive grouped by row in slot order."""
     if examples is None:
         return
-    device = examples.inputs.device
-    for row, (owner, result) in enumerate(zip(owners, results, strict=True)):
-        if result is None or not documents[owner].fully_labelled:
-            continue
-        at = [index for index, (owner, _) in enumerate(examples.slots) if owner == row]
-        if not at:
-            continue
-        index = torch.tensor(at, device=device)
+    start = 0
+    while start < len(examples.slots):
+        row = examples.slots[start][0]
+        end = start + 1
+        while end < len(examples.slots) and examples.slots[end][0] == row:
+            end += 1
+        owner = owners[row]
         # The state the call drew from, every slot of the row.
-        held = [[None if value < 0 else value for value in slot]
-                for slot in result.frame.state.values[row, :len(result.drawn)].tolist()]
+        held = [[None if value < 0 else value for value in slot] for slot in frame.observed_values[row][:counts[row]]]
         trajectories[owner].append(label_call(
-            slots=[examples.slots[i][1] for i in at], inputs=examples.inputs[index],
-            held=held, drawn=[examples.drawn[i] for i in at], offered=[examples.offered[i] for i in at],
-            scores=[examples.scores[i] for i in at], prefixes=examples.prefixes[index], checked=examples.checked[index],
-            facts=[fact.canonical for fact in facts[owner]], no_relation=result.frame.circuit.no_relation))
+            slots=[slot for _, slot in examples.slots[start:end]], inputs=examples.inputs[start:end],
+            held=held, drawn=examples.drawn[start:end], offered=examples.offered[start:end],
+            scores=examples.scores[start:end], prefixes=examples.prefixes[start:end], checked=examples.checked[start:end],
+            facts=[fact.canonical for fact in facts[owner]], no_relation=frame.circuit.no_relation))
+        start = end
 
 
 def _record_revision(examples, documents, facts, records, no_relation, owners):
@@ -566,7 +574,9 @@ def _record_revision(examples, documents, facts, records, no_relation, owners):
         if row != current:
             current = row
             gold = [fact.canonical for fact in facts[owner]]
-            target = revision_targets(examples.held[row], examples.supplied[row], gold, no_relation)
+            count = examples.counts[row]
+            held = [[None if v < 0 else v for v in slot] for slot in examples.held[row, :count].tolist()]
+            target = revision_targets(held, examples.supplied[row, :count].tolist(), gold, no_relation)
             rows.append(owner)
             counts.append(0)
             leave.append(not any(any(right) for right in target))
@@ -724,7 +734,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         process.document_memory, historical_count, historical_labels = model.count.replay(process.count_history)
         pre = process.prepare_call()
     count_targets, beyond_capacity = [], []
-    held = process.state.values.tolist()
+    held = pre.frame.observed_values
     for row, (document, draw) in enumerate(zip(selected, draws, strict=True)):
         own = [[None if value < 0 else value for value in slot] for slot in held[row][:before[row]]]
         covered = covered_facts(own, facts[row], model.no_relation) if draw.own else len(draw.survivors)
@@ -758,7 +768,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         # A generated value is a prediction to revise: it stays in the neural state but only a
         # supplied value conditions the clean event of an own row (`supplied_condition`).
         supplied_only = frame.evidence(FieldState(state.values.masked_fill(~state.supplied, -1), state.supplied))
-        held = state.values.tolist()
+        held = frame.observed_values
         placements, targets, forward, variables, positive_fields, empties, forward_hidden = [], [], [], [], [], [], []
         for row, (document, draw, gold) in enumerate(zip(selected, draws, facts, strict=True)):
             if draw.own:
