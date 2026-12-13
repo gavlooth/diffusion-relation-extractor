@@ -140,6 +140,9 @@ def test_ordinary_keep_waits_after_a_start_replacement_or_pair_release(release_p
     model.actions.readout.output.weight.zero_()
     model.actions.readout.output.bias.fill_(-1)
     model.keep.decision_output.bias.fill_(1)
+    # Revision leaves every slot alone, so the terminal call tests only the keep's completion.
+    model.revision.output.weight.zero_()
+    model.revision.output.bias.copy_(torch.tensor([1., 0., 0., 0.]))
     prepared = process.prepare_call()
     assert not prepared.births[0].last
     # Present the state after an accepted revision. A start replacement
@@ -153,7 +156,9 @@ def test_ordinary_keep_waits_after_a_start_replacement_or_pair_release(release_p
     result = process.refine(frame, prepared)[0]
     assert result.drawn[0][0] == 1
     torch.testing.assert_close(process.state.values, replacement)
-    assert process.step()[0].births.last
+    terminal = process.step()[0]
+    assert terminal.births.last and terminal.accepted_revisions == 0
+    assert process.state.values[0, 0, 0] == 1
     assert (process.state.values[0, 0, 1:3] >= 0).all()
 
 

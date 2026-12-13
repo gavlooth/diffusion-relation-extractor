@@ -118,7 +118,8 @@ def written_by_unnormalised_readouts(source):
     rows = first.shape[0]
     old["revision.first.weight"] = torch.cat((first[:, :carried], torch.randn(rows, old_lifts),
                                               torch.randn(rows, count * revision.hidden), first[:, -scalars:]), -1)
-    removed = {name for name in tensors if name.startswith(DECISION_LIFTS)} | set(old)
+    # The current two-layer lifts go; tensors of the same name are replaced by their earlier values.
+    removed = {name for name in tensors if name.startswith(DECISION_LIFTS) or name in old}
     replace_tensors(snapshot, removed, old)
     return snapshot, first, carried, scalars
 

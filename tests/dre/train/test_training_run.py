@@ -187,7 +187,7 @@ def test_native_resume_migrates_keyed_end_weights_and_adamw_by_name():
     assert target.checkpoint_upgrade["adamw"] == {
         "fresh": sorted([KEEP_SCORE_WEIGHT, "span_band.tail"]),
         "retired": sorted(AVERAGED_SPAN_PARAMETERS | {KEEP_SCORE_WEIGHT}),
-        "retained": {kept: kept},
+        "retained": {kept: kept}, "moments_reset": [],
     }
     inputs = new_parameters[KEEP_SCORE_WEIGHT].detach()
     torch.testing.assert_close(inputs[:, :-2], old_parameters[KEEP_SCORE_WEIGHT].detach())
@@ -329,7 +329,7 @@ def test_migration_preserves_adam_history_by_name_and_starts_fresh_entries_at_ze
     assert snapshot["migration"]["reset_reason"] == plan["reset_reason"]
     assert snapshot["migration"]["adamw"] == {
         "retained": {name: kept[name] for name in ("extra.0", "extra.1", "denoiser.head_norm.weight")},
-        "fresh": sorted(fresh), "retired": sorted(fresh),
+        "fresh": sorted(fresh), "retired": sorted(fresh), "moments_reset": [],
     }
     with pytest.raises(ValueError, match="migration inventory"):
         run.migrate(target, old, [], (), dict(plan, retired=[]))
