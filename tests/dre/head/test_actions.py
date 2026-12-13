@@ -46,7 +46,7 @@ def test_finish_differentiates_through_private_history_only():
     advantage.sum().backward()
     assert history.grad.abs().sum() > 0
     assert model.readout.recurrent.weight_hh.grad.abs().sum() > 0
-    assert model.readout.next_level_lift.weight.grad.abs().sum() > 0
+    assert model.readout.next_level_lift[0].weight.grad.abs().sum() > 0
     assert model.readout.slot_query.weight.grad.abs().sum() > 0
     assert all(value.grad is None for value in inputs[:-1])
 
@@ -109,6 +109,35 @@ def test_decision_readouts_do_not_depend_on_the_units_of_their_vector_blocks():
     scalars = torch.rand(4, len(DECISION_SCALARS), dtype=torch.double)
     law = torch.softmax(torch.randn(4, 7, dtype=torch.double), -1)
     logits, hidden = clock.readout(memory, current, scalars, law)
-    scaled_logits, scaled_hidden = clock.readout(memory * 1e3, current * 1e-3, scalars, law * 50)
+    # The current read's pools arrive normalised and its scalars raw, so only memory and law are rescaled.
+    scaled_logits, scaled_hidden = clock.readout(memory * 1e3, current, scalars, law * 50)
     torch.testing.assert_close(scaled_logits, logits, rtol=1e-9, atol=1e-9)
     torch.testing.assert_close(scaled_hidden, hidden, rtol=1e-9, atol=1e-9)
+
+
+def test_scalar_groups_keep_raw_values_beside_two_layer_lifts_of_32_or_48_channels():
+    from dre.head.revision import RevisionNetwork
+    from dre.head.trajectory import DECISION_GROUP_SIZES
+
+    model = ActionValues(512, 530, 6, 4)
+    widths = [(group[0].in_features, group[0].out_features, group[2].out_features)
+              for group in model.readout.scalar_groups]
+    assert widths == [(size, 32 if size <= 2 else 48, 32 if size <= 2 else 48) for size in DECISION_GROUP_SIZES]
+    assert (model.readout.next_level_lift[0].in_features, model.readout.next_level_lift[2].out_features) == (1, 32)
+    # Memory, the raw part of the current read, raw scalars, lifts, count law and its lift.
+    assert model.readout.input_width == 512 + 530 + len(DECISION_SCALARS) + 224 + 257 + 256
+    revision = RevisionNetwork(512, 512, 512)
+    assert [layer[2].out_features for layer in revision.widen] == [48, 48, 32, 32]
+
+
+def test_decision_readouts_read_only_the_raw_part_of_the_current_read():
+    torch.manual_seed(5)
+    clock = LevelClock(8, 24).double()
+    memory = torch.randn(2, 8, dtype=torch.double)
+    current = torch.randn(2, 30, dtype=torch.double)
+    scalars = torch.rand(2, len(DECISION_SCALARS), dtype=torch.double)
+    law = torch.softmax(torch.randn(2, 7, dtype=torch.double), -1)
+    changed = current.clone()
+    changed[:, 24:] += 100  # the document memory's own scalar lifts follow its raw part
+    torch.testing.assert_close(clock.readout(memory, changed, scalars, law)[0],
+                               clock.readout(memory, current, scalars, law)[0], rtol=0, atol=0)

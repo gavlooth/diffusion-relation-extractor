@@ -115,8 +115,8 @@ def model():
     found.count = CountNetwork(4, pool_heads=1, pooled_width=3, value_dim=4, latent=3, value_width=3)
     found.same_entity_linker = SameEntityLinker(4, hidden_width=3)
     found.revision = RevisionNetwork(4, found.keep.width, found.document_memory.width)
-    found.level_clock = LevelClock(4, found.document_memory.input_width)
-    found.actions = ActionValues(4, found.document_memory.input_width, found.keep.width)
+    found.level_clock = LevelClock(4, found.document_memory.raw_read_width)
+    found.actions = ActionValues(4, found.document_memory.raw_read_width, found.keep.width)
     with torch.no_grad():
         for layer in (found.keep.decision_output, found.keep.set_check_output,
                       found.count.count_readout_output):

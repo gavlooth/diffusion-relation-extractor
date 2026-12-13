@@ -185,8 +185,8 @@ class RelationExtractor(nn.Module):
         self.keep = KeepNetwork(hidden)
         self.count = CountNetwork(hidden)
         self.revision = RevisionNetwork(hidden, self.keep.width, self.document_memory.width)
-        self.level_clock = LevelClock(self.document_memory.width, self.document_memory.input_width)
-        self.actions = ActionValues(self.document_memory.width, self.document_memory.input_width, self.keep.width)
+        self.level_clock = LevelClock(self.document_memory.width, self.document_memory.raw_read_width)
+        self.actions = ActionValues(self.document_memory.width, self.document_memory.raw_read_width, self.keep.width)
 
     @property
     def device(self):
@@ -208,6 +208,16 @@ class RelationExtractor(nn.Module):
                 raise ValueError(f"the pointer-pair keep warm start has a different shape: {name}")
         return paired
 
+    def fresh_decision_tensors(self):
+        """Fresh clock, stop and revision weights from the sampling seed, so that extraction and a
+        resumed run draw the same values for tensors a checkpoint cannot supply."""
+        width, read, keep = self.document_memory.width, self.document_memory.raw_read_width, self.keep.width
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(self.config["train"]["sampling_seed"])
+            modules = (("level_clock.", LevelClock(width, read)), ("actions.", ActionValues(width, read, keep)),
+                       ("revision.", RevisionNetwork(self.revision.hidden, keep, width)))
+            return {prefix + name: value for prefix, module in modules for name, value in module.state_dict().items()}
+
     def prepare_checkpoint_weights(self, tensors):
         """Validate and translate the full checkpoint before loading any weights."""
         expected = self.state_dict()
@@ -228,7 +238,7 @@ class RelationExtractor(nn.Module):
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(self.config["train"]["sampling_seed"])
                 fresh.update(expand_weights(tensors, expected))
-                width, current = self.document_memory.width, self.document_memory.input_width
+                width, current = self.document_memory.width, self.document_memory.raw_read_width
                 clock = LevelClock(width, current)
                 actions = ActionValues(width, current, self.keep.width)
             for prefix, module in (("level_clock.", clock), ("actions.", actions)):
@@ -285,12 +295,11 @@ class RelationExtractor(nn.Module):
             # Use identical fresh weights for extraction and resume, independent of other draws.
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(self.config["train"]["sampling_seed"])
-                initialized = ActionValues(self.document_memory.width, self.document_memory.input_width, self.keep.width).state_dict()
+                initialized = ActionValues(self.document_memory.width, self.document_memory.raw_read_width, self.keep.width).state_dict()
             fresh.update({name: initialized[name.removeprefix("actions.")] for name in fresh_actions})
         prepared.update(fresh)
-        upgraded = upgrade_decision_inputs(prepared, expected, self.document_memory.width)
-        prepared.update(upgraded)
-        fresh.update(upgraded)
+        fresh.update(upgrade_decision_inputs(prepared, expected, self.document_memory.width,
+                                             self.fresh_decision_tensors))
         if prepared.keys() != expected.keys():
             missing = sorted(expected.keys() - prepared.keys())
             unknown = sorted(prepared.keys() - expected.keys())

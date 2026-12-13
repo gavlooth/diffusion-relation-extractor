@@ -8,11 +8,13 @@ Neither changes the last call's circuit revision, fresh draw or forced completio
 
 ## Inputs and outputs
 
-Each readout concatenates document memory, current document inputs, the legal
-count distribution and its GELU projection, each brought to unit RMS on its own so
-that no block's units set the scale of another (the count law's probabilities sit
-near 10⁻³, the logarithmic counts near 5). It also retains the following
-observations alongside separate GELU projections of related groups.
+Each readout concatenates document memory, the normalised pools and raw scalars that
+start the document memory's current read (not the memory's own scalar lifts), the
+legal count distribution and its GELU projection. Memory, count law and projection
+are brought to unit RMS on their own so that no block's units set the scale of
+another (the count law's probabilities sit near 10⁻³, the logarithmic counts near 5). It also retains the following
+observations alongside separate two-layer GELU lifts of related groups, 32
+channels for a group of one or two values and 48 for more, each at unit RMS.
 Level, log call, room and slot shares, eligible hidden and held field shares,
 missing-count zero mass, mean and variance, and log previous births, keeps and
 accepted revisions. Both readouts see how much the expected missing share

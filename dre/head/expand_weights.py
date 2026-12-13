@@ -1,7 +1,7 @@
 """Expand legacy decision tensors while preserving their original outputs.
 
-A widened layer keeps its saved columns and starts every new input column at zero, so a migrated
-network computes what it computed before until training moves the new columns.
+A widened layer keeps its saved columns and starts every new input column at zero, so the saved
+columns keep their meaning and the new ones contribute nothing until training moves them.
 """
 
 import math
@@ -135,34 +135,63 @@ def keep_document_memory_columns(saved, shape, memory_width):
     return weights
 
 
-def upgrade_decision_inputs(tensors, expected, memory_width):
-    """Move a checkpoint written by the unnormalised decision readouts to the normalised ones.
+#: The scalar lifts of the clock, the stop readout and the revision network. A checkpoint whose lift
+#: layers differ from the current ones in names or shapes gets fresh lifts.
+DECISION_LIFTS = ("level_clock.readout.scalar_groups.", "actions.readout.scalar_groups.",
+                  "actions.readout.next_level_lift.", "revision.widen.")
 
-    That layout fed raw blocks of very different scales and had started the new input columns of
-    the clock's first layer and the stop GRU at random values. Their saved weights on those blocks
-    are not weights for normalised blocks, so only the document-memory columns are carried and the
-    rest start at zero. The stop GRU's slot query gains zero columns for the clock's read, and the
-    revision readout drops the columns of its unnormalised content repeats.
+
+def _layer_shapes(tensors, prefix):
+    return {name: tuple(value.shape) for name, value in tensors.items() if name.startswith(prefix)}
+
+
+def upgrade_decision_inputs(prepared, expected, memory_width, fresh_tensors):
+    """Move a checkpoint to the current decision readouts in place; return the tensors it replaced
+    or added.
+
+    The previous layouts fed raw blocks of very different scales through one-layer lifts of up to
+    128 channels per scalar group, read the whole current read of the document memory (its own
+    scalar lifts included), started the new input columns of the clock's first layer and the stop
+    GRU at random values, and repeated the revision readout's raw content blocks. Lift layers whose
+    names or shapes differ start fresh from `fresh_tensors()`. The clock's first layer and the stop
+    GRU's input matrix keep their document-memory columns and start every other column at zero; the
+    stop GRU's slot query gains zero columns for the clock's read; the revision readout keeps its
+    content projections, memories and raw scalars and starts the columns of its lifts at zero.
     """
-    result = {}
+    fresh = {}
+    changed = [prefix for prefix in DECISION_LIFTS
+               if _layer_shapes(prepared, prefix) != _layer_shapes(expected, prefix)]
+    if changed:
+        initial = fresh_tensors()
+        for prefix in changed:
+            for name in [name for name in prepared if name.startswith(prefix)]:
+                del prepared[name]
+            fresh.update({name: initial[name] for name in expected if name.startswith(prefix)})
     query = "actions.readout.slot_query.weight"
-    if query in tensors and tensors[query].shape != expected[query].shape:
-        rows, width = tensors[query].shape
+    if query in prepared and prepared[query].shape != expected[query].shape:
+        rows, width = prepared[query].shape
         if width != memory_width or expected[query].shape != (rows, 2 * memory_width):
             raise ValueError(f"cannot widen the stop readout's slot query: {query}")
-        result[query] = torch.cat((tensors[query], tensors[query].new_zeros(rows, memory_width)), -1)
-        for name in ("level_clock.readout.first.weight", "actions.readout.recurrent.weight_ih"):
-            result[name] = keep_document_memory_columns(_saved(tensors, name, expected[name].shape),
-                                                        expected[name].shape, memory_width)
+        fresh[query] = torch.cat((prepared[query], prepared[query].new_zeros(rows, memory_width)), -1)
+    for name in ("level_clock.readout.first.weight", "actions.readout.recurrent.weight_ih"):
+        if name in prepared and prepared[name].shape != expected[name].shape:
+            fresh[name] = keep_document_memory_columns(prepared[name], expected[name].shape, memory_width)
     first = "revision.first.weight"
-    rows, width = expected[first].shape
-    if first in tensors and tensors[first].shape != (rows, width):
-        hidden = expected["revision.content.0.weight"].shape[0]
+    if first in prepared and prepared[first].shape != expected[first].shape:
+        rows, width = expected[first].shape
+        saved = prepared[first]
         content_count = sum(name.startswith("revision.content.") and name.endswith(".weight") for name in expected)
-        saved = _saved(tensors, first, (rows, width + content_count * hidden))
+        hidden = expected["revision.content.0.weight"].shape[0]
         memories = sum(expected[f"revision.norms.{i}.gamma"].numel() for i in (content_count, content_count + 1))
         lifts = sum(expected[name].numel() for name in expected
                     if name.startswith("revision.widen.") and name.endswith(".2.bias"))
-        repeats = content_count * hidden + memories + lifts
-        result[first] = torch.cat((saved[:, :repeats], saved[:, repeats + content_count * hidden:]), -1)
-    return result
+        carried = content_count * hidden + memories
+        scalars = width - carried - lifts
+        if saved.shape[0] != rows or saved.shape[1] < carried + scalars:
+            raise ValueError(f"cannot carry the revision readout's columns: {first}")
+        weights = saved.new_zeros(rows, width)
+        weights[:, :carried] = saved[:, :carried]
+        weights[:, width - scalars:] = saved[:, saved.shape[1] - scalars:]
+        fresh[first] = weights
+    prepared.update(fresh)
+    return fresh

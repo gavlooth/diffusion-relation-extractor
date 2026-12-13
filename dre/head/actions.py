@@ -8,9 +8,8 @@ import math
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
-from dre.head.trajectory import DecisionInputs, unit_scale
+from dre.head.trajectory import DecisionInputs, decision_lift_width, scalar_lift, unit_scale
 
 
 class FinishReadout(DecisionInputs):
@@ -19,9 +18,10 @@ class FinishReadout(DecisionInputs):
 
     def __init__(self, width, current_width, keep_width, slot_feature_width):
         super().__init__(width, current_width)
-        self.next_level_lift = nn.Linear(1, width)
+        self.next_level_lift = scalar_lift(1, decision_lift_width(1, width))
         self.slot_query = nn.Linear(2 * width, keep_width)
-        self.recurrent = nn.GRUCell(self.input_width + 2 * width + 1 + keep_width + slot_feature_width, width)
+        level_width = 1 + self.next_level_lift[2].out_features
+        self.recurrent = nn.GRUCell(self.input_width + width + level_width + keep_width + slot_feature_width, width)
         self.output = nn.Linear(width, 1)
 
     def forward(self, memory, current, scalars, law, clock_hidden, next_level,
@@ -40,7 +40,7 @@ class FinishReadout(DecisionInputs):
         weights = scores.softmax(-1).masked_fill(~valid.unsqueeze(1), 0)
         pooled_slots = (weights @ keep_slots).squeeze(1)
         pooled_features = (weights @ slot_features).squeeze(1)
-        inputs = torch.cat((inputs, clock, level, unit_scale(F.gelu(self.next_level_lift(level))),
+        inputs = torch.cat((inputs, clock, level, unit_scale(self.next_level_lift(level)),
                             unit_scale(pooled_slots), pooled_features), -1)
         state = self.recurrent(inputs, previous)
         return -self.output(state).squeeze(-1).double(), state

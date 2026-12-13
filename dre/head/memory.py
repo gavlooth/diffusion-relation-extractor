@@ -41,7 +41,10 @@ class DocumentMemory(nn.Module):
         self.width, self.pooled_width = width, pooled_width
         # Preserve room for all saved channels in each scalar group.
         lift_widths = [scalar_lift_width(base, width, len(MEMORY_SCALARS)) for base in MEMORY_LIFT_WIDTHS]
-        self.input_width = 2 * pooled_width + len(MEMORY_SCALARS) + sum(lift_widths)
+        #: The normalised pools and raw scalars that start every `inputs` read; the decision
+        #: readouts read only this part.
+        self.raw_read_width = 2 * pooled_width + len(MEMORY_SCALARS)
+        self.input_width = self.raw_read_width + sum(lift_widths)
         self.initial_state = nn.Parameter(torch.zeros(width))
         self.scalar_lifts = nn.ModuleList(nn.Linear(len(kind), lift_width)
                                          for kind, lift_width in zip(MEMORY_KINDS, lift_widths, strict=True))

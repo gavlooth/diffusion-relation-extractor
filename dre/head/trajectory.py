@@ -15,8 +15,21 @@ DECISION_SCALARS = ('level', 'log_call', 'room_share', 'slot_share', 'hidden_sha
                     'missing_reduction', 'hidden_reduction', 'missing_slowdown', 'hidden_slowdown')
 # The operational canvas has 256 slots. Its count law includes zero.
 COUNT_LAW_WIDTH = 257
-# Progress, canvas and fields, count moments, and previous actions.
-DECISION_GROUPS = ((2, 64), (4, 128), (3, 128), (3, 128), (4, 128))
+# Sizes of the scalar groups: progress, canvas and fields, count moments, previous actions, and the
+# reductions of missing and hidden shares with their slowdowns.
+DECISION_GROUP_SIZES = (2, 4, 3, 3, 4)
+
+
+def decision_lift_width(size, memory_width):
+    """Channels a group of `size` scalars is lifted to beside its raw values: 32 for one or two
+    values and 48 for more (owner, 2026-12-13, sized by cost), at memory width 512 and scaled with
+    it like the other decision lifts."""
+    return scalar_lift_width(32 if size <= 2 else 48, memory_width, size)
+
+
+def scalar_lift(size, width):
+    """Two GELU layers widening one scalar group, as the keep and revision networks do."""
+    return nn.Sequential(nn.Linear(size, width), nn.GELU(), nn.Linear(width, width), nn.GELU())
 
 
 def refinement_progress(scalars, previous, calls):
@@ -58,26 +71,31 @@ def unit_scale(block):
 class DecisionInputs(nn.Module):
     """Keep distinct observations available to a clock or stopping readout.
 
-    Every vector block (document memory, current read, count law, the law's lift and each scalar
-    group's lift) reaches the readout at unit RMS. The raw decision scalars are bounded shares,
-    levels and `log1p` counts and stay as they are.
+    The readout reads the document memory at unit RMS and, of the document memory's current read,
+    only the part that starts it (`DocumentMemory.raw_read_width`): its two normalised pools and
+    raw scalars, without the memory's own lifts of those scalars. The decision scalars stay raw
+    beside a two-layer lift per group; each lift, the count law and the law's lift reach the
+    readout at unit RMS.
     """
 
     def __init__(self, width, current_width):
         super().__init__()
-        self.scalar_groups = nn.ModuleList(nn.Linear(size, scalar_lift_width(base, width, size))
-                                           for size, base in DECISION_GROUPS)
+        self.current_width = current_width
+        self.scalar_groups = nn.ModuleList(scalar_lift(size, decision_lift_width(size, width))
+                                           for size in DECISION_GROUP_SIZES)
         self.law_lift = nn.Linear(COUNT_LAW_WIDTH, scalar_lift_width(256, width, 1))
+        lifted = sum(group[2].out_features for group in self.scalar_groups)
         self.input_width = (width + current_width + len(DECISION_SCALARS) + COUNT_LAW_WIDTH
-                            + sum(layer.out_features for layer in self.scalar_groups) + self.law_lift.out_features)
+                            + lifted + self.law_lift.out_features)
 
     def project(self, memory, current, scalars, law):
         if law.shape[-1] > COUNT_LAW_WIDTH:
             raise ValueError(f"the count law supports at most {COUNT_LAW_WIDTH - 1} slots")
+        current = current[..., :self.current_width]
         scalars = scalars.to(memory)
         law = F.pad(law.detach().to(memory), (0, COUNT_LAW_WIDTH - law.shape[-1]))
-        kinds = scalars.split([size for size, _ in DECISION_GROUPS], -1)
-        lifted = (unit_scale(F.gelu(layer(kind))) for layer, kind in zip(self.scalar_groups, kinds, strict=True))
+        kinds = scalars.split(DECISION_GROUP_SIZES, -1)
+        lifted = (unit_scale(group(kind)) for group, kind in zip(self.scalar_groups, kinds, strict=True))
         law = unit_scale(law)
-        return torch.cat((unit_scale(memory), unit_scale(current), scalars, *lifted, law,
+        return torch.cat((unit_scale(memory), current, scalars, *lifted, law,
                           unit_scale(F.gelu(self.law_lift(law)))), -1)

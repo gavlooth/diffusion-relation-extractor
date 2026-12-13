@@ -100,8 +100,9 @@ class RevisionNetwork(nn.Module):
         self.vector_widths = (hidden,) * 11 + (slot_memory, document_memory)
         self.scalar_widths = tuple(size for _, size in REVISION_KINDS)
         scalar_width = max(self.scalar_widths)
-        # Match document lifts for compound observations and single values.
-        lifts = [scalar_lift_width(128 if size > 1 else 64, hidden, scalar_width)
+        # 48 channels for a group of three or more values, 32 for one or two (owner, 2026-12-13, sized
+        # by cost), at head width 512; the raw scalars stay beside the lifts.
+        lifts = [scalar_lift_width(48 if size > 2 else 32, hidden, scalar_width)
                  for size in self.scalar_widths]
         self.norms = nn.ModuleList(RmsNorm(size, 1e-5) for size in self.vector_widths)
         self.content = nn.ModuleList(nn.Linear(hidden, hidden) for _ in range(11))

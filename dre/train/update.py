@@ -19,6 +19,7 @@ import time
 import torch
 
 from dre.data.packing import plan_training_batch
+from dre.head.expand_weights import DECISION_LIFTS
 from dre.head.relation import definition_batch
 from dre.layout import RelationDefinitionChunkLayout
 from dre.train.objective import batch_objective, training_call_limit
@@ -331,11 +332,12 @@ class Trainer:
             if reasons:
                 circuit_report.update(pending="reset", reason=" and ".join(reasons))
                 circuit = dict(circuit, pending=None)
-            if any(name.startswith("actions.") for name in fresh - warm_started):
+            if "actions.readout.recurrent.weight_hh" in fresh - warm_started:
                 reasons.append("a private recurrent stop readout replaces the previous action scores")
-            if "actions.readout.slot_query.weight" in warm_started:
-                reasons.append("decision readouts normalise each input block, start their new input columns at zero "
-                               "and the revision readout no longer repeats its unnormalised content blocks")
+            if any(name.startswith(DECISION_LIFTS) for name in fresh):
+                reasons.append("decision readouts read normalised blocks through narrower two-layer scalar lifts and "
+                               "start their new input columns at zero, and the revision readout no longer repeats "
+                               "its unnormalised content blocks")
             if adamw["moments_reset"]:
                 reasons.append("the decision networks left the global gradient clip")
             self.checkpoint_upgrade = dict(
