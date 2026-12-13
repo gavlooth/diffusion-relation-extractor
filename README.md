@@ -20,6 +20,15 @@ of its own last run before validating again. A stop request skips or interrupts 
 `validation.jsonl`, compare rows with the same `cohort` and `cohort_sha256`; the first and last calls are
 shown side by side in `paired_first_last`.
 
+For unattended training, set `--max-update-seconds` to the slowest replay
+time plus the difference between the slowest and fastest replays. Use
+`RestartForceExitStatus=75` in the systemd service. A slow update or a
+successful memory retry saves the next loader position and optimizer state
+before the trainer exits with status 75. The replacement process resumes
+at the next update. This replaces the external metrics watcher. An explicit
+`STOP` file or SIGTERM still stops the trainer. Incomplete document coverage
+fails before checkpointing and requires investigation.
+
 ## Monitoring refinement
 
 Training and extraction use nine calls including the terminal circuit draw.

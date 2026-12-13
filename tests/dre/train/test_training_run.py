@@ -198,6 +198,36 @@ def test_native_resume_migrates_keyed_end_weights_and_adamw_by_name():
         torch.testing.assert_close(target.neural.state[new_parameters[kept]][key], value)
 
 
+@pytest.mark.parametrize("reason", ["slow", "retry"])
+def test_restart_resumes_after_completed_update(training, tmp_path, monkeypatch, reason):
+    output = tmp_path / "restart"
+    args = [*training(output), "--max-update-seconds", "100"]
+    update = run.Trainer.update
+
+    def trigger_once(self, documents):
+        result = update(self, documents)
+        if result["step"] == 12:
+            result["seconds" if reason == "slow" else "oom_retries"] = 101 if reason == "slow" else 1
+        return result
+
+    monkeypatch.setattr(run.Trainer, "update", trigger_once)
+    with pytest.raises(SystemExit) as error:
+        run.main(args)
+    assert error.value.code == 75
+    assert not (output / "STOP").exists()
+    run.main(args)
+    first, second = rows(output / "metrics.jsonl")
+    assert first["restart_reason"] and "restart_reason" not in second
+    assert [first["step"], second["step"]] == [12, 13]
+    assert torch.load(output / "latest.pt", weights_only=False)["loader"]["emitted_documents"] == 4
+
+
+def test_incomplete_update_cannot_request_restart():
+    batch = dict(documents=2, logical_documents=2, order=[0, 0])
+    with pytest.raises(RuntimeError, match="exactly once"):
+        run.check_update(dict(documents=2, microbatches=[batch], seconds=101, oom_retries=1), 2, 100)
+
+
 @pytest.mark.parametrize("stop", ["file", "signal"])
 def test_stop_during_update_saves_that_update_without_starting_another(training, tmp_path, monkeypatch, stop):
     output = tmp_path / "stopped"
@@ -212,7 +242,7 @@ def test_stop_during_update_saves_that_update_without_starting_another(training,
 
     monkeypatch.setattr(run.Trainer, "update", request_then_finish)
     previous = signal.getsignal(signal.SIGTERM)
-    run.main(training(output))
+    run.main([*training(output), "--max-update-seconds", "1e-12"])
     assert signal.getsignal(signal.SIGTERM) == previous
     assert [row["step"] for row in rows(output / "metrics.jsonl")] == [12]
     assert not (output / "validation.jsonl").exists()
