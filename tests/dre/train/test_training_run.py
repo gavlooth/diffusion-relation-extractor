@@ -133,7 +133,7 @@ def test_native_resume_upgrades_a_saved_five_field_keep_once(training, tmp_path)
     values[weight] = torch.arange(5 * width, dtype=torch.float32).reshape(5, width)
     values[bias] = torch.arange(5, dtype=torch.float32)
     values[sets] = torch.arange(width * (width + 5), dtype=torch.float32).reshape(width, width + 5)
-    names = old.pop("neural_parameter_names")
+    names = old["neural_parameter_names"]
     adam = old["neural_optimizer"]
     reset_ids = set()
     for group in adam["param_groups"]:
@@ -260,8 +260,8 @@ def test_native_resume_rejects_a_different_tokenizer_before_drawing(training, tm
     assert not (output / "metrics.jsonl").exists()
 
 
-@pytest.mark.parametrize(("legacy", "pending_reason"), [(True, None), (False, "the circuit loss changed")])
-def test_migration_preserves_adam_history_by_name_and_starts_fresh_entries_at_zero(tmp_path, legacy, pending_reason):
+@pytest.mark.parametrize("pending_reason", [None, "the circuit loss changed"])
+def test_migration_preserves_adam_history_by_name_and_starts_fresh_entries_at_zero(tmp_path, pending_reason):
     source_model, target_model = model(), model()
     source_model.extra = torch.nn.ParameterList([torch.nn.Parameter(torch.full((2,), value)) for value in (3., 7.)])
     target_model.extra = torch.nn.ParameterList([torch.nn.Parameter(torch.zeros(2)) for _ in range(2)])
@@ -283,8 +283,6 @@ def test_migration_preserves_adam_history_by_name_and_starts_fresh_entries_at_ze
     source.circuit.accumulate(FlowUpdate(positive, negative, reach, 1, 7), source.step)
     loader = {"byte_offset": 21}
     old = source.snapshot(loader)
-    if legacy:
-        old.pop("neural_parameter_names", None)
     kept = {name: name for name in old_params.keys() - set(fresh)}
     kept.update({"extra.0": "extra.1", "extra.1": "extra.0"})
     plan = {"retained": kept, "retired": fresh, "fresh": fresh,

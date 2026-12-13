@@ -103,15 +103,6 @@ _NO_DECAY_NAME = re.compile(
     r"|\.embedding\.table\.weight$)")
 INTRINSIC_PARAMETERS = ("chain_circuit.initial", "chain_circuit.transition")
 
-# Version 1 snapshots without names in their AdamW state need the source model's
-# normalization paths, not the destination modules (which may have been retired).
-_V1_NORM = re.compile(
-    r"(?:encoder\.backbone\.blocks\.\d+\.operator\.(?:norm|(?:discretizer|query|key|smoothing)_norm)"
-    r"|denoiser\.(?:field_query\.query_norm|head_norm"
-    r"|text_read_[12]\.(?:(?:query|key|value)_)?norm|slot_mixer_[12]\.(?:update_)?norm)"
-    r"|mention_head\.(?:first|second)_norm|(?:level_clock|trajectory_stop|actions)\.readout\.norm)"
-)
-
 
 def parameter_kinds(model) -> dict[str, str]:
     """The group of every parameter, by the Rust build's rules on the Rust build's names.
@@ -175,16 +166,6 @@ def adamw_names(model, optimizer):
     return {group["kind"]: [names[parameter] for parameter in group["params"]] for group in optimizer.param_groups}
 
 
-def _v1_adamw_names(snapshot):
-    parameters = snapshot["model"]
-    norms = {root for name in parameters if _V1_NORM.fullmatch(root := name.rpartition(".")[0])}
-    scales = {f"{name}.weight" for name in norms}
-    shifts = {f"{name}.bias" for name in norms}
-    kinds = {name: _parameter_kind(name, scales, shifts) for name in parameters}
-    return _neural_groups(((name, name) for name in parameters), kinds,
-                          snapshot["config"]["train"]["optimizer"]["lngram_tables_reference_rule"])
-
-
 def _adamw_ids(optimizer, names, expected):
     by_name = {}
     ids = set()
@@ -207,7 +188,9 @@ def _adamw_ids(optimizer, names, expected):
 
 def _snapshot_adamw_names(snapshot):
     names = snapshot.get("neural_parameter_names")
-    return _v1_adamw_names(snapshot) if names is None else names
+    if names is None:
+        raise ValueError("the snapshot does not name its AdamW parameters")
+    return names
 
 
 def _snapshot_adamw_ids(snapshot, names):
