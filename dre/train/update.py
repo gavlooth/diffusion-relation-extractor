@@ -22,7 +22,7 @@ from dre.data.packing import plan_training_batch
 from dre.head.expand_weights import DECISION_LIFTS
 from dre.head.relation import definition_batch
 from dre.layout import RelationDefinitionChunkLayout
-from dre.train.objective import batch_objective, training_call_limit
+from dre.train.objective import batch_objective, training_call_floor, training_call_limit
 from dre.train.optimizer import (CircuitOptimizer, Schedule, adamw_names, clip_gradients, migrate_adamw,
                                  neural_optimizer, schedule_end, set_learning_rates)
 
@@ -134,9 +134,11 @@ class Trainer:
     """The model with its two optimisers and the step they are at."""
 
     def __init__(self, model, tokenizer, options, limits, total_steps, step, seed, negatives=None, profile=True):
-        training_calls = training_call_limit(options)
+        training_calls, floor = training_call_limit(options), training_call_floor(options)
         if type(training_calls) is not int or not 1 <= training_calls <= options["max_calls"]:
             raise ValueError("max_training_calls must be an integer from 1 through max_calls")
+        if type(floor) is not int or not 1 <= floor <= training_calls:
+            raise ValueError("min_training_calls must be an integer from 1 through the training call limit")
         self.model, self.tokenizer, self.options, self.limits = model, tokenizer, options, limits
         self.step, self.seed, self.negatives, self.profile = step, seed, negatives, profile
         self.total_steps = total_steps
@@ -273,6 +275,7 @@ class Trainer:
             "loss": sum(batch["loss"] for batch in microbatches),
             "microbatches": microbatches, "seconds": time.perf_counter() - started,
             "refinement": dict(refinement_metrics(microbatches), call_limit=training_call_limit(self.options),
+                               call_floor=training_call_floor(self.options),
                                forced_completions=sum(batch["forced_completions"] for batch in microbatches)),
             "oom_retries": retries, "microbatch_split": [[at for row in plan.placement for at in row] for plan in plans],
             "peak_memory_bytes": peak, "peak_reserved_bytes": reserved, "profile_seconds": dict(timer.seconds),
@@ -305,9 +308,10 @@ class Trainer:
     def restore(self, snapshot: dict) -> dict:
         """Load a `snapshot()` value (read with `torch.load(..., weights_only=False)` from a trusted
         file) and return its loader state."""
-        # A host may change the training call budget when resuming the same model.
-        saved_options = {key: value for key, value in snapshot["options"].items() if key != "max_training_calls"}
-        current_options = {key: value for key, value in self.options.items() if key != "max_training_calls"}
+        # A host may change the training call budget and floor when resuming the same model.
+        budget = ("max_training_calls", "min_training_calls")
+        saved_options = {key: value for key, value in snapshot["options"].items() if key not in budget}
+        current_options = {key: value for key, value in self.options.items() if key not in budget}
         if snapshot["version"] != 1 or snapshot["config"] != self.model.config or saved_options != current_options:
             raise ValueError("the training snapshot was written under another configuration")
         if snapshot["schedule_end"] != self.schedule.end or snapshot["seed"] != self.seed:

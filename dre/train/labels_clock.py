@@ -128,11 +128,12 @@ def clock_loss(next_levels, levels, labels):
     return loss
 
 
-def ordinary_call(process, prepared):
-    """Advance with the legal count mode, even if the stop readout chose to finish."""
-    return replace(prepared, births=[slot_birth_plan(existing_slots=count, decision=decision, last=False,
-                                                      at_call_cap=False)
-                                      for count, decision in zip(process.counts, prepared.decisions, strict=True)])
+def ordinary_call(process, prepared, rows=None):
+    """Advance with the legal count mode, even if the stop readout chose to finish; only `rows` when given."""
+    chosen = range(len(prepared.births)) if rows is None else set(rows)
+    return replace(prepared, births=[
+        slot_birth_plan(existing_slots=count, decision=decision, last=False, at_call_cap=False) if row in chosen else birth
+        for row, (count, decision, birth) in enumerate(zip(process.counts, prepared.decisions, prepared.births, strict=True))])
 
 
 @torch.no_grad()

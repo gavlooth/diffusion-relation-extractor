@@ -1002,3 +1002,9 @@ def test_training_call_budget_respects_smaller_canvases_and_explicit_limits():
     assert training_call_limit({"max_calls": 320}) == 10
     assert training_call_limit({"max_calls": 3}) == 3
     assert training_call_limit({"max_calls": 320, "max_training_calls": 6}) == 6
+    from dre.train.objective import training_call_floor
+    assert training_call_floor({"max_calls": 320}) == 1
+    assert training_call_floor({"max_calls": 320, "min_training_calls": 7}) == 7
+    with pytest.raises(ValueError, match="min_training_calls"):
+        Trainer(model(), Tokenizer(), {**options(), "max_training_calls": 3, "min_training_calls": 4},
+                PackingLimits(8, 4, 16, 8, 4, 16), 30, 12, 19, profile=False)

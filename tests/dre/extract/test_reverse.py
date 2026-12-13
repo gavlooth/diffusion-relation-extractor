@@ -577,6 +577,30 @@ def test_held_circuit_inputs_have_gradients_through_the_joined_model():
     assert_gradients(score, torch.randn(3, 4, dtype=torch.float64))
 
 
+def test_training_rollout_continues_past_early_stops_until_its_floor(monkeypatch):
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from dre.train.objective import own_rollout
+
+    model, process = small_process(5)
+    process.max_calls = 4
+    with torch.no_grad():
+        model.actions.readout.output.weight.zero_()
+        model.actions.readout.output.bias.fill_(1)  # the stop readout finishes as soon as it may
+    monkeypatch.setattr("dre.train.objective._own_call_candidates", lambda key, cap: [cap - 1])
+    draws = [SimpleNamespace(own=True, key=5)]
+    documents = [SimpleNamespace(fully_labelled=False)]
+    reference = deepcopy(process)
+    _, _, stopped_calls, stopped_first = own_rollout(reference, draws, documents, [[]])
+    _, _, floor_calls, floor_first = own_rollout(process, draws, documents, [[]], min_calls=4)
+    assert stopped_calls[0] < 3
+    # Calls 0, 1 and 2 continue; the fourth call, index 3, is the sampled prefix the rollout saves.
+    assert floor_calls[0] == 3 and process.calls[0] == 3
+    # The readout's own first decision is reported unchanged.
+    assert floor_first == stopped_first
+
+
 def test_disabling_soft_feedback_hides_its_entropy_as_well_as_its_values():
     model, process = small_process(9)
     process.max_calls = 3

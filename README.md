@@ -27,6 +27,11 @@ trajectory, including the terminal readout. It can be changed on resume.
 The default is the smaller of 10 and `max_calls`. Quick and full validation use the
 same limit as training. Standalone extraction keeps its own call budget. The update summary reports `call_limit` and `forced_completions`
 for attached training calls. This limits each trajectory, not wall time.
+Set `min_training_calls` to make every own training trajectory take at least that
+many calls, its last call included: before then the rollout continues past a stop
+with the count law's openings, so refinement trains on later calls' states. It can
+be changed on resume and is reported as `call_floor`. Validation and extraction
+still stop where the stop readout decides. The owner set 7 and 15 on 2026-12-13.
 
 Each update in `metrics.jsonl` records `seconds`, `peak_memory_bytes`, `oom_retries`
 and a `refinement` summary. Training samples prefixes, so `mean_ordinary_calls`

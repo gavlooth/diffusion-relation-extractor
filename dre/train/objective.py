@@ -420,6 +420,14 @@ def training_call_limit(options):
     return options.get("max_training_calls", min(10, options["max_calls"]))
 
 
+def training_call_floor(options):
+    """Calls an own training trajectory takes at least, its last call included. Before then the
+    rollout continues past a stop so that refinement trains on later calls' states; the owner set
+    7 to 15 on 2026-12-13 ("the network should train between 7 and 15"). Without the option there
+    is no floor."""
+    return options.get("min_training_calls", 1)
+
+
 def _select_action_probe(documents, order, draws, options, step, seed):
     """Make one split-independent choice for the logical update, before any rollout."""
     cap = training_call_limit(options)
@@ -442,8 +450,12 @@ def _select_action_probe(documents, order, draws, options, step, seed):
     return ActionProbe(row, Random(random_key(draw.key, "action call")))
 
 
-def own_rollout(full, draws, documents, facts, probe=None):
+def own_rollout(full, draws, documents, facts, probe=None, min_calls=1):
     """Save the prepass state at a call sampled uniformly through the natural stop or cap.
+
+    A trajectory takes at least `min_calls` calls: before then a stop chosen by the stop readout
+    or the quiet-call rule is replaced by an ordinary call with the count law's openings. The
+    first stop decision is still recorded as the readout chose it.
 
     Draw an index below the cap. If the trajectory stops before that index, the next
     uniform choice uses only smaller indices. The largest choice the trajectory actually
@@ -491,6 +503,9 @@ def own_rollout(full, draws, documents, facts, probe=None):
             # A sampled training prefix can end before the first legal stop decision.
             if process.calls[row] == 1 and process.counts[row] and process.calls[row] + 1 < process.max_calls:
                 first_stops[owner] = prepared.births[row].last
+        early = [row for row, birth in enumerate(prepared.births) if birth.last and process.calls[row] + 1 < min_calls]
+        if early:
+            prepared = ordinary_call(process, prepared, early)
         if probe is not None and probe.owner in owners:
             row = owners.index(probe.owner)
             if probe.select(process, row):
@@ -695,7 +710,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     process = ReverseProcess(model, detached_source(encoded), keys, [draw.key & ((1 << 63) - 1) for draw in draws],
                              allowed, max_slots, max_calls, offsets, boundaries)
     with profile("own_trajectory"), torch.no_grad():
-        trajectories, revision_records, rollout_calls, first_stops = own_rollout(process, draws, selected, facts, probe)
+        trajectories, revision_records, rollout_calls, first_stops = own_rollout(
+            process, draws, selected, facts, probe, training_call_floor(options))
     action_metrics, action_error = None, encoded.h_final.new_zeros(())
     if probe is not None and probe.eligible_calls:
         with profile("action_readout"), torch.no_grad():
