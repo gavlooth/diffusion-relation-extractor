@@ -119,8 +119,16 @@ def test_placement_follows_the_shown_values_when_slots_are_permuted():
         assert placed == [[1, 0, 2][slot] for slot in order]
     # Fully hidden slots take the facts in source order: the placement the likelihood depends on.
     assert placed_facts([hidden, hidden], facts) == [0, 1]
-    # A slot holding values that agree with no fact comes after the hidden slots.
+    # A slot holding values that agree with no fact and share nothing with one comes after the hidden slots.
     assert placed_facts([[9, None, None, None, None], hidden], facts) == [1, 0]
+    # A wrong guess that shares part of an uncovered fact is taught that fact before a hidden slot takes it.
+    near_first = [1, 9, 9, None, None]  # the first fact's relation with a wrong subject
+    assert placed_facts([hidden, near_first], facts) == [1, 0]
+    # Among uncovered facts the guess takes the one it shares most units with: relation and object here.
+    near_third = [3, 9, 9, 6, 7]
+    assert placed_facts([hidden, near_third, hidden], facts) == [0, 2, 1]
+    # Two wrong guesses wanting the same fact: the one sharing more units takes it.
+    assert placed_facts([[1, 9, 9, None, None], [1, 0, 1, 9, 9]], facts) == [1, 0]
     # A forward row: survivors hold their slots, newborn slots take the deleted facts in order.
     survivors = [SimpleNamespace(fact=0), SimpleNamespace(fact=1)]
     assert placed_facts([hidden, showing_second, hidden], facts, survivors) == [0, 1, 2]

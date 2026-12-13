@@ -447,7 +447,9 @@ class ReverseProcess:
             kept = torch.cat((read.kept[:, :1], read.kept[:, 1:].repeat_interleave(2, -1)), -1)
             commit[row_at, slot_at] = offered_tensor & kept
             self.keep_memory[row_at, slot_at] = read.step.state
-            self.keep_feedback[row_at, slot_at] = torch.cat((summaries, read.step.logits), -1).to(self.keep_feedback)
+            # The stop readout reads each unit's keep probability: raw logits reach about ±20.
+            keep_probability = read.step.logits.sigmoid().masked_fill(~offered_units, 0)
+            self.keep_feedback[row_at, slot_at] = torch.cat((summaries, keep_probability), -1).to(self.keep_feedback)
             self.keep_fresh[row_at, slot_at] = False
             self.keep_decisions[row_at, slot_at] = torch.where(offered_tensor, kept.to(frame.hidden.dtype) * 2 - 1, 0)
         totals = commit.sum((1, 2))

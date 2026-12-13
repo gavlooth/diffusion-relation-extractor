@@ -88,3 +88,27 @@ def test_slowdown_compares_successive_reductions_and_ignores_absent_history():
     progress = refinement_progress(scalars, previous, [0, 1, 2])
     torch.testing.assert_close(progress[:, -4:], torch.tensor([
         [0., 0., 0., 0.], [.125, .375, 0., 0.], [.125, .375, .125, -.25]]))
+
+
+def test_first_slot_query_reads_the_clock_when_the_stop_memory_is_empty():
+    model = ActionValues(8, 24, 6, 4)
+    inputs = (torch.randn(2, 8), torch.randn(2, 24), torch.randn(2, len(DECISION_SCALARS)),
+              torch.full((2, 7), 1 / 7), torch.randn(2, 8), torch.rand(2, dtype=torch.float64),
+              torch.randn(2, 3, 6), torch.randn(2, 3, 4), torch.ones(2, 3, dtype=torch.bool))
+    advantage, _ = model(*inputs, None)
+    advantage.sum().backward()
+    grad = model.readout.slot_query.weight.grad
+    assert grad[:, :8].eq(0).all()  # an empty previous state contributes nothing
+    assert grad[:, 8:].abs().sum() > 0  # the clock's read of this call chooses the slots
+
+
+def test_decision_readouts_do_not_depend_on_the_units_of_their_vector_blocks():
+    torch.manual_seed(3)
+    clock = LevelClock(8, 24).double()
+    memory, current = torch.randn(4, 8, dtype=torch.double), torch.randn(4, 24, dtype=torch.double)
+    scalars = torch.rand(4, len(DECISION_SCALARS), dtype=torch.double)
+    law = torch.softmax(torch.randn(4, 7, dtype=torch.double), -1)
+    logits, hidden = clock.readout(memory, current, scalars, law)
+    scaled_logits, scaled_hidden = clock.readout(memory * 1e3, current * 1e-3, scalars, law * 50)
+    torch.testing.assert_close(scaled_logits, logits, rtol=1e-9, atol=1e-9)
+    torch.testing.assert_close(scaled_hidden, hidden, rtol=1e-9, atol=1e-9)

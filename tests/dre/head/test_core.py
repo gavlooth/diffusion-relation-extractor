@@ -310,6 +310,25 @@ def test_complete_core_call_gradients_and_padding():
     assert torch.allclose(result, call(*changed), atol=1e-12, rtol=0)
 
 
+def test_soft_feedback_at_zero_strength_reads_like_no_feedback():
+    torch.manual_seed(13)
+    layout = BatchLayout.one_document_per_row([2], 3)
+    slots = SlotLayout.from_rows([[(0, 0), (0, 1)]], layout, slots_per_row=3)
+    support = SourceSupport.from_layout(layout, [[(0, 1), (1, 2)]], 2)
+    model = Denoiser(2, 1, 2, 2).double()
+    values = torch.randn(1, 4, 2, dtype=torch.double)
+    offsets = torch.randn(2, 2, dtype=torch.double)
+    soft = _soft_state(layout, slots, support, values, offsets)
+    assert soft.entropy[slots.slot_valid].gt(0).any()
+    soft.present = torch.zeros_like(soft.present)  # no field carries a previous law: zero strength
+    hidden, supplied = torch.full((1, 3, 5), -1), torch.zeros(1, 3, 5, dtype=torch.bool)
+    banks = model.prepare(torch.randn(1, 3, 2, dtype=torch.double), torch.randn(1, 3, 2, dtype=torch.double), layout)
+    args = (support, torch.randn(3, 2, dtype=torch.double), values, offsets, torch.randn(4, 2, dtype=torch.double))
+    with_soft = model(FieldState(hidden, supplied, soft), slots, banks, *args)
+    without = model(FieldState(hidden, supplied), slots, banks, *args)
+    torch.testing.assert_close(with_soft.query, without.query, rtol=0, atol=0)
+
+
 def test_cached_text_banks_support_empty_slots_and_later_births():
     torch.manual_seed(21)
     layout = BatchLayout.packed([[2, 1]], 3)

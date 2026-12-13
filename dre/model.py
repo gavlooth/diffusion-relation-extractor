@@ -26,7 +26,7 @@ from dre.head.clock import LevelClock
 from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey,
                             count_conditioning, count_scalars, retired_rust_count_tensors, state_measures)
 from dre.head.denoiser import Denoiser, DenoiserCall, TextBanks
-from dre.head.expand_weights import expand_weights
+from dre.head.expand_weights import expand_weights, keep_document_memory_columns, upgrade_decision_inputs
 from dre.head.keep import KEEP_PAIR_INPUT_WEIGHT, KeepNetwork, add_pair_input_weights, migrate_keep_tensors
 from dre.head.linker import SameEntityLinker
 from dre.head.pointer import PointerHead, position_features
@@ -252,13 +252,7 @@ class RelationExtractor(nn.Module):
                     continue
                 if name not in tensors or tensors[name].shape != (layer.shape[0], width):
                     raise ValueError(f"invalid previous decision matrix: {name}")
-                # The document memory is still first. New observations have independent columns.
-                weights = layer.detach().clone()
-                weights[:, :width] = tensors[name]
-                if name.startswith("actions."):
-                    start = actions.readout.input_width + width + 1
-                    weights[:, start:start + width] = tensors[name]
-                fresh[name] = weights
+                fresh[name] = keep_document_memory_columns(tensors[name], layer.shape, width)
         if not recurrent_names & tensors.keys():
             prior_stop = any(name.startswith("trajectory_stop.") for name in tensors)
             prefix = "trajectory_stop." if prior_stop else "actions."
@@ -294,6 +288,9 @@ class RelationExtractor(nn.Module):
                 initialized = ActionValues(self.document_memory.width, self.document_memory.input_width, self.keep.width).state_dict()
             fresh.update({name: initialized[name.removeprefix("actions.")] for name in fresh_actions})
         prepared.update(fresh)
+        upgraded = upgrade_decision_inputs(prepared, expected, self.document_memory.width)
+        prepared.update(upgraded)
+        fresh.update(upgraded)
         if prepared.keys() != expected.keys():
             missing = sorted(expected.keys() - prepared.keys())
             unknown = sorted(prepared.keys() - expected.keys())

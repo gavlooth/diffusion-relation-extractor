@@ -319,10 +319,9 @@ class Trainer:
         removed = old_parameters.keys() - weights.keys() - renamed.keys()
         retired = removed | warm_started
         retained = {name: renamed.get(name, name) for name in old_parameters if name not in retired}
-        adamw = migrate_adamw(self.model, self.neural, snapshot, retained, retired, fresh,
-                              retain_group_options=True)
+        adamw = migrate_adamw(self.model, self.neural, snapshot, retained, retired, fresh)
         self.model.load_state_dict(weights)
-        if fresh:
+        if fresh or adamw["moments_reset"]:
             circuit_report = dict(completed="retained", pending="retained")
             reasons = []
             if "span_band.tail" in fresh:
@@ -332,8 +331,13 @@ class Trainer:
             if reasons:
                 circuit_report.update(pending="reset", reason=" and ".join(reasons))
                 circuit = dict(circuit, pending=None)
-            if any(name.startswith("actions.") for name in fresh):
+            if any(name.startswith("actions.") for name in fresh - warm_started):
                 reasons.append("a private recurrent stop readout replaces the previous action scores")
+            if "actions.readout.slot_query.weight" in warm_started:
+                reasons.append("decision readouts normalise each input block, start their new input columns at zero "
+                               "and the revision readout no longer repeats its unnormalised content blocks")
+            if adamw["moments_reset"]:
+                reasons.append("the decision networks left the global gradient clip")
             self.checkpoint_upgrade = dict(
                 source_step=snapshot["next_step"], retained=retained, retired=sorted(retired), fresh=sorted(fresh),
                 warm_started=sorted(warm_started), adamw=adamw, reset_reason=" and ".join(reasons),

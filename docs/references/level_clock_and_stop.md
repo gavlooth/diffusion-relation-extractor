@@ -9,7 +9,9 @@ Neither changes the last call's circuit revision, fresh draw or forced completio
 ## Inputs and outputs
 
 Each readout concatenates document memory, current document inputs, the legal
-count distribution and its GELU projection. It also retains the following
+count distribution and its GELU projection, each brought to unit RMS on its own so
+that no block's units set the scale of another (the count law's probabilities sit
+near 10⁻³, the logarithmic counts near 5). It also retains the following
 observations alongside separate GELU projections of related groups.
 Level, log call, room and slot shares, eligible hidden and held field shares,
 missing-count zero mass, mean and variance, and log previous births, keeps and
@@ -36,9 +38,12 @@ EMPTY also counts as occupied. The circuit still decides every fact.
 Once slots exist, the legal count mode supplies the proposed opening count.
 The [private stop GRU](../stop_gru_plan.md) reads the detached features above
 and the clock's hidden vector, proposed next level and its GELU projection.
-Its previous state queries valid slot memories. The same attention weights
-read field-law statistics, keep logits and decisions, revision probabilities,
-attempted fields and acceptance. The keep network separately attends to other
+Its previous state, joined with the clock's read of the current call, queries
+valid slot memories; on the first call with slots the previous state has seen only
+the empty canvas. The same attention weights read field-law statistics, keep
+probabilities (the sigmoid of the keep logits, which reach about ±20) and
+decisions, revision probabilities, attempted fields and acceptance. The clock's
+read, the next-level lift and the pooled slot memories enter at unit RMS. The keep network separately attends to other
 slots of the same trajectory, excluding itself. Positive predicted benefit continues, including
 refinement with zero openings. Other scores finish. Only continuing rows
 advance private memory. A machine limit still forces completion.

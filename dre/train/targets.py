@@ -87,9 +87,12 @@ def placed_facts(held, facts, survivors=None, supplied=None):
     - Forward row (`survivors`): slot i holds survivor i; the slots after them take the deleted
       facts in source order.
     - Own-trajectory row: a slot that shows a value and agrees with a fact keeps one (a maximum
-      one-to-one assignment, slots in order, each trying its facts in source order). Then the fully
-      hidden slots take the uncovered facts in source order; a slot that shows values and keeps no
-      fact comes after them.
+      one-to-one assignment, slots in order, each trying its facts in source order). A slot that
+      shows values, keeps no fact and still shows part of an uncovered fact (its relation, or a
+      role's shown endpoints as one alias pair) then takes the uncovered fact it shares most units
+      with, so a wrong guess is taught its nearest correction (D4) instead of a blank slot taking
+      that fact while the guess is left without a target. Then the fully hidden slots take the
+      remaining uncovered facts in source order; the other slots that show values come after them.
     - A free slot can hold only a fact that agrees with what was supplied there; a fact that finds
       no free slot may move facts placed before it, and a fact that has a slot never loses one.
 
@@ -135,6 +138,8 @@ def placed_facts(held, facts, survivors=None, supplied=None):
         ranked = ([slot for slot in slots if slot not in shown] + [slot for slot in showing if slot not in kept]
                   + [slot for slot in slots if slot in kept])
     constraint = {slot: held[slot] if slot in kept else nothing if supplied is None else supplied[slot] for slot in ranked}
+    if survivors is None:
+        _nearest_corrections(held, facts, holders, [slot for slot in showing if slot not in kept], constraint, agrees)
 
     def move(fact, seen):
         for slot in ranked:
@@ -160,6 +165,47 @@ def placed_facts(held, facts, survivors=None, supplied=None):
             continue
         empty -= 1
     return holders
+
+
+def shared_units(fact, shown):
+    """Shown units of a slot that agree with a fact: the relation, and each role whose shown
+    endpoints match one of its alias pairs (a role's two pointers count once, D11)."""
+    units = int(shown[0] is not None and shown[0] == fact.label)
+    for fields, aliases in (((1, 2), fact.subjects), ((3, 4), fact.objects)):
+        held = [(side, shown[field]) for side, field in enumerate(fields) if shown[field] is not None]
+        units += bool(held) and any(all(pair[side] == value for side, value in held) for pair in aliases)
+    return units
+
+
+def _nearest_corrections(held, facts, holders, wrong, constraint, agrees):
+    """Give each wrong showing slot the uncovered fact it shares most shown units with (greedy,
+    highest share first, then slot and source order); slots sharing nothing are left free."""
+    uncovered = set(range(len(facts))) - {fact for fact in holders if fact is not None}
+    if not wrong or not uncovered:
+        return
+    by_value = {}
+    for fact in uncovered:
+        canonical = facts[fact].canonical
+        by_value.setdefault((0, canonical.label), set()).add(fact)
+        for fields, aliases in (((1, 2), canonical.subjects), ((3, 4), canonical.objects)):
+            for pair in aliases:
+                for field, value in zip(fields, pair):
+                    by_value.setdefault((field, value), set()).add(fact)
+    choices = []
+    for slot in wrong:
+        values = held[slot]
+        candidates = set().union(*(by_value.get((field, value), ()) for field, value in enumerate(values)
+                                   if value is not None))
+        for fact in candidates:
+            if agrees(fact, constraint[slot]):
+                units = shared_units(facts[fact].canonical, values)
+                if units:
+                    choices.append((-units, slot, fact))
+    taken = set()
+    for _, slot, fact in sorted(choices):
+        if holders[slot] is None and fact not in taken:
+            holders[slot] = fact
+            taken.add(fact)
 
 
 def _allows(evidence, point):

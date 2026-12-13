@@ -180,8 +180,10 @@ class FieldQuery(nn.Module):
             relation_values, token_values, byte_values, inactive_values, revealed_interactions,
             relations, revealed, soft, source_values, offsets, closed)
         s0, s1, o0, o1 = endpoints
+        # The previous law's entropy enters at the field's soft strength, as its values do (D3): at zero
+        # strength a soft row reads exactly what a row without soft feedback reads.
         plain = (revealed.to(relation.dtype), strength, supplied.to(relation.dtype),
-                 torch.zeros_like(revealed, dtype=relation.dtype) if soft is None else soft.entropy)
+                 torch.zeros_like(revealed, dtype=relation.dtype) if soft is None else soft.entropy * strength)
         field_input = self.features((relation, s0, s1, o0, o1), plain)
         field = self.read_features(field_input)
         valid = slot_valid.unsqueeze(-1).to(field.dtype)

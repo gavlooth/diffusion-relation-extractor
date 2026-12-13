@@ -78,7 +78,7 @@ class Schedule:
         return rate * (final + (1 - final) * 0.5 * (1 + math.cos(math.pi * progress)))
 
     def constant_rate(self, rate, step):
-        """Warm-up, then constant (`constant_rate_at`): the soft-mask scalars, gates and keep network."""
+        """Warm-up, then constant (`constant_rate_at`): the soft-mask scalars, gates and decision networks."""
         value, length = self.progress(step)
         warmup = min(self.settings["warmup_steps"], length)
         return rate * (value + 1) / warmup if value < warmup else rate
@@ -99,9 +99,11 @@ class Schedule:
 
 
 _NO_DECAY_NAME = re.compile(
-    r"(\.(gamma|bias)$|_(bias|scale|scales|offsets|gate|sink|prior_strength)$|\.cache\.(gate|sink)$"
+    r"(\.(gamma|bias|bias_ih|bias_hh)$|_(bias|scale|scales|offsets|gate|sink|prior_strength)$|\.cache\.(gate|sink)$"
     r"|\.embedding\.table\.weight$)")
 INTRINSIC_PARAMETERS = ("chain_circuit.initial", "chain_circuit.transition")
+#: Networks whose parameters learn only from their own label losses (`decision` group).
+DECISION_NETWORKS = ("keep.", "actions.", "level_clock.", "revision.")
 
 
 def parameter_kinds(model) -> dict[str, str]:
@@ -110,10 +112,14 @@ def parameter_kinds(model) -> dict[str, str]:
     - `intrinsic`: the circuit's log ρ and log W; Eq. (9), no gradient step.
     - `soft_mask`: S1's six Eq. (3) scalars and the soft-evidence strengths.
     - `gate`: the gate head and the per-edge gate residual.
-    - `keep`: the keep network.
+    - `decision`: the keep network, the stop readout (`actions`), the level clock and the revision
+      scope network. Each learns only from its own label loss, which is sparse and divided by the
+      documents of the update; under the global clip their moments fell below AdamW's epsilon and
+      they stopped learning. They take the gate head's rate (S2 Table 5, 10⁻³) like the keep
+      network always did, without weight decay and outside the clip.
     - `auxiliary`: the count network and the same-entity linker.
-    - `no_decay`: norm scales, biases, scale and offset scalars, the token embedding table, the
-      span-band scalars, the span prior strengths.
+    - `no_decay`: norm scales, biases (GRU `bias_ih`/`bias_hh` included), scale and offset
+      scalars, the token embedding table, the span-band scalars, the span prior strengths.
     - `network`: everything else.
 
     Where a Python parameter is named differently from its Rust tensor, the Rust name decides: a norm
@@ -136,8 +142,8 @@ def _parameter_kind(name, scales, shifts):
         return "soft_mask"
     if name.startswith("gates.") or name.startswith("chain_circuit.transition_gate_delta."):
         return "gate"
-    if name.startswith("keep."):
-        return "keep"
+    if name.startswith(DECISION_NETWORKS):
+        return "decision"
     if name.startswith(("count.", "same_entity_linker.")):
         return "auxiliary"
     if name in shifts:
@@ -197,8 +203,14 @@ def _snapshot_adamw_ids(snapshot, names):
     return _adamw_ids(snapshot["neural_optimizer"], names, snapshot["model"].keys() - INTRINSIC_PARAMETERS)
 
 
-def migrate_adamw(model, optimizer, snapshot, retained, retired, fresh, *, retain_group_options=False):
-    """Attach retained states by name, leaving new parameters unstepped."""
+def migrate_adamw(model, optimizer, snapshot, retained, retired, fresh):
+    """Attach retained AdamW moments by name; the group options come from the current rule.
+
+    A moment is kept only while its parameter's gradient reaches AdamW scaled the same way: a
+    parameter moved into or out of the global clip starts unstepped, because its saved moments
+    describe gradients of another size. A group that existed before keeps its saved learning rate
+    until the next update sets it.
+    """
     source = snapshot["neural_optimizer"]
     target = optimizer.state_dict()
     source_names = _snapshot_adamw_names(snapshot)
@@ -207,22 +219,22 @@ def migrate_adamw(model, optimizer, snapshot, retained, retired, fresh, *, retai
     target_ids = _adamw_ids(target, target_names,
                            set(retained.values()).union(fresh).difference(INTRINSIC_PARAMETERS))
     old_groups = {group["kind"]: group for group in source["param_groups"]}
+    new_groups = {group["kind"]: group for group in target["param_groups"]}
     source_kind = {name: kind for kind, names in source_names.items() for name in names}
     target_kind = {name: kind for kind, names in target_names.items() for name in names}
     target["state"] = {}
-    restored = {}
+    restored, rescaled = {}, []
     for old_name, new_name in retained.items():
         if (old_name in source_ids) != (new_name in target_ids):
             raise ValueError(f"migration maps parameters of different optimizer types: {old_name} -> {new_name}")
         if old_name not in source_ids:
             continue
-        if retain_group_options and source_kind[old_name] != target_kind[new_name]:
-            raise ValueError(f"migration maps parameters of different AdamW groups: {old_name} -> {new_name}")
         if source_ids[old_name] not in source["state"]:
             continue
+        old_group = old_groups[source_kind[old_name]]
         state = source["state"][source_ids[old_name]]
         moments = ("exp_avg", "exp_avg_sq")
-        if old_groups[source_kind[old_name]].get("amsgrad", False):
+        if old_group.get("amsgrad", False):
             moments += ("max_exp_avg_sq",)
         if not isinstance(state, dict) or state.keys() != {"step", *moments}:
             raise ValueError(f"migration found an incomplete AdamW state: {old_name}")
@@ -233,15 +245,19 @@ def migrate_adamw(model, optimizer, snapshot, retained, retired, fresh, *, retai
             value = state[moment]
             if not isinstance(value, torch.Tensor) or value.shape != parameter.shape or value.dtype != parameter.dtype:
                 raise ValueError(f"migration found an incompatible AdamW moment: {old_name} {moment}")
+        if "clipped" not in old_group:
+            raise ValueError(f"the saved AdamW group {old_group['kind']} does not record its clipping")
+        if old_group["clipped"] != new_groups[target_kind[new_name]]["clipped"]:
+            rescaled.append(new_name)
+            continue
         target["state"][target_ids[new_name]] = state
         restored[old_name] = new_name
-    if retain_group_options:
-        if old_groups.keys() != target_names.keys():
-            raise ValueError("migration cannot retain options for different AdamW groups")
-        for i, group in enumerate(target["param_groups"]):
-            target["param_groups"][i] = dict(old_groups[group["kind"]], params=group["params"])
+    for group in target["param_groups"]:
+        if group["kind"] in old_groups:
+            group["lr"] = old_groups[group["kind"]]["lr"]
     optimizer.load_state_dict(target)
-    return dict(retained=restored, retired=sorted(retired & source_ids.keys()), fresh=sorted(fresh & target_ids.keys()))
+    return dict(retained=restored, retired=sorted(retired & source_ids.keys()), fresh=sorted(fresh & target_ids.keys()),
+                moments_reset=sorted(rescaled))
 
 
 def neural_optimizer(model, schedule: Schedule) -> torch.optim.AdamW:
@@ -268,7 +284,7 @@ def set_learning_rates(optimizer, schedule: Schedule, step: int) -> None:
         kind = group["kind"]
         if kind == "soft_mask":
             group["lr"] = schedule.constant_rate(schedule.settings["soft_mask_learning_rate"], step)
-        elif kind in ("gate", "keep"):
+        elif kind in ("gate", "decision"):
             group["lr"] = schedule.constant_rate(GATE_LEARNING_RATE, step)
         elif kind == "lngram":
             group["lr"] = rate * LNGRAM_TABLE_LEARNING_RATE_MULTIPLIER

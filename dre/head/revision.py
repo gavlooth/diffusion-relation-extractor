@@ -88,7 +88,8 @@ def revision_targets(held, supplied, facts, no_relation):
 
 
 class RevisionNetwork(nn.Module):
-    """Raw inputs alongside independently transformed content and scalar groups.
+    """Normalised content projections, slot and document memories, widened scalar groups and the
+    raw scalars. Content vectors reach the readout only through their normalisation.
 
     Outputs choose evidence to release, never scores of extracted facts.
     """
@@ -110,7 +111,7 @@ class RevisionNetwork(nn.Module):
         self.input_width = sum(self.vector_widths) + sum(self.scalar_widths)
         self.width = hidden + slot_memory + document_memory + len(self.scalar_widths) * scalar_width
         first_input_width = (slot_memory + document_memory + sum(lifts)
-                             + 2 * len(self.content) * hidden + sum(self.scalar_widths))
+                             + len(self.content) * hidden + sum(self.scalar_widths))
         self.first = nn.Linear(first_input_width, self.width)
         self.second = nn.Linear(self.width, self.width)
         self.output = nn.Linear(self.width, 4)
@@ -123,7 +124,7 @@ class RevisionNetwork(nn.Module):
         blocks = [F.gelu(layer(block)) for layer, block in zip(self.content, parts[:content_count], strict=True)]
         blocks.extend(parts[content_count:])
         blocks.extend(widen(block) for widen, block in zip(self.widen, scalars.split(self.scalar_widths, -1), strict=True))
-        blocks.extend((*vector_blocks[:content_count], scalars))
+        blocks.append(scalars)
         logits = self.output(F.gelu(self.second(F.gelu(self.first(torch.cat(blocks, -1))))))
         return logits.masked_fill(masks < 0, -torch.inf)
 

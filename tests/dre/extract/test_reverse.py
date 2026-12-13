@@ -220,6 +220,8 @@ def test_fixed_transition_products_preserve_own_rollout_and_terminal_draws(monke
     assert actual.accepted_revisions == expected.accepted_revisions
     for name in ("keep_memory", "keep_decisions", "retry_values", "retry_fields", "retry_accepted", "document_memory"):
         torch.testing.assert_close(getattr(process, name), getattr(reference, name), atol=0, rtol=0)
+    # The stop readout reads keep probabilities, not raw keep logits.
+    assert process.keep_feedback[..., -3:].ge(0).all() and process.keep_feedback[..., -3:].le(1).all()
     torch.testing.assert_close(process.state.values, reference.state.values, atol=0, rtol=0)
     for item in fields(process.state.soft):
         torch.testing.assert_close(getattr(process.state.soft, item.name),

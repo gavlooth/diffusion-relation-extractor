@@ -50,8 +50,18 @@ def decision_scalars(state, valid, counts, levels, calls, log_probabilities, pre
     return torch.cat((progress, details, history), -1), mean, law
 
 
+def unit_scale(block):
+    """One RMS normalisation per input block, so no block's units set the scale of another."""
+    return F.rms_norm(block, (block.shape[-1],))
+
+
 class DecisionInputs(nn.Module):
-    """Keep distinct observations available to a clock or stopping readout."""
+    """Keep distinct observations available to a clock or stopping readout.
+
+    Every vector block (document memory, current read, count law, the law's lift and each scalar
+    group's lift) reaches the readout at unit RMS. The raw decision scalars are bounded shares,
+    levels and `log1p` counts and stay as they are.
+    """
 
     def __init__(self, width, current_width):
         super().__init__()
@@ -67,5 +77,7 @@ class DecisionInputs(nn.Module):
         scalars = scalars.to(memory)
         law = F.pad(law.detach().to(memory), (0, COUNT_LAW_WIDTH - law.shape[-1]))
         kinds = scalars.split([size for size, _ in DECISION_GROUPS], -1)
-        lifted = (F.gelu(layer(kind)) for layer, kind in zip(self.scalar_groups, kinds, strict=True))
-        return torch.cat((memory, current, scalars, *lifted, law, F.gelu(self.law_lift(law))), -1)
+        lifted = (unit_scale(F.gelu(layer(kind))) for layer, kind in zip(self.scalar_groups, kinds, strict=True))
+        law = unit_scale(law)
+        return torch.cat((unit_scale(memory), unit_scale(current), scalars, *lifted, law,
+                          unit_scale(F.gelu(self.law_lift(law)))), -1)
