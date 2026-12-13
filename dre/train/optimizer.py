@@ -78,7 +78,7 @@ class Schedule:
         return rate * (final + (1 - final) * 0.5 * (1 + math.cos(math.pi * progress)))
 
     def constant_rate(self, rate, step):
-        """Warm-up, then constant (`constant_rate_at`): the soft-mask scalars, gates and decision networks."""
+        """Warm-up, then constant (`constant_rate_at`): the soft-mask scalars, gates and keep network."""
         value, length = self.progress(step)
         warmup = min(self.settings["warmup_steps"], length)
         return rate * (value + 1) / warmup if value < warmup else rate
@@ -102,8 +102,8 @@ _NO_DECAY_NAME = re.compile(
     r"(\.(gamma|bias|bias_ih|bias_hh)$|_(bias|scale|scales|offsets|gate|sink|prior_strength)$|\.cache\.(gate|sink)$"
     r"|\.embedding\.table\.weight$)")
 INTRINSIC_PARAMETERS = ("chain_circuit.initial", "chain_circuit.transition")
-#: Networks whose parameters learn only from their own label losses (`decision` group).
-DECISION_NETWORKS = ("keep.", "actions.", "level_clock.", "revision.")
+#: Unclipped auxiliary heads trained at the network rate without weight decay.
+AUXILIARY_NETWORKS = ("count.", "same_entity_linker.", "actions.", "level_clock.", "revision.")
 
 
 def parameter_kinds(model) -> dict[str, str]:
@@ -112,12 +112,12 @@ def parameter_kinds(model) -> dict[str, str]:
     - `intrinsic`: the circuit's log ρ and log W; Eq. (9), no gradient step.
     - `soft_mask`: S1's six Eq. (3) scalars and the soft-evidence strengths.
     - `gate`: the gate head and the per-edge gate residual.
-    - `decision`: the keep network, the stop readout (`actions`), the level clock and the revision
-      scope network. Each learns only from its own label loss, which is sparse and divided by the
-      documents of the update; under the global clip their moments fell below AdamW's epsilon and
-      they stopped learning. They take the gate head's rate (S2 Table 5, 10⁻³) like the keep
-      network always did, without weight decay and outside the clip.
-    - `auxiliary`: the count network and the same-entity linker.
+    - `keep`: the keep network (gate head's rate, S2 Table 5, 10⁻³, no weight decay, outside the clip).
+    - `auxiliary`: the count network, the same-entity linker, the stop readout (`actions`), the
+      level clock and the revision scope network. Each learns only from its own label loss, without
+      weight decay and outside the global clip, at the network rate: under the clip their moments
+      fell below AdamW's epsilon and stopped learning, while at 10⁻³ with fresh moments one sparse
+      document update over-stepped the 1,795-wide level clock.
     - `no_decay`: norm scales, biases (GRU `bias_ih`/`bias_hh` included), scale and offset
       scalars, the token embedding table, the span-band scalars, the span prior strengths.
     - `network`: everything else.
@@ -142,9 +142,9 @@ def _parameter_kind(name, scales, shifts):
         return "soft_mask"
     if name.startswith("gates.") or name.startswith("chain_circuit.transition_gate_delta."):
         return "gate"
-    if name.startswith(DECISION_NETWORKS):
-        return "decision"
-    if name.startswith(("count.", "same_entity_linker.")):
+    if name.startswith("keep."):
+        return "keep"
+    if name.startswith(AUXILIARY_NETWORKS):
         return "auxiliary"
     if name in shifts:
         return "network"
@@ -284,7 +284,7 @@ def set_learning_rates(optimizer, schedule: Schedule, step: int) -> None:
         kind = group["kind"]
         if kind == "soft_mask":
             group["lr"] = schedule.constant_rate(schedule.settings["soft_mask_learning_rate"], step)
-        elif kind in ("gate", "decision"):
+        elif kind in ("gate", "keep"):
             group["lr"] = schedule.constant_rate(GATE_LEARNING_RATE, step)
         elif kind == "lngram":
             group["lr"] = rate * LNGRAM_TABLE_LEARNING_RATE_MULTIPLIER

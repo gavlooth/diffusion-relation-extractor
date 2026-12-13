@@ -816,9 +816,9 @@ def test_parameter_groups_follow_the_rust_rules():
         "chain_circuit.initial": "intrinsic", "chain_circuit.transition": "intrinsic",
         "denoiser.field_query.soft_mask_relation.0": "soft_mask", "denoiser.field_query.soft_mask_endpoint.2": "soft_mask",
         "denoiser.soft_evidence": "soft_mask", "gates.initial.weight": "gate", "gates.transition.bias": "gate",
-        "chain_circuit.transition_gate_delta.weight": "gate", "keep.initial": "decision",
-        "actions.readout.recurrent.weight_ih": "decision", "actions.readout.recurrent.bias_hh": "decision",
-        "level_clock.readout.first.weight": "decision", "revision.first.weight": "decision",
+        "chain_circuit.transition_gate_delta.weight": "gate", "keep.initial": "keep",
+        "actions.readout.recurrent.weight_ih": "auxiliary", "actions.readout.recurrent.bias_hh": "auxiliary",
+        "level_clock.readout.first.weight": "auxiliary", "revision.first.weight": "auxiliary",
         "count.document_memory.recurrent.bias_ih": "auxiliary",
         "count.count_prior_length": "auxiliary", "same_entity_linker.mlp.first.weight": "auxiliary",
         "encoder.embedding.table.weight": "no_decay", "relation_definitions.norm_gain": "no_decay",
@@ -844,14 +844,15 @@ def test_parameter_groups_follow_the_rust_rules():
     assert "intrinsic" not in groups
     assert {kind: (group["weight_decay"], group["clipped"]) for kind, group in groups.items()} == {
         "network": (0.05, True), "no_decay": (0.0, True), "soft_mask": (0.0, False), "gate": (0.0, False),
-        "decision": (0.0, False), "auxiliary": (0.0, False)}
+        "keep": (0.0, False), "auxiliary": (0.0, False)}
     assert sum(len(group["params"]) for group in groups.values()) == len(kinds) - 2
     set_learning_rates(optimizer, schedule, 10)  # the first of two warm-up steps
     assert {kind: group["lr"] for kind, group in groups.items()} == pytest.approx(
         {"network": 0.0005, "no_decay": 0.0005, "auxiliary": 0.0005, "soft_mask": 0.005, "gate": 0.0005,
-         "decision": 0.0005})
+         "keep": 0.0005})
     set_learning_rates(optimizer, schedule, 20)
-    assert groups["soft_mask"]["lr"] == 0.01 and groups["gate"]["lr"] == groups["decision"]["lr"] == 0.001
+    assert groups["soft_mask"]["lr"] == 0.01 and groups["gate"]["lr"] == groups["keep"]["lr"] == 0.001
+    assert groups["auxiliary"]["lr"] == pytest.approx(schedule.network_rate(20))
     assert groups["network"]["lr"] == pytest.approx(schedule.network_rate(20)) and groups["network"]["lr"] < 0.001
 
 
@@ -930,7 +931,7 @@ _RUST_GROUPS = (
     ("intrinsic", r"^denoiser\.chain_circuit\.(initial|transition)$"),
     ("soft_mask", r"^denoiser\.(soft_mask_relation\.[0-2]|soft_mask_endpoint\.[0-2]|soft_evidence)$"),
     ("gate", r"^denoiser\.(gate_head\.|chain_circuit\.transition_gate_delta\.(weight|bias)$)"),
-    ("decision", r"^denoiser\.keep_network\."),
+    ("keep", r"^denoiser\.keep_network\."),
     ("auxiliary", r"^(denoiser\.count_|same_entity_linker\.)"),
     ("no_decay", r"(\.(gamma|bias)$|_(bias|scale|scales|offsets|gate|sink|prior_strength)$|\.cache\.(gate|sink)$"
                  r"|\.embedding\.table\.weight$|^denoiser\.span_pair_[^.]+$)"),
@@ -971,9 +972,9 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
     # Pointer coupling (D11) gave the keep decision one unit per relation, subject pair and object pair instead of
     # five fields: the decision output loses two rows and two biases, the set check's first layer two input columns.
     width = found.keep.decision_output.weight.shape[1]
-    rust["decision"] -= 2 * (width + 1) + 2 * found.keep.set_check_first.weight.shape[0]
-    rust["decision"] += 2 * found.keep.widen_first[1].out_features  # one new score per role pair
-    rust["decision"] += found.keep.digest_first.out_features * sum(layer.in_features for layer in found.keep.widen_first)
+    rust["keep"] -= 2 * (width + 1) + 2 * found.keep.set_check_first.weight.shape[0]
+    rust["keep"] += 2 * found.keep.widen_first[1].out_features  # one new score per role pair
+    rust["keep"] += found.keep.digest_first.out_features * sum(layer.in_features for layer in found.keep.widen_first)
     assert python == rust
 
 

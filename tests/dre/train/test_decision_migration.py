@@ -7,25 +7,24 @@ from test_batch import model, trainer
 
 
 def as_written_before_the_decision_group(snapshot):
-    """Regroup a snapshot as the earlier rule saved it: the keep network alone in an unclipped `keep`
-    group, and the stop readout, clock and revision networks in the clipped `network` group. Every
+    """Regroup a snapshot as the earlier rule saved it: the stop readout, clock and revision
+    networks in the clipped `network` group while `keep` and `count` stay unclipped. Every
     parameter gets distinct saved moments."""
     groups = snapshot["neural_optimizer"]["param_groups"]
     names = snapshot["neural_parameter_names"]
-    decision = next(group for group in groups if group["kind"] == "decision")
+    auxiliary = next(group for group in groups if group["kind"] == "auxiliary")
     network = next(group for group in groups if group["kind"] == "network")
-    keep = dict(decision, kind="keep", params=[])
-    keep_names = []
-    for name, index in zip(names.pop("decision"), decision["params"], strict=True):
-        if name.startswith("keep."):
-            keep_names.append(name)
-            keep["params"].append(index)
-        else:
+    moved = ("actions.", "level_clock.", "revision.")
+    kept_names, kept_params = [], []
+    for name, index in zip(names["auxiliary"], auxiliary["params"], strict=True):
+        if name.startswith(moved):
             names["network"].append(name)
             network["params"].append(index)
-    groups.remove(decision)
-    groups.append(keep)
-    names["keep"] = keep_names
+        else:
+            kept_names.append(name)
+            kept_params.append(index)
+    names["auxiliary"] = kept_names
+    auxiliary["params"] = kept_params
     indices = {}
     for group in groups:
         for name, index in zip(names[group["kind"]], group["params"], strict=True):
@@ -51,7 +50,8 @@ def test_decision_networks_leave_the_clip_with_fresh_moments_and_the_keep_networ
             for key, value in old["neural_optimizer"]["state"][indices[name]].items():
                 assert torch.equal(target.neural.state[parameter][key], value), name
     groups = {group["kind"]: group for group in target.neural.param_groups}
-    assert groups["decision"]["clipped"] is False and groups["decision"]["weight_decay"] == 0.0
+    assert groups["auxiliary"]["clipped"] is False and groups["auxiliary"]["weight_decay"] == 0.0
+    assert groups["keep"]["clipped"] is False and groups["keep"]["weight_decay"] == 0.0
     assert groups["network"]["clipped"] is True
     migration = target.checkpoint_upgrade
     assert "actions.readout.output.weight" in migration["adamw"]["moments_reset"]
@@ -63,7 +63,7 @@ def test_decision_networks_leave_the_clip_with_fresh_moments_and_the_keep_networ
 
 
 def replace_tensors(snapshot, removed, added):
-    """Swap tensors of a snapshot together with their AdamW names; added ones join the decision group."""
+    """Swap tensors of a snapshot together with their AdamW names; added ones join the auxiliary group."""
     groups = snapshot["neural_optimizer"]["param_groups"]
     names = snapshot["neural_parameter_names"]
     state = snapshot["neural_optimizer"]["state"]
@@ -77,11 +77,11 @@ def replace_tensors(snapshot, removed, added):
         group["params"] = [index for _, index in kept]
     for name in removed:
         del snapshot["model"][name]
-    decision = next(group for group in groups if group["kind"] == "decision")
+    auxiliary = next(group for group in groups if group["kind"] == "auxiliary")
     for name, value in added.items():
-        if name not in names["decision"]:
-            names["decision"].append(name)
-            decision["params"].append(max(index for group in groups for index in group["params"]) + 1)
+        if name not in names["auxiliary"]:
+            names["auxiliary"].append(name)
+            auxiliary["params"].append(max(index for group in groups for index in group["params"]) + 1)
         snapshot["model"][name] = value
 
 

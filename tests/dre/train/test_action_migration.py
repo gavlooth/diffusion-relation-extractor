@@ -56,7 +56,7 @@ def stop_snapshot(source, joint=False):
     retired = old_readout_parameters(source, joint)
     snapshot["model"].update(retired)
     for name in retired:
-        kind = "decision"
+        kind = "auxiliary"
         group = next(group for group in snapshot["neural_optimizer"]["param_groups"] if group["kind"] == kind)
         position = next(i for i, own in enumerate(snapshot["neural_parameter_names"][kind])
                         if own.startswith(old_name("actions.readout.output.", joint)))
