@@ -111,7 +111,7 @@ class ReverseProcess:
                                 torch.zeros(self.rows, 0, 5, dtype=torch.bool, device=model.device))
         self.legal = self._legal()
         self.keep_memory = encoded.h_final.new_zeros(self.rows, 0, model.keep.width)
-        # Last offered field laws (17 statistics) and three keep logits.
+        # Last offered field laws (17 statistics) and three keep probabilities.
         self.keep_feedback = encoded.h_final.new_zeros(self.rows, 0, 20)
         self.revision_probabilities = encoded.h_final.new_zeros(self.rows, 0, 4)
         self.keep_fresh = torch.ones(self.rows, 0, dtype=torch.bool, device=model.device)
