@@ -433,8 +433,9 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
             births.append(replace(birth, last=last, newborn_count=int(not last and count < 2)))
         return replace(result, births=births)
 
-    def dense(process, draws, documents, facts, probe):
+    def dense(process, draws, documents, facts, probe, min_calls):
         """Reference: dense calls keep the padded batch, not the inactive draws."""
+        assert min_calls == 1  # these options set no call floor
         rows = range(process.rows)
         paths = [[] for _ in rows]
         revision_paths = [[] for _ in rows]
