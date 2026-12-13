@@ -103,7 +103,6 @@ class ReverseProcess:
         self.done = [False] * self.rows
         self.previous_actions = [[0, 0, 0] for _ in seeds]
         self.exits = [None] * self.rows
-        # A row that began a call with no slot left ends for capacity, whichever rule then stops it.
         self.capacity_reached = [False] * self.rows
         self.counts = [0] * self.rows
         self.slots = SlotLayout.from_counts(self.counts, encoded.layout)
@@ -190,7 +189,7 @@ class ReverseProcess:
         births, decisions = [], []
         for row, (next_level, last, mean, count) in enumerate(readouts):
             existing = self.counts[row]
-            self.capacity_reached[row] |= existing == self.max_slots
+            self.capacity_reached[row] |= not self.done[row] and existing == self.max_slots
             if not 0 < next_level < self.levels[row] <= 1:
                 raise ValueError("diffusion levels must satisfy 0 < next_level < level <= 1")
             if not math.isfinite(mean):
@@ -484,8 +483,7 @@ class ReverseProcess:
                 self.calls[row] += 1
                 self.done[row] = birth.last
                 if birth.last:
-                    self.exits[row] = ('capacity' if self.capacity_reached[row] else
-                                       'call_cap' if birth.cap_terminal else 'natural_stop')
+                    self.exits[row] = 'call_cap' if birth.cap_terminal else 'natural_stop'
             else:
                 results.append(None)
         soft = frame.soft_mask(laws) if laws is not None else None

@@ -44,8 +44,8 @@ def _extraction(record, ontology):
          step(3, [[p27, 0, 3, 15, 19], [p27, 8, 11, 15, 19]], [.9, .6], 0)]
     b = [step(1, [empty], [.5], 1), step(2, [[p27, 0, 3, 15, 19], [p17, 15, 19, 0, 3]], [.8, .5], 1)]
     return SimpleNamespace(record=record, boundaries=list(range(len(record["text"]) + 1)), seconds=2.0, trajectories=[
-        SimpleNamespace(first=a[0], last=a[-1], steps=a, exit="natural_stop"),
-        SimpleNamespace(first=b[0], last=b[-1], steps=b, exit="capacity")])
+        SimpleNamespace(first=a[0], last=a[-1], steps=a, exit="natural_stop", capacity_reached=False),
+        SimpleNamespace(first=b[0], last=b[-1], steps=b, exit="call_cap", capacity_reached=True)])
 
 
 def _target(fact, fixed_slot, rematched_slot, fixed_log_p, rematched_log_p):
@@ -87,7 +87,7 @@ def test_report_of_a_hand_made_extraction_has_first_and_last_call_side_by_side()
     assert [(t["subject"]["start_byte"], t["predicate_id"], t["object"]["end_byte"]) for t in tuples] == \
         [(0, "redocred:P27", 19), (8, "redocred:P27", 19)]
     diffusion = document["diffusion"]
-    assert (diffusion["termination"], diffusion["calls"], diffusion["opening_calls"]) == ("capacity", 3, 4)
+    assert (diffusion["termination"], diffusion["calls"], diffusion["opening_calls"]) == ("call_cap", 3, 4)
     # Trajectory zero opened its last slot at call 2: the growth-free pair starts at call 3.
     assert [row["step"] for row in diffusion["settled_steps"]] == [3, 3]
     assert [row["labelled_facts"] for row in diffusion["settled_steps"]] == [1, 1]

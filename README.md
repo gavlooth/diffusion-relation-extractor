@@ -24,8 +24,8 @@ shown side by side in `paired_first_last`.
 
 Set `max_training_calls` in the training options to cap each training
 trajectory, including the terminal readout. It can be changed on resume.
-The default is the smaller of 10 and `max_calls`. Validation still uses
-`max_calls`. The update summary reports `call_limit` and `forced_completions`
+The default is the smaller of 10 and `max_calls`. Quick and full validation use the
+same limit as training. Standalone extraction keeps its own call budget. The update summary reports `call_limit` and `forced_completions`
 for attached training calls. This limits each trajectory, not wall time.
 
 Each update in `metrics.jsonl` records `seconds`, `peak_memory_bytes`, `oom_retries`
@@ -51,7 +51,9 @@ where both calls helped. At inference, the clock and stop GRU observe changes
 in predicted missing facts and hidden fields. Gold F1 never enters their inputs.
 
 In `validation.jsonl`, `refinement.calls_per_document` lists each full trajectory's
-call count including its terminal readout. Check the exit counts alongside
+call count including its terminal readout. `refinement.call_limit` records the
+configured maximum. `capacity_reached` counts trajectories that began a call
+with all slots occupied, independently of why they stopped. Check the exit counts alongside
 first and terminal F1, fixed-target and rematched gold log probabilities, and
 their paired intervals in `paired_first_last`.
 

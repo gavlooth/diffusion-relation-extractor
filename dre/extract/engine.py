@@ -20,6 +20,7 @@ class TrajectoryResult:
     last: StepResult
     steps: list[StepResult]
     exit: str
+    capacity_reached: bool
 
 
 @dataclass
@@ -282,7 +283,8 @@ class Extractor:
         peak = torch.cuda.max_memory_allocated(device) if cuda else 0
         return [
             DocumentExtraction(own.record, own.tokens, sources[doc], boundaries[doc],
-                               [TrajectoryResult(steps[row][0], steps[row][-1], steps[row], process.exits[row])
+                               [TrajectoryResult(steps[row][0], steps[row][-1], steps[row], process.exits[row],
+                                                 process.capacity_reached[row])
                                 for row in rows if steps[row]],
                                own.tokenization_seconds + (completed_at[doc] if completed_at[doc] is not None
                                                            else finished[doc]) - started,

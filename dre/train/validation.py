@@ -10,6 +10,7 @@ import time
 
 from dre.data.record import value_json
 from dre.extract.ontology import Ontology
+from dre.train.objective import training_call_limit
 from dre.extract.run import cohort_sha256, load_cohort, trusted_scoring_facts
 
 # H169 took the first three report rows of H107's already ranked, token-checked decision set.
@@ -110,11 +111,13 @@ def refinement_metrics(documents):
     return dict(trajectories=len(calls), calls=sum(calls),
                 mean_calls_per_trajectory=sum(calls) / len(calls) if calls else None,
                 max_calls=max(calls, default=None), exits=exits,
+                capacity_reached=sum(t["capacity_reached"] for t in trajectories),
                 calls_per_document=[dict(id=doc["id"], calls=[t["calls"] for t in doc["diffusion"]["trajectories"]])
                                     for doc in documents])
 
 
 def validate(args, options, checkpoint, step, cohort, manifest, identity, stopped):
+    call_limit = training_call_limit(options)
     started = time.monotonic()
     expected = identity["cohorts"][cohort]
     row = dict(step=step, cohort=cohort, cohort_sha256=expected["cohort_sha256"], cohort_documents=expected["documents"],
@@ -129,7 +132,7 @@ def validate(args, options, checkpoint, step, cohort, manifest, identity, stoppe
             command = [sys.executable, "-m", "dre.extract.run", "--checkpoint", checkpoint, "--tokenizer", args.tokenizer,
                        "--output", report, "--cohort", frozen, "--modes", "proposed", "--gold-likelihood", "on",
                        "--device", args.device, "--memory-fraction", str(args.memory_fraction),
-                       "--max-slots", str(options["max_slots"]), "--max-calls", str(options["max_calls"])]
+                       "--max-slots", str(options["max_slots"]), "--max-calls", str(call_limit)]
             if options.get("trusted_inventory"):
                 command.extend(("--trusted-inventory", options["trusted_inventory"],
                                 "--trusted-inventory-sha256", options["trusted_inventory_sha256"]))
@@ -158,7 +161,7 @@ def validate(args, options, checkpoint, step, cohort, manifest, identity, stoppe
                     or complete != expected["trusted_records"]):
                 raise ValueError("validation evaluator scored a different cohort or trusted coverage")
             row.update(paired_first_last=paired_quality(diffusion["paired_first_last"], "first"),
-                       refinement=refinement_metrics(proposed["documents"]),
+                       refinement=dict(refinement_metrics(proposed["documents"]), call_limit=call_limit),
                        paired_settled_terminal=paired_quality(diffusion["paired_settled_terminal"], "settled"),
                        trusted_scoring_documents=len(complete),
                        scoring_coverage=proposed["recall_and_exhaustive_precision"],

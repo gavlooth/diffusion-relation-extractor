@@ -223,8 +223,9 @@ def recorded_extractions(root: Path, records: list[dict], ontology: Ontology) ->
                     scores=[1.0] * len(event["drawn"]), n_hat=opening["inputs"]["n_hat"],
                     decision=SimpleNamespace(**opening["decision"]), births=SimpleNamespace(**opening["plan"]),
                     committed=len(event["committed"]), reopened=len(event["reopened"]), accepted_revisions=None))
-            trajectories.append(SimpleNamespace(first=steps[0], last=steps[-1], steps=steps,
-                                                exit=exits[sorted(outcomes[record["id"], index], key=lambda e: e["call"])[-1]["exit"]]))
+            trajectories.append(SimpleNamespace(capacity_reached=event["exit"] == "Some(Capacity)",
+                                                first=steps[0], last=steps[-1], steps=steps,
+                                                exit=exits[event["exit"]]))
         checks[record["id"]] = confirmed
         answer = answers[record["id"]]
         if answer["record_sha256"] != record_sha256(record):
@@ -323,7 +324,8 @@ def evaluate_document(extraction, ontology: Ontology, trusted_facts, mode: str, 
     if any(t.last is not t.first for t in trajectories):
         roles["last"] = [t.last for t in trajectories]
     positive = lambda steps: sum(values[0] != ontology.no_relation for step in steps for values in step.drawn)
-    per_trajectory = [dict(trajectory=i, exit=t.exit, calls=t.last.call) for i, t in enumerate(trajectories)]
+    per_trajectory = [dict(trajectory=i, exit=t.exit, calls=t.last.call, capacity_reached=t.capacity_reached)
+                      for i, t in enumerate(trajectories)]
     scored, anchors, trajectory_zero_gold, projected = {}, {}, {}, {}
     for role, steps in roles.items():
         if completed:

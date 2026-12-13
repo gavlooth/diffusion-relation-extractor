@@ -82,12 +82,16 @@ def test_last_draw_never_changes_a_held_or_supplied_field_and_completes_hidden_f
     process.state = FieldState(values, supplied)
     before = values.clone()
     with torch.no_grad():
+        model.actions.readout.output.weight.zero_()
+        model.actions.readout.output.bias.fill_(-1)
         prepared = process.prepare_call()
         process.accepted_revisions = [0]
         content = model.denoise(process.encoded, process.state, process.slots, process.legal)
         result = process.refine(content, prepared)[0]
     assert torch.equal(process.state.values[before >= 0], before[before >= 0])
     assert (process.state.values >= 0).all()
+    assert process.capacity_reached == [True]
+    assert process.exits == ["call_cap"]
     assert result.births.last
     assert result.committed == int((before < 0).sum())
 
