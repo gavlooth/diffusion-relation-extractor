@@ -1,0 +1,44 @@
+{
+  "id": "H194-nine-calls",
+  "created": "2026-12-13T21:13:18.070Z",
+  "status": "registered",
+  "claim": "Nine calls should recover facts lost at early stops and improve pooled terminal F1 on H184.",
+  "mechanism": "At 96e7832f dre/extract/reverse.py:169-202 replace the learned finish with nine calls including count-mode completion, except empty initial mode zero. Retain the legal normalized count law and learned level clock. Remove stop training and minimum-call override in dre/train/objective.py:431-516.",
+  "cost_first": "Replay hardest scanned batches including backward and 14129 workload before launch. Compare time and peak allocation with prior policy. No new tensor sizes.",
+  "design": "Same 14130 checkpoint, 15 H184 documents including empty exits, matched document, trajectory and projection seeds. Paired document bootstrap for pooled terminal F1 change. Record first and terminal F1 and gold likelihoods, final births, capacity, time, peak memory and pointer pairing.",
+  "interpretation": "Attribute differences to combined duration and final openings. Compare reduction in premature exits against runtime. Separate early operational limits from scheduled completion.",
+  "confounders": [
+    "Terminal count-mode births can independently affect recall."
+  ],
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 18,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h194/original.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h194/expanded.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent review incorporated matched seeds, empty rows, final births, paired uncertainty, exit reasons and joint policy interpretation."
+  },
+  "decision": null
+}
