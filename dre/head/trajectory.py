@@ -69,7 +69,7 @@ def unit_scale(block):
 
 
 class DecisionInputs(nn.Module):
-    """Keep distinct observations available to a clock or stopping readout.
+    """Keep distinct observations available to the diffusion clock.
 
     The readout reads the document memory at unit RMS and, of the document memory's current read,
     only the part that starts it (`DocumentMemory.raw_read_width`): its two normalised pools and

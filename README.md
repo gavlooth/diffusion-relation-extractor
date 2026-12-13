@@ -22,38 +22,13 @@ shown side by side in `paired_first_last`.
 
 ## Monitoring refinement
 
-Set `max_training_calls` in the training options to cap each training
-trajectory, including the terminal readout. It can be changed on resume.
-The default is the smaller of 10 and `max_calls`. Quick and full validation use the
-same limit as training. Standalone extraction keeps its own call budget. The update summary reports `call_limit` and `forced_completions`
-for attached training calls. This limits each trajectory, not wall time.
-Set `min_training_calls` to make every own training trajectory take at least that
-many calls, its last call included: before then the rollout continues past a stop
-with the count law's openings, so refinement trains on later calls' states. It can
-be changed on resume and is reported as `call_floor`. Validation and extraction
-still stop where the stop readout decides. The owner set 7 and 15 on 2026-12-13.
-
-Each update in `metrics.jsonl` records `seconds`, `peak_memory_bytes`, `oom_retries`
-and a `refinement` summary. Training samples prefixes, so `mean_ordinary_calls`
-counts work per own-trajectory document, including zero-length prefixes.
-`first_stop_rate` uses only rows that actually reached the first populated
-decision with time left to continue. Pool `first_stops` and `first_stop_decisions`
-across updates before dividing.
-
-The paired comparisons count positive, negative and tied changes in emitted F1.
-`first_stops_with_gain` out of `first_stops_compared` measures how often continuing
-after an early stop helped on the sampled draws. A missing comparison gives a
-null mean. Each microbatch's `action_probe` records the decision, predicted
-advantage, actual advantage and both sets of counts. Positive advantage favors
-continuation. These are training labels and can vary with the draws.
-When the first two eligible decisions both stop, `action_probe.next_stop`
-records the additional comparison. Overall comparison counts include it.
-`next_stop_comparisons`, `next_stop_gains` and `next_stop_losses` isolate its
-contribution. The first-stop counts still describe the original decision only.
-`mean_change_in_f1_gain` averages the second gain minus the first on paired
-comparisons. `diminishing_returns` counts negative changes, including cases
-where both calls helped. At inference, the clock and stop GRU observe changes
-in predicted missing facts and hidden fields. Gold F1 never enters their inputs.
+Training and extraction use nine calls including the terminal circuit draw.
+Training samples a prefix so the model learns from early and late states.
+An empty document with zero predicted openings exits immediately
+(`natural_stop`). Once slots exist, zero openings still allow refinement.
+Call nine completes the trajectory (`scheduled`). A smaller operational
+`max_calls` forces earlier completion (`call_cap`). The learned clock still
+sets the diffusion level and the count network still chooses openings.
 
 In `validation.jsonl`, `refinement.calls_per_document` lists each full trajectory's
 call count including its terminal readout. `refinement.call_limit` records the

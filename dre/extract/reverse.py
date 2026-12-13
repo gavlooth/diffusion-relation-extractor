@@ -15,12 +15,11 @@ import torch
 from dre.circuit.draws import per_document
 from dre.circuit.evidence import field_conjunction
 from dre.circuit.queries import ProposalSource, SlotQuery, condition_pass, proposal_log_probabilities, slot_queries
-from dre.head.actions import choose_opening_actions
 from dre.head.count import CountContext
 from dre.head.keep import (KEEP_UNITS, SourceSpans, keep_inputs, keep_label_scores,
                            keep_slot_scalars, law_summaries)
 from dre.head.revision import chosen_scopes, revision_inputs
-from dre.head.rules import OpeningDecision, conditional_log_probability, retry_held_values, sample_listed, slot_birth_plan
+from dre.head.rules import refinement_call_limit, OpeningDecision, conditional_log_probability, retry_held_values, sample_listed, slot_birth_plan
 from dre.head.state import FieldState, SlotLayout, SoftMask
 from dre.head.trajectory import decision_scalars, refinement_progress
 
@@ -43,14 +42,12 @@ class PreparedCall:
     count_log_probabilities: torch.Tensor
     prepass: object
     births: list
-    #: The selected opening count, or the inventory mode for an immediate finish.
+    #: The legal count mode and proposed next level.
     decisions: list
     document_memory: torch.Tensor
     decision_scalars: torch.Tensor
     next_levels: torch.Tensor
     count_law: torch.Tensor
-    stop_memory: torch.Tensor
-    stop_inputs: tuple
 
 
 @dataclass
@@ -92,7 +89,7 @@ class ReverseProcess:
         self.model, self.encoded = model, encoded
         self.keys, self.seeds = keys, seeds
         self.allowed_relations = allowed_relations
-        self.max_slots, self.max_calls = max_slots, max_calls
+        self.max_slots, self.max_calls = max_slots, refinement_call_limit(max_calls)
         self.token_offsets, self.boundaries = token_offsets, boundaries
         self.supplied_mentions = supplied_mentions
         self.retry_observer = retry_observer
@@ -110,9 +107,6 @@ class ReverseProcess:
                                 torch.zeros(self.rows, 0, 5, dtype=torch.bool, device=model.device))
         self.legal = self._legal()
         self.keep_memory = encoded.h_final.new_zeros(self.rows, 0, model.keep.width)
-        # Last offered field laws (17 statistics) and three keep probabilities.
-        self.keep_feedback = encoded.h_final.new_zeros(self.rows, 0, 20)
-        self.revision_probabilities = encoded.h_final.new_zeros(self.rows, 0, 4)
         self.keep_fresh = torch.ones(self.rows, 0, dtype=torch.bool, device=model.device)
         self.keep_decisions = encoded.h_final.new_zeros(self.rows, 0, 5)
         self.retry_values = self.state.values.clone()
@@ -122,9 +116,7 @@ class ReverseProcess:
         # Host trajectory memory never enters FieldState, the denoiser, or the circuit.
         self.document_memory = model.document_memory.initial(self.rows, model.device).detach().clone()
         self.count_history = [[] for _ in seeds]
-        self.stop_memory = torch.zeros_like(self.document_memory)
         self.previous_progress = self.document_memory.new_zeros(self.rows, 4)
-        self.stop_history = None
 
     def _legal(self):
         labels = self.encoded.relations.shape[0]
@@ -171,23 +163,10 @@ class ReverseProcess:
             self.calls, logs, self.previous_actions, self.max_slots, self.model.no_relation)
         scalars = refinement_progress(scalars.to(memory.dtype), self.previous_progress, self.calls)
         remaining_calls = torch.tensor([self.max_calls - call for call in self.calls], device=memory.device)
-        existing_counts = torch.tensor(self.counts, device=memory.device)
-        next_levels, clock_hidden = self.model.level_clock(memory, current, self.levels, scalars, law, remaining_calls)
-        with torch.no_grad():
-            valid = self.slots.slot_valid
-            width = valid.shape[1]
-            self._grow_decision_memory(width)
-            keep_slots = self.model.keep.previous_states(self.keep_memory[:, :width], self.keep_fresh[:, :width])
-            feedback = torch.cat((self.keep_feedback[:, :width], self.keep_decisions[:, :width],
-                                  self.revision_probabilities[:, :width], self.retry_fields[:, :width],
-                                  self.retry_accepted[:, :width, None]), -1)
-            stop_inputs = (memory, current, scalars, law, clock_hidden, next_levels, keep_slots, feedback, valid)
-            advantage, stop_memory = self.model.actions(*stop_inputs, self.stop_memory)
-            openings, finish = choose_opening_actions(advantage, law, existing_counts,
-                                                      self.max_slots)
-        readouts = torch.stack((next_levels, finish, expected, openings), -1).detach().tolist()
+        next_levels, _ = self.model.level_clock(memory, current, self.levels, scalars, law, remaining_calls)
+        readouts = torch.stack((next_levels, expected, law.argmax(-1)), -1).detach().tolist()
         births, decisions = [], []
-        for row, (next_level, last, mean, count) in enumerate(readouts):
+        for row, (next_level, mean, count) in enumerate(readouts):
             existing = self.counts[row]
             self.capacity_reached[row] |= not self.done[row] and existing == self.max_slots
             if not 0 < next_level < self.levels[row] <= 1:
@@ -196,10 +175,10 @@ class ReverseProcess:
                 raise ValueError("count law is not normalized")
             decision = OpeningDecision(mean, int(count), next_level)
             decisions.append(decision)
-            births.append(slot_birth_plan(existing_slots=existing, decision=decision, last=bool(last),
-                                          at_call_cap=self.calls[row] + 1 >= self.max_calls))
+            births.append(slot_birth_plan(existing_slots=existing, decision=decision, call=self.calls[row] + 1,
+                                          max_calls=self.max_calls))
         return PreparedCall(frame, inputs, measures, logs, prepass, births, decisions, memory,
-                            scalars, next_levels, law, stop_memory, stop_inputs)
+                            scalars, next_levels, law)
 
     def _grow_decision_memory(self, width):
         memory_width = self.keep_memory.shape[1]
@@ -210,8 +189,6 @@ class ReverseProcess:
             out[:, :memory_width] = value
             return out
         self.keep_memory, self.keep_fresh = grow(self.keep_memory, 0), grow(self.keep_fresh, True)
-        self.keep_feedback = grow(self.keep_feedback, 0)
-        self.revision_probabilities = grow(self.revision_probabilities, 0)
         self.keep_decisions = grow(self.keep_decisions, 0)
         self.retry_values, self.retry_fields = grow(self.retry_values, -1), grow(self.retry_fields, False)
         self.retry_accepted = grow(self.retry_accepted, 0)
@@ -224,24 +201,15 @@ class ReverseProcess:
         advancing = torch.tensor([not done and not birth.last for done, birth in zip(self.done, prepared.births, strict=True)],
                                  device=self.model.device).unsqueeze(-1)
         self.document_memory = torch.where(advancing, prepared.document_memory.detach(), self.document_memory)
-        self.stop_memory = torch.where(advancing, prepared.stop_memory, self.stop_memory)
         observations = prepared.decision_scalars[:, [7, 4, -4, -3]]
         self.previous_progress = torch.where(advancing, observations, self.previous_progress)
-        if self.stop_history is not None:
-            for row, birth in enumerate(prepared.births):
-                if self.stop_history[row] is not None and not self.done[row] and not birth.last:
-                    self.stop_history[row].append(tuple(value[row:row + 1].detach().clone() for value in
-                        prepared.stop_inputs))
         next_values = self.state.values
         revisions = [0] * self.rows
         source, spans = self._source()
         examples = revision_inputs(self, frame, prepared.document_memory, spans) if any(self.counts) else None
         self.revision_examples = examples
-        self.revision_probabilities.zero_()
         if examples is not None:
             logits = self.model.revision(examples.inputs, examples.masks)
-            rows, slots = torch.tensor(examples.slots, device=logits.device).unbind(1)
-            self.revision_probabilities[rows, slots] = logits.softmax(-1).to(self.revision_probabilities)
             scopes = chosen_scopes(logits, examples.masks, examples.slots, self.rows)
             if retry_rows is not None:
                 scopes = [scope if enabled else None for scope, enabled in zip(scopes, retry_rows, strict=True)]
@@ -446,9 +414,6 @@ class ReverseProcess:
             kept = torch.cat((read.kept[:, :1], read.kept[:, 1:].repeat_interleave(2, -1)), -1)
             commit[row_at, slot_at] = offered_tensor & kept
             self.keep_memory[row_at, slot_at] = read.step.state
-            # The stop readout reads each unit's keep probability: raw logits reach about ±20.
-            keep_probability = read.step.logits.sigmoid().masked_fill(~offered_units, 0)
-            self.keep_feedback[row_at, slot_at] = torch.cat((summaries, keep_probability), -1).to(self.keep_feedback)
             self.keep_fresh[row_at, slot_at] = False
             self.keep_decisions[row_at, slot_at] = torch.where(offered_tensor, kept.to(frame.hidden.dtype) * 2 - 1, 0)
         totals = commit.sum((1, 2))
@@ -483,7 +448,8 @@ class ReverseProcess:
                 self.calls[row] += 1
                 self.done[row] = birth.last
                 if birth.last:
-                    self.exits[row] = 'call_cap' if birth.cap_terminal else 'natural_stop'
+                    self.exits[row] = ("call_cap" if birth.cap_terminal else
+                                       "scheduled" if self.counts[row] else "natural_stop")
             else:
                 results.append(None)
         soft = frame.soft_mask(laws) if laws is not None else None

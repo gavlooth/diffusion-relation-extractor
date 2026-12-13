@@ -47,7 +47,7 @@ COHORT_FORMAT = "diffusion-step0-cohort-v1"
 COHORT_SEED = 20261015
 GOLD_NOT_MEASURED = "not measured: eval_modes --gold-likelihood off"
 #: Rust `ExtractionExit`, weakest first: a document ends by the strongest reason among its trajectories.
-EXITS = ("natural_stop", "call_cap", "capacity", "deadline")
+EXITS = ("natural_stop", "scheduled", "call_cap", "capacity", "deadline")
 #: Smallest number of resamples the Rust evaluator accepts.
 LEAST_BOOTSTRAP_SAMPLES = 100
 _GOLD_KEYS = {"labelled_log_p_sum", "labelled_facts", "gold_likelihood_unavailable_documents", "gold_call",

@@ -1,3 +1,5 @@
+# Historical plan superseded by [nine refinement calls](references/level_clock_and_stop.md)
+
 # A private memory for stopping
 
 The goal is to learn whether another stretch of refinement improves the final

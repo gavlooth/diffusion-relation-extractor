@@ -21,38 +21,20 @@ import torch
 from dre.data.packing import plan_training_batch
 from dre.head.expand_weights import DECISION_LIFTS
 from dre.head.relation import definition_batch
+from dre.head.rules import refinement_call_limit
 from dre.layout import RelationDefinitionChunkLayout
-from dre.train.objective import batch_objective, training_call_floor, training_call_limit
+from dre.train.objective import batch_objective
 from dre.train.optimizer import (CircuitOptimizer, Schedule, adamw_names, clip_gradients, migrate_adamw,
                                  neural_optimizer, schedule_end, set_learning_rates)
 
 
 def refinement_metrics(batches):
-    """Count observed training prefixes separately from paired terminal rewards."""
+    """Summarise the detached training prefixes for own trajectories."""
     calls = [count for batch in batches for own, count in zip(batch["own"], batch["rollout_calls"], strict=True)
              if own]
-    decisions = sum(batch["first_stop_decisions"] for batch in batches)
-    stops = sum(batch["first_stops"] for batch in batches)
-    probes = [batch["action_probe"] for batch in batches if batch["action_probe"] is not None]
-    successors = [probe["next_stop"]["advantage"] for probe in probes if probe["next_stop"] is not None]
-    changes = [probe["next_stop"]["advantage"] - probe["advantage"]
-               for probe in probes if probe["next_stop"] is not None]
-    rewards = [probe["advantage"] for probe in probes] + successors
-    early = [probe["advantage"] for probe in probes if probe["call"] == 2 and probe["stopped"]]
     return dict(own_documents=len(calls), ordinary_calls=sum(calls),
                 mean_ordinary_calls=sum(calls) / len(calls) if calls else None,
-                max_ordinary_calls=max(calls, default=None),
-                first_stop_decisions=decisions, first_stops=stops,
-                first_stop_rate=stops / decisions if decisions else None,
-                comparisons=len(rewards), positive=sum(x > 0 for x in rewards),
-                next_stop_comparisons=len(successors), next_stop_gains=sum(x > 0 for x in successors),
-                next_stop_losses=sum(x < 0 for x in successors),
-                diminishing_returns=sum(x < 0 for x in changes),
-                mean_change_in_f1_gain=sum(changes) / len(changes) if changes else None,
-                negative=sum(x < 0 for x in rewards), tied=rewards.count(0),
-                mean_f1_gain=sum(rewards) / len(rewards) if rewards else None,
-                first_stops_compared=len(early), first_stops_with_gain=sum(x > 0 for x in early),
-                mean_f1_gain_after_first_stop=sum(early) / len(early) if early else None)
+                max_ordinary_calls=max(calls, default=None))
 
 
 class Timings:
@@ -134,11 +116,8 @@ class Trainer:
     """The model with its two optimisers and the step they are at."""
 
     def __init__(self, model, tokenizer, options, limits, total_steps, step, seed, negatives=None, profile=True):
-        training_calls, floor = training_call_limit(options), training_call_floor(options)
-        if type(training_calls) is not int or not 1 <= training_calls <= options["max_calls"]:
-            raise ValueError("max_training_calls must be an integer from 1 through max_calls")
-        if type(floor) is not int or not 1 <= floor <= training_calls:
-            raise ValueError("min_training_calls must be an integer from 1 through the training call limit")
+        refinement_call_limit(options["max_calls"])
+        options = {k: v for k, v in options.items() if k not in ("min_training_calls", "max_training_calls")}
         self.model, self.tokenizer, self.options, self.limits = model, tokenizer, options, limits
         self.step, self.seed, self.negatives, self.profile = step, seed, negatives, profile
         self.total_steps = total_steps
@@ -274,8 +253,8 @@ class Trainer:
             "objective": sum(batch["objective"] for batch in microbatches),
             "loss": sum(batch["loss"] for batch in microbatches),
             "microbatches": microbatches, "seconds": time.perf_counter() - started,
-            "refinement": dict(refinement_metrics(microbatches), call_limit=training_call_limit(self.options),
-                               call_floor=training_call_floor(self.options),
+            "refinement": dict(refinement_metrics(microbatches),
+                               call_limit=refinement_call_limit(self.options["max_calls"]),
                                forced_completions=sum(batch["forced_completions"] for batch in microbatches)),
             "oom_retries": retries, "microbatch_split": [[at for row in plan.placement for at in row] for plan in plans],
             "peak_memory_bytes": peak, "peak_reserved_bytes": reserved, "profile_seconds": dict(timer.seconds),
@@ -308,25 +287,23 @@ class Trainer:
     def restore(self, snapshot: dict) -> dict:
         """Load a `snapshot()` value (read with `torch.load(..., weights_only=False)` from a trusted
         file) and return its loader state."""
-        # A host may change the training call budget and floor when resuming the same model.
-        budget = ("max_training_calls", "min_training_calls")
-        saved_options = {key: value for key, value in snapshot["options"].items() if key not in budget}
-        current_options = {key: value for key, value in self.options.items() if key not in budget}
-        if snapshot["version"] != 1 or snapshot["config"] != self.model.config or saved_options != current_options:
+        saved_options = {k: v for k, v in snapshot["options"].items()
+                         if k not in ("min_training_calls", "max_training_calls")}
+        if snapshot["version"] != 1 or snapshot["config"] != self.model.config or saved_options != self.options:
             raise ValueError("the training snapshot was written under another configuration")
         if snapshot["schedule_end"] != self.schedule.end or snapshot["seed"] != self.seed:
             raise ValueError("the training snapshot was written under another schedule or seed")
         old_parameters = snapshot["model"]
-        weights, renamed, fresh = self.model.prepare_checkpoint_weights(old_parameters)
+        weights, fresh = self.model.prepare_checkpoint_weights(old_parameters)
         circuit = snapshot["circuit_optimizer"]
         self.checkpoint_upgrade = None
         warm_started = fresh & old_parameters.keys()
-        removed = old_parameters.keys() - weights.keys() - renamed.keys()
+        removed = old_parameters.keys() - weights.keys()
         retired = removed | warm_started
-        retained = {name: renamed.get(name, name) for name in old_parameters if name not in retired}
+        retained = {name: name for name in old_parameters if name not in retired}
         adamw = migrate_adamw(self.model, self.neural, snapshot, retained, retired, fresh)
         self.model.load_state_dict(weights)
-        if fresh or adamw["moments_reset"]:
+        if fresh or removed or adamw["moments_reset"]:
             circuit_report = dict(completed="retained", pending="retained")
             reasons = []
             if "span_band.tail" in fresh:
@@ -336,8 +313,8 @@ class Trainer:
             if reasons:
                 circuit_report.update(pending="reset", reason=" and ".join(reasons))
                 circuit = dict(circuit, pending=None)
-            if "actions.readout.recurrent.weight_hh" in fresh - warm_started:
-                reasons.append("a private recurrent stop readout replaces the previous action scores")
+            if any(name.startswith(("actions.", "trajectory_stop.", "level_clock.opening_lift.")) for name in removed):
+                reasons.append("fixed refinement calls replace the stop readout")
             if any(name.startswith(DECISION_LIFTS) for name in fresh):
                 reasons.append("decision readouts read normalised blocks through narrower two-layer scalar lifts and "
                                "start their new input columns at zero, and the revision readout no longer repeats "

@@ -8,7 +8,6 @@ import json
 import math
 import os
 from pathlib import Path
-from random import Random, getstate
 import re
 from types import SimpleNamespace
 
@@ -24,7 +23,6 @@ from dre.head.count import CountNetwork, retired_rust_count_tensors
 from dre.head.keep import KeepNetwork
 from dre.head.linker import SameEntityLinker
 from dre.head.clock import LevelClock
-from dre.head.actions import ActionValues
 from dre.head.revision import RevisionNetwork
 from dre.head.state import FieldState, SlotLayout, SoftMask
 from dre.model import RelationExtractor
@@ -116,7 +114,6 @@ def model():
     found.same_entity_linker = SameEntityLinker(4, hidden_width=3)
     found.revision = RevisionNetwork(4, found.keep.width, found.document_memory.width)
     found.level_clock = LevelClock(4, found.document_memory.raw_read_width)
-    found.actions = ActionValues(4, found.document_memory.raw_read_width, found.keep.width)
     with torch.no_grad():
         for layer in (found.keep.decision_output, found.keep.set_check_output,
                       found.count.count_readout_output):
@@ -128,49 +125,6 @@ def model():
 def terms(objective):
     return {name: getattr(objective.terms, name).detach() for name in
             ("content", "forward_hidden", "forward_extra", "count", "linker", "role_argument")}
-
-
-def test_measured_action_probe_rate_selects_the_same_occurrence_after_a_split():
-    from dre.extract.reverse import random_key
-    from dre.train.corruption import draw_corruption
-    from dre.train.objective import _select_action_probe
-
-    documents = [document(), document(), document(facts=()), document(complete=False)]
-    seed, cap = 19, 4
-    complete = [0, 1, 2]
-    rate = 6.37 / ((101 / 37) * 14.678727341990452)
-    forward_selections, sampled = 0, set()
-    python_rng, torch_rng = getstate(), torch.get_rng_state()
-
-    def select(order, draws, step, max_calls=cap):
-        probe = _select_action_probe(documents, order, [draws[index] for index in order],
-                                   {"max_calls": max_calls}, step, seed)
-        return order[probe.owner] if probe is not None else None
-
-    for step in range(128):
-        draws = [draw_corruption(doc, [1] * len(doc.gold), seed=seed, step=step, occurrence=index,
-                                 max_slots=3, soft_probability=.8, own_probability=.5)
-                 for index, doc in enumerate(documents)]
-        assert draws[0].key != draws[1].key
-        random = Random(random_key(seed, "action document", step))
-        expected = None
-        if random.random() < len(complete) * rate:
-            occurrence = random.choice(complete)
-            draw = draws[occurrence]
-            if draw.own:
-                expected = occurrence
-                sampled.add(occurrence)
-            else:
-                forward_selections += 1
-        assert select([0, 1, 2, 3], draws, step) == expected
-        assert select([3, 0, 2, 1], draws, step) == expected
-        split = [select(order, draws, step) for order in ([2, 0], [3], [1])]
-        assert [probe for probe in split if probe is not None] == ([] if expected is None else [expected])
-        assert select([0, 1, 2, 3], draws, step, max_calls=1) is None
-        assert select([0, 1, 2, 3], draws, step, max_calls=2) is None
-    assert sampled == set(complete) and forward_selections
-    assert getstate() == python_rng
-    assert torch.equal(torch.get_rng_state(), torch_rng)
 
 
 @pytest.mark.parametrize("own", [0.0, 1.0])
@@ -223,18 +177,18 @@ def test_own_exposure_is_uniform_over_each_realized_trajectory(monkeypatch):
 
     def prepare(process):
         pre = prepare_original(process)
-        births = [replace(birth, last=(call + 1 == (2 if len(offsets) == 4 else cap)), newborn_count=0)
+        births = [replace(birth, last=(call + 1 == (1 if len(offsets) == 4 else cap)), newborn_count=0)
                   for birth, call, offsets in zip(pre.births, process.calls, process.token_offsets, strict=True)]
         return replace(pre, births=births)
 
     monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
     objective.own_rollout(process, draws, documents, [[] for _ in documents])
-    for selected, length, critical in ((process.calls[::2], 2, 10.83), (process.calls[1::2], cap, 16.27)):
-        counts = Counter(selected)
-        assert set(counts) == set(range(length))
-        mean = len(selected) / length
-        # Pearson's chi-square, p=0.001 for 1 and 3 degrees of freedom respectively.
-        assert sum((count - mean) ** 2 / mean for count in counts.values()) < critical
+    assert process.calls[::2] == [0] * len(documents[::2])
+    counts = Counter(process.calls[1::2])
+    assert set(counts) == set(range(cap))
+    mean = len(documents[1::2]) / cap
+    # Pearson's chi-square, p=0.001 for 3 degrees of freedom.
+    assert sum((count - mean) ** 2 / mean for count in counts.values()) < 16.27
 
 
 def test_compacted_exposure_uses_the_surviving_rows_relation_domain(monkeypatch):
@@ -264,7 +218,7 @@ def test_compacted_exposure_uses_the_surviving_rows_relation_domain(monkeypatch)
         observed.append(torch.isfinite(frame.circuit.potentials[0]).tolist())
         return refine(self, frame, prepared)
 
-    monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: [1])
+    monkeypatch.setattr(objective, "_own_call_index", lambda key, cap: 1)
     monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare_uneven)
     monkeypatch.setattr(objective.ReverseProcess, "refine", observe_draw)
     with torch.no_grad():
@@ -287,9 +241,8 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
 
     def prepare(process):
         pre = original_prepare(process)
-        births = [replace(birth, last=(key == keys["abcd"] and call == 2),
-                          newborn_count=int(count < 2))
-                  for birth, count, key, call in zip(pre.births, process.counts, process.seeds, process.calls, strict=True)]
+        births = [replace(birth, last=call + 1 == process.max_calls, newborn_count=int(count < 2))
+                  for birth, count, call in zip(pre.births, process.counts, process.calls, strict=True)]
         return replace(pre, births=births)
 
     def refine(process, *args):
@@ -301,10 +254,10 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
 
     monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
     monkeypatch.setattr(objective.ReverseProcess, "refine", refine)
-    monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: {11: [3, 1], 12: [1], 13: [3]}[key])
+    monkeypatch.setattr(objective, "_own_call_index", lambda key, cap: {11: 1, 12: 1, 13: 3}[key])
 
     @torch.no_grad()
-    def run(documents, with_probe=True):
+    def run(documents):
         history.clear()
         rows = len(documents)
         encoded, _, _, offsets, boundaries = encode_microbatch(
@@ -314,14 +267,9 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
             [keys[doc.record["id"]] for doc in documents], [{0, 1, 2}] * rows, 3, 4, offsets, boundaries)
         gold = [gold_facts(doc, encoded.support, row) for row, doc in enumerate(documents)]
         draws = [SimpleNamespace(own=True, key=keys[doc.record["id"]], lifetimes=(.9,)) for doc in documents]
-        probe = objective.ActionProbe(documents.index(target), Random(11)) if with_probe else None
         torch_rng = torch.get_rng_state()
-        objective.own_rollout(process, draws, documents, gold, probe)
-        if probe is not None:
-            assert probe.eligible_calls == 2
-            assert probe.call == 1 and probe.reused_calls == 1
-            # Two ordinary calls, one immediate finish and one terminal readout.
-            assert len(history) == 4
+        objective.own_rollout(process, draws, documents, gold)
+        assert len(history) == 1
         assert torch.equal(torch.get_rng_state(), torch_rng)
         row = documents.index(target)
         assert process.calls[row] == 1
@@ -332,74 +280,13 @@ def test_parked_documents_keep_the_same_draws_and_clock_labels_with_different_pe
         prep = process.prepare_call()
         clocks = objective._clock_targets(process, prep, gold, draws, documents)
         assert clocks[row] is not None
-        answers = None
-        if probe is not None:
-            answers = (probe.call, probe.finish_now.drawn, probe.continue_at_mode.drawn, list(history))
-        return stream, (values, clocks[row]), answers
+        return stream, (values, clocks[row], list(history))
 
-    alone, reference, answers = run([target])
+    alone, reference = run([target])
     for docs in ([target, short], [long, target]):
-        stream, result, paired = run(docs)
+        stream, result = run(docs)
         assert torch.equal(stream, alone)
-        assert result == reference and paired == answers
-        unprobed, result, _ = run(docs, with_probe=False)
-        assert torch.equal(unprobed, stream)
         assert result == reference
-
-
-@pytest.mark.parametrize("choices", [[], [1]])
-@pytest.mark.parametrize("cap", [3, 4])
-@torch.no_grad()
-def test_own_rollout_samples_populated_stop_even_without_room_for_openings(monkeypatch, choices, cap):
-    from dre.head.count import DocumentCountKey
-    from dre.head.rules import slot_birth_plan
-    from dre.train import objective
-
-    found = model().eval()
-    documents = [document("abcd")]
-    encoded, _, _, offsets, boundaries = encode_microbatch(
-        found, documents, Microbatch(((0,),), 8, 3, False), torch.randn(3, 4), 0, lambda _: nullcontext())
-    process = objective.ReverseProcess(found, encoded, [DocumentCountKey(None, None, 1.)], [11],
-                                       [{0, 1, 2}], 1, cap, offsets, boundaries)
-    original_prepare = objective.ReverseProcess.prepare_call
-
-    def prepare(process):
-        pre = original_prepare(process)
-        count = process.counts[0]
-        decision = replace(pre.decisions[0], openings=int(count == 0))
-        birth = slot_birth_plan(existing_slots=count, decision=decision, last=True,
-                                at_call_cap=process.calls[0] + 1 == process.max_calls)
-        return replace(pre, decisions=[decision], births=[birth])
-
-    monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
-    monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: list(choices))
-    probe = objective.ActionProbe(0, Random(11))
-    draws = [SimpleNamespace(own=True, key=11)]
-    facts = [gold_facts(documents[0], encoded.support, 0)]
-    objective.own_rollout(process, draws, documents, facts, probe)
-    assert process.calls == [len(choices)]
-    assert process.counts == [len(choices)]
-    assert probe.eligible_calls == 1 and probe.call == 1
-    assert probe.reused_calls == 0
-    assert probe.continuation_openings == 0
-    assert probe.finish_now.births.last and probe.continue_at_mode.births.last
-    assert (probe.finish_now.call, probe.continue_at_mode.call) == (2, 3)
-    if cap == 3:
-        assert probe.continue_again is None
-        return
-    assert probe.continue_again.call == 4
-    from dre.train.labels_clock import ActionLabel
-    label = ActionLabel((0, 0, 1), (1, 0, 0), (1, 0, 0))
-    with torch.enable_grad():
-        loss = probe.loss(found, label)
-        loss.backward()
-    report = probe.report(label)
-    assert report["next_stop"]["advantage"] == 0
-    assert report["next_stop"]["finish_now_counts"] == report["continuation_counts"]
-    expected = ((report["predicted_advantage"] - 1) ** 2 + report["next_stop"]["predicted_advantage"] ** 2) / 2
-    assert loss.item() == pytest.approx(expected)
-    assert found.actions.readout.recurrent.weight_hh.grad.abs().sum() > 0
-    assert found.level_clock.readout.output.weight.grad is None
 
 
 def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monkeypatch):
@@ -418,8 +305,7 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
     refine_original = objective.ReverseProcess.refine
 
     def draw(document, alias_counts, *, occurrence, **kwargs):
-        # A first-round row, two selected interior states (one with a speculative suffix),
-        # and a selected last state at the call cap.
+        # A forward row, two interior states and a last state at the call limit.
         original = draw_original(document, alias_counts, occurrence=occurrence,
                                  **(kwargs | {"own_probability": float(occurrence != 3)}))
         return replace(original, key=occurrence)
@@ -427,15 +313,13 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
     def prepare(process):
         result = prepare_original(process)
         births = []
-        for birth, offsets, calls, count in zip(result.births, process.token_offsets, process.calls, process.counts,
-                                                strict=True):
-            last = (len(offsets) == 8 and calls == 2) or calls + 1 == process.max_calls
+        for birth, calls, count in zip(result.births, process.calls, process.counts, strict=True):
+            last = calls + 1 == process.max_calls
             births.append(replace(birth, last=last, newborn_count=int(not last and count < 2)))
         return replace(result, births=births)
 
-    def dense(process, draws, documents, facts, probe, min_calls):
+    def dense(process, draws, documents, facts):
         """Reference: dense calls keep the padded batch, not the inactive draws."""
-        assert min_calls == 1  # these options set no call floor
         rows = range(process.rows)
         paths = [[] for _ in rows]
         revision_paths = [[] for _ in rows]
@@ -445,7 +329,7 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
             process.done = [not use for use in exposed]
             if not any(exposed):
                 process.done = [False] * process.rows
-                return paths, revision_paths, list(process.calls), [None] * process.rows
+                return paths, revision_paths, list(process.calls)
             before = process.state
             prepared = process.prepare_call()
             for row, values in enumerate(before.values.tolist()):
@@ -503,12 +387,11 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
 
     monkeypatch.setattr(objective, "draw_corruption", draw)
     monkeypatch.setattr(objective.ReverseProcess, "prepare_call", prepare)
-    monkeypatch.setattr(objective, "_select_action_probe", lambda *args: None)
-    monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: {0: [1], 1: [3], 2: [3, 1]}[key])
+    monkeypatch.setattr(objective, "_own_call_index", lambda key, cap: {0: 1, 1: 3, 2: 1}[key])
     actual, states, draws, gradients = run(objective.own_rollout)
     expected, reference_states, reference_draws, reference_gradients = run(dense)
     assert actual.metrics["exposure_calls"] == expected.metrics["exposure_calls"] == [0, 1, 1, 3]
-    assert actual.metrics["rollout_calls"] == [0, 2, 1, 3]
+    assert actual.metrics["rollout_calls"] == [0, 1, 1, 3]
     assert all(value > 0 for value in actual.terms.content[1:])
     torch.testing.assert_close(actual.terms.content, expected.terms.content, rtol=1e-8, atol=1e-10)
     assert draws == reference_draws
@@ -735,57 +618,32 @@ def test_unlabelled_content_does_not_move_parameters_or_adam_moments(monkeypatch
         assert not torch.equal(found.same_entity_linker.mlp.first.weight, before["same_entity_linker.mlp.first.weight"])
 
 
-def test_refinement_summary_excludes_forward_rows_and_unobserved_stop_decisions():
+def test_refinement_summary_excludes_forward_rows():
     from dre.train.update import refinement_metrics
 
-    def batch(reward, stopped, call):
-        return dict(own=[False, True, True], rollout_calls=[0, 0, call - 1],
-                    first_stop_decisions=1, first_stops=int(stopped and call == 2),
-                    action_probe=dict(advantage=reward, stopped=stopped, call=call, next_stop=None))
-
-    stats = refinement_metrics([batch(.25, True, 2), batch(-.5, True, 3), batch(0., False, 2)])
-    assert stats["own_documents"] == 6 and stats["ordinary_calls"] == 4
-    assert stats["first_stop_rate"] == pytest.approx(1/3)
-    assert stats["positive"] == stats["negative"] == stats["tied"] == 1
-    assert stats["first_stops_compared"] == stats["first_stops_with_gain"] == 1
-    assert stats["mean_f1_gain_after_first_stop"] == .25
-    pair = batch(.25, True, 2)
-    pair["action_probe"]["next_stop"] = dict(advantage=-.5)
-    stats = refinement_metrics([pair])
-    assert stats["diminishing_returns"] == 1 and stats["mean_change_in_f1_gain"] == -.75
-    assert stats["comparisons"] == 2 and stats["next_stop_losses"] == 1
-    assert stats["first_stops_compared"] == 1 and stats["mean_f1_gain"] == -.125
+    stats = refinement_metrics([dict(own=[False, True, True], rollout_calls=[0, 0, 2])])
+    assert stats == dict(own_documents=2, ordinary_calls=2, mean_ordinary_calls=1., max_ordinary_calls=2)
 
 
-def test_no_count_clock_or_action_labels_leave_their_adam_state_unchanged(monkeypatch):
+def test_no_count_or_clock_labels_leave_their_adam_state_unchanged(monkeypatch):
     from dre.train import objective
 
     found = model()
     training = trainer(found, own=1.)
-    # Give the action head an eligible comparison after the first opening.
-    monkeypatch.setattr(objective, "_own_call_candidates", lambda key, cap: [1] if cap > 1 else [])
-    monkeypatch.setattr(objective, "_select_action_probe",
-                        lambda docs, order, draws, options, step, seed:
-                        objective.ActionProbe(0, Random(11)) if options["max_calls"] > 2 else None)
+    monkeypatch.setattr(objective, "_own_call_index", lambda key, cap: min(1, cap - 1))
     documents = [document("abcdef", facts=((0, 1, 1), (1, 2, 2)))]
     first, = training.update(documents)["microbatches"]
-    assert first["action_labelled"] == 1
-    probe = first["action_probe"]
-    labels = [probe] if probe["next_stop"] is None else [probe, probe["next_stop"]]
-    errors = [(label["predicted_advantage"] - label["advantage"]) ** 2 for label in labels]
-    assert first["action_loss"] == pytest.approx(sum(errors) / len(errors))
-    parameters = [found.level_clock.readout.output.weight, found.actions.readout.output.weight,
+    assert first["clock_labelled"] == 1
+    parameters = [found.level_clock.readout.output.weight,
                   found.count.count_readout_output.weight, found.count.document_memory.initial_state]
     before = [(parameter.detach().clone(), training.neural.state[parameter]["step"].clone())
               for parameter in parameters]
-    training.options["max_calls"] = 1  # Cannot compare "finish now" to "one more call, then finish".
+    training.options["max_calls"] = 1  # Terminal calls have no next level.
     training.options["max_slots"] = 1  # Two gold facts cannot fit in the count's remaining support.
     result = training.update(documents)
     batch, = result["microbatches"]
     assert batch["count_targets"] == [None] and batch["missing_beyond_capacity"] == [True]
-    assert batch["clock_labelled"] == batch["action_labelled"] == 0
-    assert result["refinement"]["mean_f1_gain"] is None
-    assert result["refinement"]["first_stop_rate"] is None
+    assert batch["clock_labelled"] == 0
     assert result["loss"] > 0 and result["gradient_norm"] > 0
     for parameter, (weight, step) in zip(parameters, before, strict=True):
         torch.testing.assert_close(parameter, weight, rtol=0, atol=0)
@@ -818,7 +676,6 @@ def test_parameter_groups_follow_the_rust_rules():
         "denoiser.field_query.soft_mask_relation.0": "soft_mask", "denoiser.field_query.soft_mask_endpoint.2": "soft_mask",
         "denoiser.soft_evidence": "soft_mask", "gates.initial.weight": "gate", "gates.transition.bias": "gate",
         "chain_circuit.transition_gate_delta.weight": "gate", "keep.initial": "keep",
-        "actions.readout.recurrent.weight_ih": "auxiliary", "actions.readout.recurrent.bias_hh": "auxiliary",
         "level_clock.readout.first.weight": "auxiliary", "revision.first.weight": "auxiliary",
         "count.document_memory.recurrent.bias_ih": "auxiliary",
         "count.count_prior_length": "auxiliary", "same_entity_linker.mlp.first.weight": "auxiliary",
@@ -963,7 +820,7 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
     initialized.update(f"denoiser.field_query.{layer}.{part}" for layer in ("first", "second", "output") for part in ("weight", "bias"))
     initialized.add("span_band.tail")
     initialized.add("keep.other_slots_query.weight")
-    initialized.update(name for name, _ in found.named_parameters() if name.startswith(("level_clock.", "actions.", "revision.")))
+    initialized.update(name for name, _ in found.named_parameters() if name.startswith(("level_clock.", "revision.")))
     kinds = parameter_kinds(found)
     python = {}
     for name, parameter in found.named_parameters():
@@ -998,14 +855,8 @@ def test_rates_equal_the_rust_runs_logged_rates():
             assert row["circuit_accumulation"]["threshold"] == schedule.accumulation_targets
 
 
-def test_training_call_budget_respects_smaller_canvases_and_explicit_limits():
-    from dre.train.objective import training_call_limit
-    assert training_call_limit({"max_calls": 320}) == 10
-    assert training_call_limit({"max_calls": 3}) == 3
-    assert training_call_limit({"max_calls": 320, "max_training_calls": 6}) == 6
-    from dre.train.objective import training_call_floor
-    assert training_call_floor({"max_calls": 320}) == 1
-    assert training_call_floor({"max_calls": 320, "min_training_calls": 7}) == 7
-    with pytest.raises(ValueError, match="min_training_calls"):
-        Trainer(model(), Tokenizer(), {**options(), "max_training_calls": 3, "min_training_calls": 4},
-                PackingLimits(8, 4, 16, 8, 4, 16), 30, 12, 19, profile=False)
+def test_training_uses_nine_calls_unless_the_operational_limit_is_lower():
+    from dre.head.rules import refinement_call_limit
+
+    assert refinement_call_limit(320) == 9
+    assert refinement_call_limit(3) == 3

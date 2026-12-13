@@ -86,7 +86,7 @@ def test_validation_rows_attest_actual_trusted_scoring_coverage(tmp_path, monkey
     diffusion = dict(trusted_intersection={"redocred": {"record_hashes_and_counts": [[seen, 3]]}},
                      paired_first_last=None, paired_settled_terminal=None)
     documents = [dict(id="one", diffusion=dict(trajectories=[dict(calls=2, exit="natural_stop", capacity_reached=False),
-                                                               dict(calls=6, exit="call_cap", capacity_reached=True)])),
+                                                               dict(calls=9, exit="scheduled", capacity_reached=True)])),
                  dict(id="two", diffusion=dict(trajectories=[]))]
     report = dict(cohort=dict(sha256="cohort"), trusted_inventory_sha256="inventory", evaluator_sha256="evaluator",
                   modes={"proposed_entities": dict(overall=dict(diffusion=diffusion), documents_evaluated=2,
@@ -95,19 +95,19 @@ def test_validation_rows_attest_actual_trusted_scoring_coverage(tmp_path, monkey
 
     @contextmanager
     def completed(command, **kwargs):
-        assert command[command.index("--max-calls") + 1] == "6"
+        assert command[command.index("--max-calls") + 1] == "9"
         Path(command[command.index("--output") + 1]).write_text(json.dumps(report))
         yield SimpleNamespace(returncode=0, communicate=lambda **kwargs: (None, None))
 
     monkeypatch.setattr(validation.subprocess, "Popen", completed)
     args = SimpleNamespace(output=tmp_path, tokenizer="unused", device="cpu", memory_fraction=0)
-    row = validation.validate(args, dict(max_slots=1, max_calls=320, max_training_calls=6), tmp_path / "latest.pt", 17, "quick", {},
+    row = validation.validate(args, dict(max_slots=1, max_calls=320), tmp_path / "latest.pt", 17, "quick", {},
                               identity, lambda: False)
     assert (row["step"], row["cohort"], row["cohort_sha256"], row["roster_sha256"]) == (17, "quick", "cohort", "roster")
     if matched:
-        assert row["refinement"] == dict(trajectories=2, calls=8, mean_calls_per_trajectory=4, max_calls=6, capacity_reached=1, call_limit=6,
-                                         exits={"natural_stop": 1, "call_cap": 1},
-                                         calls_per_document=[dict(id="one", calls=[2, 6]), dict(id="two", calls=[])])
+        assert row["refinement"] == dict(trajectories=2, calls=11, mean_calls_per_trajectory=5.5, max_calls=9, capacity_reached=1, call_limit=9,
+                                         exits={"natural_stop": 1, "scheduled": 1},
+                                         calls_per_document=[dict(id="one", calls=[2, 9]), dict(id="two", calls=[])])
         assert row["trusted_scoring_documents"] == 1
         assert row["scoring_coverage"] == coverage and "error" not in row
     else:

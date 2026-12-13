@@ -117,11 +117,11 @@ def test_opening_uses_count_mode_at_ceiling_and_smallest_tie():
     modes = law.argmax(-1)
     assert modes.tolist() == [2, 0]
     decision = OpeningDecision(means[0].item(), modes[0].item(), .25)
-    ordinary = slot_birth_plan(existing_slots=1, decision=decision, last=False, at_call_cap=False)
-    ceiling = slot_birth_plan(existing_slots=1, decision=decision, last=False, at_call_cap=True)
-    terminal = slot_birth_plan(existing_slots=1, decision=decision, last=True, at_call_cap=True)
+    ordinary = slot_birth_plan(existing_slots=1, decision=decision, call=1, max_calls=9)
+    ceiling = slot_birth_plan(existing_slots=1, decision=decision, call=1, max_calls=1)
+    terminal = slot_birth_plan(existing_slots=1, decision=decision, call=9, max_calls=9)
     assert ordinary.newborn_count == ceiling.newborn_count == 2
-    assert ceiling.last and ceiling.cap_terminal and terminal.newborn_count == 0
+    assert ceiling.last and ceiling.cap_terminal and terminal.last and not terminal.cap_terminal and terminal.newborn_count == 2
 
 
 def test_positive_clock_levels_do_not_become_the_zero_level_in_the_count_prior():

@@ -5,7 +5,6 @@ values, are the changing state (D1–D3). The head's Grassmann layer is delibera
 absent; snapshot 12400 is used as a warm start without that layer.
 """
 
-from copy import copy
 from dataclasses import dataclass, replace
 from functools import cached_property
 import math
@@ -21,7 +20,6 @@ from dre.circuit.log_space import log_sum
 from dre.circuit.queries import canonical_marginals, condition_pass, keyed_posterior, relation_posterior
 from dre.encoder.encoder import Encoder, EncoderBankProjection, EncoderSettings, retired_rust_encoder_tensors
 from dre.encoder.rust_weights import copy_tensor, tensors_under
-from dre.head.actions import ActionValues
 from dre.head.clock import LevelClock
 from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey,
                             count_conditioning, count_scalars, retired_rust_count_tensors, state_measures)
@@ -186,7 +184,6 @@ class RelationExtractor(nn.Module):
         self.count = CountNetwork(hidden)
         self.revision = RevisionNetwork(hidden, self.keep.width, self.document_memory.width)
         self.level_clock = LevelClock(self.document_memory.width, self.document_memory.raw_read_width)
-        self.actions = ActionValues(self.document_memory.width, self.document_memory.raw_read_width, self.keep.width)
 
     @property
     def device(self):
@@ -209,12 +206,12 @@ class RelationExtractor(nn.Module):
         return paired
 
     def fresh_decision_tensors(self):
-        """Fresh clock, stop and revision weights from the sampling seed, so that extraction and a
+        """Fresh clock and revision weights from the sampling seed, so that extraction and a
         resumed run draw the same values for tensors a checkpoint cannot supply."""
         width, read, keep = self.document_memory.width, self.document_memory.raw_read_width, self.keep.width
         with torch.random.fork_rng(devices=[]):
             torch.random.default_generator.manual_seed(self.config["train"]["sampling_seed"])
-            modules = (("level_clock.", LevelClock(width, read)), ("actions.", ActionValues(width, read, keep)),
+            modules = (("level_clock.", LevelClock(width, read)),
                        ("revision.", RevisionNetwork(self.revision.hidden, keep, width)))
             return {prefix + name: value for prefix, module in modules for name, value in module.state_dict().items()}
 
@@ -225,78 +222,36 @@ class RelationExtractor(nn.Module):
         obsolete = AVERAGED_SPAN_PARAMETERS & tensors.keys()
         if obsolete == AVERAGED_SPAN_PARAMETERS and "span_band.tail" not in tensors:
             fresh["span_band.tail"] = torch.zeros_like(self.span_band.tail)
-        renamed = {}
-        prepared = copy(tensors)
+        # Retire the stop readout and its predecessors. The optimizer drops
+        # their moments by comparing this inventory with the saved one.
+        retired = ("actions.", "trajectory_stop.", "level_clock.opening_lift.")
+        prepared = {name: value for name, value in tensors.items() if not name.startswith(retired)}
         if "span_band.tail" in fresh:
             for name in obsolete:
                 del prepared[name]
-        recurrent_names = {name for name in expected if name.startswith((
-            "actions.readout.recurrent.", "actions.readout.next_level_lift.",
-        ))}
-        expanded = "level_clock.readout.norm.weight" in tensors
-        if expanded:
+        if "level_clock.readout.norm.weight" in tensors:
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(self.config["train"]["sampling_seed"])
                 fresh.update(expand_weights(tensors, expected))
-                width, current = self.document_memory.width, self.document_memory.raw_read_width
-                clock = LevelClock(width, current)
-                actions = ActionValues(width, current, self.keep.width)
-            for prefix, module in (("level_clock.", clock), ("actions.", actions)):
-                source = ("trajectory_stop." if prefix == "actions." and
-                          "trajectory_stop.readout.norm.weight" in tensors else prefix)
-                for layer in ["norm", *(f"scalar_lifts.{i}" for i in range(12))]:
-                    for part in ("weight", "bias"):
-                        name = source + "readout." + layer + "." + part
-                        shape = (width, 1) if part == "weight" and layer != "norm" else (width,)
-                        if name not in prepared or prepared.pop(name).shape != shape:
-                            raise ValueError(f"incomplete previous decision inputs: {name}")
-                for name, value in module.state_dict().items():
-                    if name.startswith(("readout.scalar_groups.", "readout.law_lift.", "readout.slot_query.")):
-                        if source + name in prepared:
-                            raise ValueError("the checkpoint mixes decision layouts")
-                        fresh[prefix + name] = value
-                        prepared[source + name] = value
-            for name, layer in (("level_clock.readout.first.weight", clock.readout.first.weight),
-                                ("actions.readout.recurrent.weight_ih", actions.readout.recurrent.weight_ih)):
-                if name.startswith("actions.") and not recurrent_names & tensors.keys():
-                    continue
-                if name not in tensors or tensors[name].shape != (layer.shape[0], width):
-                    raise ValueError(f"invalid previous decision matrix: {name}")
-                fresh[name] = keep_document_memory_columns(tensors[name], layer.shape, width)
-        if not recurrent_names & tensors.keys():
-            prior_stop = any(name.startswith("trajectory_stop.") for name in tensors)
-            prefix = "trajectory_stop." if prior_stop else "actions."
-            prior_readout = prefix + "readout."
-            fresh_actions = recurrent_names | {"actions.readout.output.weight"}
-            retained = {name for name in expected if name.startswith("actions.")} - fresh_actions
-            old_readout = {prefix + name.removeprefix("actions.") for name in retained}
-            retired = {prior_readout + name for name in (
-                "first.weight", "first.bias", "second.weight", "second.bias", "output.weight",
-            )}
-            if not prior_stop:
-                retired.update("actions." + name for name in (
-                    "count_basis.0.weight", "count_basis.0.bias", "count_basis.2.weight", "count_basis.2.bias",
-                    "posterior_lift.weight", "posterior_lift.bias", "count_coefficients.weight",
-                    "count_coefficients.bias", "local_coefficients.weight", "local_coefficients.bias",
-                ))
-                retired.update({"level_clock.opening_lift.weight", "level_clock.opening_lift.bias"})
-            prior_actions = {name for name in prepared if name.startswith((
-                "trajectory_stop.", "actions.", "level_clock.opening_lift.",
-            ))}
-            if prior_actions != old_readout | retired:
-                raise ValueError("the checkpoint mixes action layouts or lacks the complete prior action readout")
-            for name in retired:
-                del prepared[name]
-            if prior_stop:
-                renamed = {prefix + name.removeprefix("actions."): name for name in retained}
-                for old, new in renamed.items():
-                    prepared[new] = prepared.pop(old)
-                renamed = {old: new for old, new in renamed.items() if old in tensors}
-            # Use identical fresh weights for extraction and resume, independent of other draws.
-            with torch.random.fork_rng(devices=[]):
-                torch.random.default_generator.manual_seed(self.config["train"]["sampling_seed"])
-                initialized = ActionValues(self.document_memory.width, self.document_memory.raw_read_width, self.keep.width).state_dict()
-            fresh.update({name: initialized[name.removeprefix("actions.")] for name in fresh_actions})
+                width = self.document_memory.width
+                clock = LevelClock(width, self.document_memory.raw_read_width)
+            # This clock embedded each of the twelve original observations separately.
+            for layer in ["norm", *(f"scalar_lifts.{i}" for i in range(12))]:
+                for part in ("weight", "bias"):
+                    name = f"level_clock.readout.{layer}.{part}"
+                    shape = (width, 1) if part == "weight" and layer != "norm" else (width,)
+                    if name not in prepared or prepared.pop(name).shape != shape:
+                        raise ValueError(f"incomplete previous decision inputs: {name}")
+            for name, value in clock.state_dict().items():
+                if name.startswith(("readout.scalar_groups.", "readout.law_lift.")):
+                    key = "level_clock." + name
+                    if key in prepared:
+                        raise ValueError("the checkpoint mixes decision layouts")
+                    fresh[key] = value
+            name = "level_clock.readout.first.weight"
+            if name not in tensors or tensors[name].shape != (width, width):
+                raise ValueError(f"invalid previous decision matrix: {name}")
+            fresh[name] = keep_document_memory_columns(tensors[name], clock.readout.first.weight.shape, width)
         prepared.update(fresh)
         fresh.update(upgrade_decision_inputs(prepared, expected, self.document_memory.width,
                                              self.fresh_decision_tensors))
@@ -307,11 +262,11 @@ class RelationExtractor(nn.Module):
         for name, value in prepared.items():
             if value.shape != expected[name].shape:
                 raise ValueError(f"checkpoint tensor has a different shape: {name}")
-        return prepared, renamed, fresh.keys()
+        return prepared, fresh.keys()
 
     def load_checkpoint_weights(self, tensors):
         """Strictly load current weights or translate a complete legacy layout."""
-        tensors, _, fresh = self.prepare_checkpoint_weights(tensors)
+        tensors, fresh = self.prepare_checkpoint_weights(tensors)
         self.load_state_dict(tensors)
         return tuple(sorted(fresh))
 
@@ -340,7 +295,7 @@ class RelationExtractor(nn.Module):
         linker_initialized = {"same_entity_linker." + name for name in self.same_entity_linker.new_parameter_names()}
         initialized.update(linker_initialized)
         initialized.update("count." + name for name in self.count.new_parameter_names())
-        initialized.update(name for name, _ in self.named_parameters() if name.startswith(('level_clock.', 'actions.')))
+        initialized.update(name for name, _ in self.named_parameters() if name.startswith('level_clock.'))
         before = {name: p._version for name, p in self.named_parameters()}
         used = set()
 

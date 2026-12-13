@@ -135,10 +135,9 @@ def keep_document_memory_columns(saved, shape, memory_width):
     return weights
 
 
-#: The scalar lifts of the clock, the stop readout and the revision network. A checkpoint whose lift
+#: The scalar lifts of the clock and the revision network. A checkpoint whose lift
 #: layers differ from the current ones in names or shapes gets fresh lifts.
-DECISION_LIFTS = ("level_clock.readout.scalar_groups.", "actions.readout.scalar_groups.",
-                  "actions.readout.next_level_lift.", "revision.widen.")
+DECISION_LIFTS = ("level_clock.readout.scalar_groups.", "revision.widen.")
 
 
 def _layer_shapes(tensors, prefix):
@@ -149,14 +148,8 @@ def upgrade_decision_inputs(prepared, expected, memory_width, fresh_tensors):
     """Move a checkpoint to the current decision readouts in place; return the tensors it replaced
     or added.
 
-    The previous layouts fed raw blocks of very different scales through one-layer lifts of up to
-    128 channels per scalar group, read the whole current read of the document memory (its own
-    scalar lifts included), started the new input columns of the clock's first layer and the stop
-    GRU at random values, and repeated the revision readout's raw content blocks. Lift layers whose
-    names or shapes differ start fresh from `fresh_tensors()`. The clock's first layer and the stop
-    GRU's input matrix keep their document-memory columns and start every other column at zero; the
-    stop GRU's slot query gains zero columns for the clock's read; the revision readout keeps its
-    content projections, memories and raw scalars and starts the columns of its lifts at zero.
+    Carry the clock's document-memory columns and the revision readout's content
+    projections, memories and raw scalars. New input columns start at zero.
     """
     fresh = {}
     changed = [prefix for prefix in DECISION_LIFTS
@@ -167,15 +160,9 @@ def upgrade_decision_inputs(prepared, expected, memory_width, fresh_tensors):
             for name in [name for name in prepared if name.startswith(prefix)]:
                 del prepared[name]
             fresh.update({name: initial[name] for name in expected if name.startswith(prefix)})
-    query = "actions.readout.slot_query.weight"
-    if query in prepared and prepared[query].shape != expected[query].shape:
-        rows, width = prepared[query].shape
-        if width != memory_width or expected[query].shape != (rows, 2 * memory_width):
-            raise ValueError(f"cannot widen the stop readout's slot query: {query}")
-        fresh[query] = torch.cat((prepared[query], prepared[query].new_zeros(rows, memory_width)), -1)
-    for name in ("level_clock.readout.first.weight", "actions.readout.recurrent.weight_ih"):
-        if name in prepared and prepared[name].shape != expected[name].shape:
-            fresh[name] = keep_document_memory_columns(prepared[name], expected[name].shape, memory_width)
+    clock = "level_clock.readout.first.weight"
+    if clock in prepared and prepared[clock].shape != expected[clock].shape:
+        fresh[clock] = keep_document_memory_columns(prepared[clock], expected[clock].shape, memory_width)
     first = "revision.first.weight"
     if first in prepared and prepared[first].shape != expected[first].shape:
         rows, width = expected[first].shape

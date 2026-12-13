@@ -82,8 +82,6 @@ def test_last_draw_never_changes_a_held_or_supplied_field_and_completes_hidden_f
     process.state = FieldState(values, supplied)
     before = values.clone()
     with torch.no_grad():
-        model.actions.readout.output.weight.zero_()
-        model.actions.readout.output.bias.fill_(-1)
         prepared = process.prepare_call()
         process.accepted_revisions = [0]
         content = model.denoise(process.encoded, process.state, process.slots, process.legal)
@@ -104,8 +102,6 @@ def test_ordinary_keep_commits_a_due_role_as_one_proposal(role, start):
     process.slots = SlotLayout.from_rows([[(0, 0)]], process.encoded.layout)
     values = torch.tensor([[[1, -1, -1, -1, -1]]])
     process.state = FieldState(values, values >= 0)
-    model.actions.readout.output.weight.zero_()
-    model.actions.readout.output.bias.fill_(-1)
     model.keep.decision_output.bias.fill_(-1)
     model.keep.decision_output.bias[role] = 1
     model.keep.set_check_output.bias.fill_(1)
@@ -141,8 +137,6 @@ def test_ordinary_keep_waits_after_a_start_replacement_or_pair_release(release_p
     values = torch.tensor([[[1, 0, 1 if release_pair else -1, 2, 3]]])
     supplied = torch.zeros_like(values, dtype=torch.bool)
     process.state = FieldState(values, supplied)
-    model.actions.readout.output.weight.zero_()
-    model.actions.readout.output.bias.fill_(-1)
     model.keep.decision_output.bias.fill_(1)
     # Revision leaves every slot alone, so the terminal call tests only the keep's completion.
     model.revision.output.weight.zero_()
@@ -171,8 +165,6 @@ def test_hidden_fields_read_circuit_feedback_and_source_banks_stay_unchanged():
     process.max_calls = 3
     frozen = [x.clone() for x in (process.encoded.h_early, process.encoded.h_final)]
     with torch.no_grad():
-        model.actions.readout.output.weight.zero_()
-        model.actions.readout.output.bias.fill_(-1)
         first = process.step()[0]
         soft = process.state.soft
         assert soft is not None
@@ -202,13 +194,11 @@ def test_fixed_transition_products_preserve_own_rollout_and_terminal_draws(monke
     process._grow_decision_memory(2)
     process.state.values[0] = torch.tensor([[1, 0, 1, 2, 3], [0, -1, -1, -1, -1]])
     process.state.supplied[0, 0, 1] = True
-    model.actions.readout.output.weight.zero_()
-    model.actions.readout.output.bias.fill_(-1)
     model.revision.output.weight.zero_()
     model.revision.output.bias.copy_(torch.tensor([-2., -1., -1., 2.]))
     reference = deepcopy(process)
     draws = [SimpleNamespace(own=True, key=seed)]
-    monkeypatch.setattr("dre.train.objective._own_call_candidates", lambda key, cap: [cap - 1])
+    monkeypatch.setattr("dre.train.objective._own_call_index", lambda key, cap: cap - 1)
     documents = [SimpleNamespace(fully_labelled=False)]
 
     def raw_table(self, edge, backward):
@@ -229,8 +219,6 @@ def test_fixed_transition_products_preserve_own_rollout_and_terminal_draws(monke
     assert actual.accepted_revisions == expected.accepted_revisions
     for name in ("keep_memory", "keep_decisions", "retry_values", "retry_fields", "retry_accepted", "document_memory"):
         torch.testing.assert_close(getattr(process, name), getattr(reference, name), atol=0, rtol=0)
-    # The stop readout reads keep probabilities, not raw keep logits.
-    assert process.keep_feedback[..., -3:].ge(0).all() and process.keep_feedback[..., -3:].le(1).all()
     torch.testing.assert_close(process.state.values, reference.state.values, atol=0, rtol=0)
     for item in fields(process.state.soft):
         torch.testing.assert_close(getattr(process.state.soft, item.name),
@@ -348,7 +336,6 @@ def test_proposed_draws_and_linked_answer_ignore_native_annotations():
     ontology = Ontology(config)
     model = RelationExtractor(config).eval()
     model.count.count_prior_sources[:, 0].fill_(4.)
-    model.actions.readout.output.bias.fill_(-1.)
     model.relation.projection.weight.zero_()
     model.relation.projection.bias[0] = 100.
     relations = torch.zeros(3, 4)
@@ -395,9 +382,6 @@ def test_engine_keeps_the_intermediate_growth_free_gold_frame(monkeypatch):
 
     torch.manual_seed(12)
     model = RelationExtractor(tiny_config()).eval()
-    with torch.no_grad():
-        model.actions.readout.output.weight.zero_()
-        model.actions.readout.output.bias.fill_(-1)
     engine = Extractor(model, ByteTokenizer(), dict(max_slots=3, max_calls=4, seed=4), torch.randn(3, 4))
     record = dict(id="same", text="abcd", source="redocred", language="en", entities=[
         dict(id=0, mentions=[dict(start=0, end=1)]), dict(id=1, mentions=[dict(start=1, end=3)])])
@@ -453,8 +437,6 @@ def test_revealed_endpoint_inputs_reuse_the_right_source_after_trajectory_duplic
 def test_batched_readouts_match_one_row_draws_exits_and_gold_likelihood():
     torch.manual_seed(12)
     model = RelationExtractor(tiny_config()).double().eval()
-    model.actions.readout.output.weight.zero_()
-    model.actions.readout.output.bias.fill_(-1)
     relations = torch.randn(3, 4, dtype=torch.float64)
     engine = Extractor(model, ByteTokenizer(), dict(max_slots=3, max_calls=3, seed=23, max_padded_tokens=64), relations)
     labels = [(0, 1, 2), (0, 1), (0, 2)]
@@ -511,9 +493,6 @@ def test_deadlines_admit_only_completed_legal_readouts_without_stopping_batch_pe
     torch.manual_seed(12)
     config = _readout_config()
     model = RelationExtractor(config).eval()
-    with torch.no_grad():
-        model.actions.readout.output.weight.zero_()
-        model.actions.readout.output.bias.fill_(-1)
     engine = Extractor(model, ByteTokenizer(), dict(max_slots=3, max_calls=3, max_padded_tokens=40), torch.randn(3, 4))
     records = [dict(id=str(n), text='abcdefghijklmnop'[:n], source='redocred', language='en', entities=[])
                for n in (3, 4, 5, 2, 16)]
@@ -577,36 +556,10 @@ def test_held_circuit_inputs_have_gradients_through_the_joined_model():
     assert_gradients(score, torch.randn(3, 4, dtype=torch.float64))
 
 
-def test_training_rollout_continues_past_early_stops_until_its_floor(monkeypatch):
-    from copy import deepcopy
-    from types import SimpleNamespace
-
-    from dre.train.objective import own_rollout
-
-    model, process = small_process(5)
-    process.max_calls = 4
-    with torch.no_grad():
-        model.actions.readout.output.weight.zero_()
-        model.actions.readout.output.bias.fill_(1)  # the stop readout finishes as soon as it may
-    monkeypatch.setattr("dre.train.objective._own_call_candidates", lambda key, cap: [cap - 1])
-    draws = [SimpleNamespace(own=True, key=5)]
-    documents = [SimpleNamespace(fully_labelled=False)]
-    reference = deepcopy(process)
-    _, _, stopped_calls, stopped_first = own_rollout(reference, draws, documents, [[]])
-    _, _, floor_calls, floor_first = own_rollout(process, draws, documents, [[]], min_calls=4)
-    assert stopped_calls[0] < 3
-    # Calls 0, 1 and 2 continue; the fourth call, index 3, is the sampled prefix the rollout saves.
-    assert floor_calls[0] == 3 and process.calls[0] == 3
-    # The readout's own first decision is reported unchanged.
-    assert floor_first == stopped_first
-
-
 def test_disabling_soft_feedback_hides_its_entropy_as_well_as_its_values():
     model, process = small_process(9)
     process.max_calls = 3
     with torch.no_grad():
-        model.actions.readout.output.weight.zero_()
-        model.actions.readout.output.bias.fill_(-1)
         process.step()
         prepared = process.prepare_call()
         process.apply_openings(prepared, soft_feedback=[False], retry_rows=[False])
@@ -646,7 +599,7 @@ def test_snapshot_load_retains_the_trained_blocks_and_initializes_only_the_added
         for name in block.mixer.new_parameter_names()
     )
     expected.add("keep.other_slots_query.weight")
-    expected.update(name for name in parameters if name.startswith(('level_clock.', 'actions.', 'revision.')))
+    expected.update(name for name in parameters if name.startswith(('level_clock.', 'revision.')))
     expected.update("denoiser.field_query." + name for name in model.denoiser.field_query.new_parameter_names())
     expected.update("same_entity_linker." + name for name in model.same_entity_linker.new_parameter_names())
     expected.update("count." + name for name in model.count.new_parameter_names())
@@ -692,3 +645,17 @@ def test_growing_the_warm_start_preserves_both_banks_on_three_real_documents(dty
             assert torch.equal(before, after)
         else:
             torch.testing.assert_close(before, after)
+
+
+@torch.no_grad()
+def test_populated_document_completes_on_ninth_call():
+    from dre.train.objective import _resized
+
+    _, process = small_process(23)
+    process.max_calls = 9
+    _resized(process, [1])
+    process._grow_decision_memory(1)
+    for call in range(1, 10):
+        process.step()
+        assert process.done == [call == 9]
+    assert process.exits == ["scheduled"]

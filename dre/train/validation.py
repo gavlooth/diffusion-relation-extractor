@@ -10,7 +10,7 @@ import time
 
 from dre.data.record import value_json
 from dre.extract.ontology import Ontology
-from dre.train.objective import training_call_limit
+from dre.head.rules import refinement_call_limit
 from dre.extract.run import cohort_sha256, load_cohort, trusted_scoring_facts
 
 # H169 took the first three report rows of H107's already ranked, token-checked decision set.
@@ -117,7 +117,7 @@ def refinement_metrics(documents):
 
 
 def validate(args, options, checkpoint, step, cohort, manifest, identity, stopped):
-    call_limit = training_call_limit(options)
+    call_limit = refinement_call_limit(options["max_calls"])
     started = time.monotonic()
     expected = identity["cohorts"][cohort]
     row = dict(step=step, cohort=cohort, cohort_sha256=expected["cohort_sha256"], cohort_documents=expected["documents"],

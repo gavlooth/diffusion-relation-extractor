@@ -117,7 +117,6 @@ class Trace:
             patch(draws_cuda, 'paths', self.cuda_paths)
         patch(update, 'batch_objective', self.attached)
         patch(objective.BatchObjective, 'flows', self.flows)
-        patch(objective, '_score_probe', self.action_probe)
 
     def relation_definitions(self, run, pool, tokens, ids, count):
         pooled = run(pool, tokens, ids, count)
@@ -135,9 +134,6 @@ class Trace:
         self.occurrences = dict(zip(process.seeds, self.order, strict=True))
         if len(self.occurrences) != process.rows:
             raise ValueError('draw keys must identify distinct rows within a physical batch')
-        for seed, row in zip(process.seeds, self.order, strict=True):
-            for i in range(1, process.model.config['guidance']['readout_trajectories']):
-                self.occurrences[reverse.random_key(seed, 'action sibling', i)] = row
         with self.scope('own'):
             for row, draw in enumerate(draws_):
                 self.row('corruption', process, row, call=0, draw=encoded(draw) | {'key': str(draw.key)})
@@ -159,10 +155,6 @@ class Trace:
 
     def clock(self, run, *args, **kwargs):
         with self.scope('clock'):
-            return run(*args, **kwargs)
-
-    def action_probe(self, run, *args, **kwargs):
-        with self.scope('action sibling'):
             return run(*args, **kwargs)
 
     def prepare(self, run, process, *args, **kwargs):

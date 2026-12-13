@@ -103,7 +103,7 @@ _NO_DECAY_NAME = re.compile(
     r"|\.embedding\.table\.weight$)")
 INTRINSIC_PARAMETERS = ("chain_circuit.initial", "chain_circuit.transition")
 #: Unclipped auxiliary heads trained at the network rate without weight decay.
-AUXILIARY_NETWORKS = ("count.", "same_entity_linker.", "actions.", "level_clock.", "revision.")
+AUXILIARY_NETWORKS = ("count.", "same_entity_linker.", "level_clock.", "revision.")
 
 
 def parameter_kinds(model) -> dict[str, str]:
@@ -113,7 +113,7 @@ def parameter_kinds(model) -> dict[str, str]:
     - `soft_mask`: S1's six Eq. (3) scalars and the soft-evidence strengths.
     - `gate`: the gate head and the per-edge gate residual.
     - `keep`: the keep network (gate head's rate, S2 Table 5, 10⁻³, no weight decay, outside the clip).
-    - `auxiliary`: the count network, the same-entity linker, the stop readout (`actions`), the
+    - `auxiliary`: the count network, the same-entity linker, the
       level clock and the revision scope network. Each learns only from its own label loss, without
       weight decay and outside the global clip, at the network rate: under the clip their moments
       fell below AdamW's epsilon and stopped learning, while at 10⁻³ with fresh moments one sparse

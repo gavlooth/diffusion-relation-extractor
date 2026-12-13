@@ -206,15 +206,15 @@ def test_feature_transforms_and_executed_newborn_interval():
     assert len(scalars) == 13 and scalars[11] == .5
 
 
-@pytest.mark.parametrize("at_cap", [False, True])
-def test_positive_count_reaches_the_circuit_before_stop(at_cap):
-    decision = OpeningDecision(3., 3, .5)
-    plan = slot_birth_plan(existing_slots=0, decision=decision, last=True, at_call_cap=at_cap)
-    assert plan.newborn_count == decision.openings
-    assert plan.last == plan.cap_terminal == at_cap
-    for existing, proposal in [(1, decision), (0, OpeningDecision(.1, 0, .5))]:
-        stopped = slot_birth_plan(existing_slots=existing, decision=proposal, last=True, at_call_cap=at_cap)
-        assert stopped.last and not stopped.cap_terminal and stopped.newborn_count == 0
+@pytest.mark.parametrize("existing, openings", [(0, 3), (1, 0), (1, 2), (0, 0)])
+def test_only_empty_inventory_can_finish_before_nine(existing, openings):
+    decision = OpeningDecision(float(openings), openings, .5)
+    for call in range(1, 10):
+        plan = slot_birth_plan(existing_slots=existing, decision=decision, call=call, max_calls=320)
+        assert plan.newborn_count == openings
+        assert plan.last == (call == 9 or existing == openings == 0)
+        assert not plan.cap_terminal
+
 
 
 def test_retry_requires_real_improvement():

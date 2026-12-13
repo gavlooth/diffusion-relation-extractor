@@ -8,7 +8,7 @@ Neither changes the last call's circuit revision, fresh draw or forced completio
 
 ## Inputs and outputs
 
-Each readout concatenates document memory, the normalised pools and raw scalars that
+The clock concatenates document memory, the normalised pools and raw scalars that
 start the document memory's current read (not the memory's own scalar lifts), the
 legal count distribution and its GELU projection. Memory, count law and projection
 are brought to unit RMS on their own so that no block's units set the scale of
@@ -17,7 +17,7 @@ observations alongside separate two-layer GELU lifts of related groups, 32
 channels for a group of one or two values and 48 for more, each at unit RMS.
 Level, log call, room and slot shares, eligible hidden and held field shares,
 missing-count zero mass, mean and variance, and log previous births, keeps and
-accepted revisions. Both readouts see how much the expected missing share
+accepted revisions. The clock sees how much the expected missing share
 and eligible hidden share fell on the previous call, and how much smaller
 each reduction was than the one before. Absent differences start at zero.
 New openings can increase hidden share, so these changes are evidence for
@@ -37,22 +37,15 @@ count finishes naturally. The test uses physical slots because a corrupted
 training row at call zero can already contain survivors. A slot predicting
 EMPTY also counts as occupied. The circuit still decides every fact.
 
-Once slots exist, the legal count mode supplies the proposed opening count.
-The [private stop GRU](../stop_gru_plan.md) reads the detached features above
-and the clock's hidden vector, proposed next level and its GELU projection.
-Its previous state, joined with the clock's read of the current call, queries
-valid slot memories; on the first call with slots the previous state has seen only
-the empty canvas. The same attention weights read field-law statistics, keep
-probabilities (the sigmoid of the keep logits, which reach about ±20) and
-decisions, revision probabilities, attempted fields and acceptance. The clock's
-read, the next-level lift and the pooled slot memories enter at unit RMS. The keep network separately attends to other
-slots of the same trajectory, excluding itself. Positive predicted benefit continues, including
-refinement with zero openings. Other scores finish. Only continuing rows
-advance private memory. A machine limit still forces completion.
+Once slots exist, each call opens the legal count mode, including on the
+terminal call. A zero mode leaves existing slots available for revision.
+The ninth call completes the document unless a smaller operational limit
+applies. Nine is the midpoint of the requested eight to ten calls. Training
+samples a prefix uniformly from zero through eight when all calls are available.
 
 ## Forward-equivalent clock
 
-Partial inventories supply neither label. The clock uses an ordinary successor's
+Partial inventories supply no clock label. The clock uses an ordinary successor's
 unresolved unsupplied gold fields under training's deterministic
 one-to-one placement. Missing facts contribute all five fields. Correct endpoint
 fields must share a legal paired mention alias; two incompatible aliases cannot
@@ -69,7 +62,22 @@ The label inverts the resulting piecewise quadratic unresolved share, projects
 the level into \((0,t)\), and trains the next/current ratio by mean squared
 error. It does not use F1 to assign a diffusion level (D4/D5).
 
-## Paired stop supervision
+## History — learned stopping before H194
+
+Once slots exist, the legal count mode supplies the proposed opening count.
+The [private stop GRU](../stop_gru_plan.md) reads the detached features above
+and the clock's hidden vector, proposed next level and its GELU projection.
+Its previous state, joined with the clock's read of the current call, queries
+valid slot memories; on the first call with slots the previous state has seen only
+the empty canvas. The same attention weights read field-law statistics, keep
+probabilities (the sigmoid of the keep logits, which reach about ±20) and
+decisions, revision probabilities, attempted fields and acceptance. The clock's
+read, the next-level lift and the pooled slot memories enter at unit RMS. The keep network separately attends to other
+slots of the same trajectory, excluding itself. Positive predicted benefit continues, including
+refinement with zero openings. Other scores finish. Only continuing rows
+advance private memory. A machine limit still forces completion.
+
+### Paired stop supervision
 
 Sample uniformly among reached populated calls with room for another call
 on the selected trajectory. Compare immediate finish and continuation at

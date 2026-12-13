@@ -10,7 +10,7 @@ For the whole model in one file, read [architecture](architecture.md). For the b
 | Encoder operators | [Grassmann](references/grassmann.md), [KronLSTM/HOLA](references/kron_hola.md), [wavelet](references/wavelet.md), [n-gram memory](references/lngram.md) |
 | Denoiser | [Call interface](references/head_core_in_python.md), [field query H174](references/field_query.md) |
 | Learned parts 1–2 | [Document memory, count law and openings](references/document_memory.md) |
-| Learned parts 3–4 | [Level clock and last-call choice](references/level_clock_and_stop.md) |
+| Refinement | [Learned level clock and nine-call schedule](references/level_clock_and_stop.md) |
 | Learned part 5 | [Held-value choice](references/held_value_choice.md) |
 | Mention groups | [Same-entity linker H176](references/linker_inputs.md) |
 | Exact circuit | [Circuit in Python](references/circuit_in_python.md); the superseded document-root circuit note is in [history](references/soft_diffusion.md#history-docs-references-joint-circuit-md) |

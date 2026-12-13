@@ -7,14 +7,14 @@ from test_batch import model, trainer
 
 
 def as_written_before_the_decision_group(snapshot):
-    """Regroup a snapshot as the earlier rule saved it: the stop readout, clock and revision
+    """Regroup a snapshot as the earlier rule saved it: the clock and revision
     networks in the clipped `network` group while `keep` and `count` stay unclipped. Every
     parameter gets distinct saved moments."""
     groups = snapshot["neural_optimizer"]["param_groups"]
     names = snapshot["neural_parameter_names"]
     auxiliary = next(group for group in groups if group["kind"] == "auxiliary")
     network = next(group for group in groups if group["kind"] == "network")
-    moved = ("actions.", "level_clock.", "revision.")
+    moved = ("level_clock.", "revision.")
     kept_names, kept_params = [], []
     for name, index in zip(names["auxiliary"], auxiliary["params"], strict=True):
         if name.startswith(moved):
@@ -42,7 +42,7 @@ def test_decision_networks_leave_the_clip_with_fresh_moments_and_the_keep_networ
     source, target = trainer(model(), own=0), trainer(model(), own=0)
     old, indices = as_written_before_the_decision_group(source.snapshot({"loader": "old"}))
     assert target.restore(old) == {"loader": "old"}
-    moved = ("actions.", "level_clock.", "revision.")
+    moved = ("level_clock.", "revision.")
     for name, parameter in target.model.named_parameters():
         if name.startswith(moved):
             assert parameter not in target.neural.state, name
@@ -54,7 +54,7 @@ def test_decision_networks_leave_the_clip_with_fresh_moments_and_the_keep_networ
     assert groups["keep"]["clipped"] is False and groups["keep"]["weight_decay"] == 0.0
     assert groups["network"]["clipped"] is True
     migration = target.checkpoint_upgrade
-    assert "actions.readout.output.weight" in migration["adamw"]["moments_reset"]
+    assert "level_clock.readout.output.weight" in migration["adamw"]["moments_reset"]
     assert not any(name.startswith("keep.") for name in migration["adamw"]["moments_reset"])
     assert "left the global gradient clip" in migration["reset_reason"]
     assert migration["circuit"] == {"completed": "retained", "pending": "retained"}
@@ -86,24 +86,18 @@ def replace_tensors(snapshot, removed, added):
 
 
 def written_by_unnormalised_readouts(source):
-    """A snapshot in the `ec16185c` layout: one-layer scalar lifts and a one-layer next-level lift
-    of other widths, a slot query reading only the previous state, wider input matrices with random
-    new columns, revision lifts of other widths and a revision readout repeating its raw content."""
+    """Recreate the clock and revision inputs in an ec16185c checkpoint."""
     snapshot = source.snapshot({"loader": "old"})
     tensors = snapshot["model"]
     found = source.model
-    width = found.document_memory.width
-    old = {"actions.readout.slot_query.weight": tensors["actions.readout.slot_query.weight"][:, :width] + 1,
-           "actions.readout.next_level_lift.weight": torch.randn(width, 1),
-           "actions.readout.next_level_lift.bias": torch.randn(width)}
-    for prefix, readout in (("level_clock.readout.", found.level_clock.readout), ("actions.readout.", found.actions.readout)):
-        for i, group in enumerate(readout.scalar_groups):
-            size = group[0].in_features
-            old[f"{prefix}scalar_groups.{i}.weight"] = torch.randn(size + 5, size)
-            old[f"{prefix}scalar_groups.{i}.bias"] = torch.randn(size + 5)
-    for name in ("level_clock.readout.first.weight", "actions.readout.recurrent.weight_ih"):
-        rows, columns = tensors[name].shape
-        old[name] = torch.randn(rows, columns + 7)
+    old = {}
+    for i, group in enumerate(found.level_clock.readout.scalar_groups):
+        size = group[0].in_features
+        old[f"level_clock.readout.scalar_groups.{i}.weight"] = torch.randn(size + 5, size)
+        old[f"level_clock.readout.scalar_groups.{i}.bias"] = torch.randn(size + 5)
+    name = "level_clock.readout.first.weight"
+    rows, columns = tensors[name].shape
+    old[name] = torch.randn(rows, columns + 7)
     revision = found.revision
     old_lifts = 0
     for i, layer in enumerate(revision.widen):
@@ -131,13 +125,10 @@ def test_ec16185c_checkpoint_keeps_document_memory_columns_and_restarts_the_lift
     target.restore(old)
     width = target.model.document_memory.width
     parameters = dict(target.model.named_parameters())
-    query = parameters["actions.readout.slot_query.weight"]
-    assert torch.equal(query[:, :width], saved["actions.readout.slot_query.weight"])
-    assert query[:, width:].eq(0).all()
-    for name in ("level_clock.readout.first.weight", "actions.readout.recurrent.weight_ih"):
-        assert parameters[name].shape != saved[name].shape
-        assert torch.equal(parameters[name][:, :width], saved[name][:, :width])
-        assert parameters[name][:, width:].eq(0).all()
+    name = "level_clock.readout.first.weight"
+    assert parameters[name].shape != saved[name].shape
+    assert torch.equal(parameters[name][:, :width], saved[name][:, :width])
+    assert parameters[name][:, width:].eq(0).all()
     revision = parameters["revision.first.weight"]
     assert torch.equal(revision[:, :carried], revision_first[:, :carried])
     assert revision[:, carried:revision.shape[1] - scalars].eq(0).all()
@@ -148,13 +139,10 @@ def test_ec16185c_checkpoint_keeps_document_memory_columns_and_restarts_the_lift
             assert torch.equal(parameter, seeded[name]), name
             assert parameter not in target.neural.state
     migration = target.checkpoint_upgrade
-    assert "actions.readout.next_level_lift.weight" in migration["retired"]
     assert "level_clock.readout.scalar_groups.0.weight" in migration["retired"]
-    for name in ("actions.readout.slot_query.weight", "level_clock.readout.first.weight",
-                 "actions.readout.recurrent.weight_ih", "revision.first.weight", "revision.widen.0.0.weight"):
+    for name in ("level_clock.readout.first.weight", "revision.first.weight", "revision.widen.0.0.weight"):
         assert name in migration["warm_started"] and parameters[name] not in target.neural.state
     assert "narrower two-layer scalar lifts" in migration["reset_reason"]
-    assert "private recurrent" not in migration["reset_reason"]
     for name, parameter in parameters.items():
         if name not in migration["fresh"]:
             assert torch.equal(parameter, saved[name]), name

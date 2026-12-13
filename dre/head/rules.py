@@ -17,9 +17,15 @@ class OpeningDecision:
     next_level: float
 
 
-def can_finish_now(existing_slots: int, decision: OpeningDecision) -> bool:
-    """A positive count needs slots before the circuit can choose facts or EMPTY."""
-    return existing_slots > 0 or decision.openings == 0
+# Nine calls center the requested eight-to-ten computation budget.
+REFINEMENT_CALLS = 9
+
+
+def refinement_call_limit(max_calls):
+    if type(max_calls) is not int or max_calls < 1:
+        raise ValueError("max_calls must be a positive integer")
+    return min(REFINEMENT_CALLS, max_calls)
+
 
 
 @dataclass(frozen=True)
@@ -31,11 +37,12 @@ class SlotBirthPlan:
     cap_terminal: bool
 
 
-def slot_birth_plan(*, existing_slots: int, decision: OpeningDecision, last: bool, at_call_cap: bool) -> SlotBirthPlan:
-    # Natural final calls open nothing. A ceiling call uses the learned ordinary count.
-    finish = last and can_finish_now(existing_slots, decision)
-    return SlotBirthPlan(existing_slots, 0 if finish else decision.openings, decision.next_level,
-                         finish or at_call_cap, at_call_cap and not finish)
+def slot_birth_plan(*, existing_slots: int, decision: OpeningDecision, call: int, max_calls: int) -> SlotBirthPlan:
+    # Final openings receive their circuit draw before completion.
+    empty = existing_slots == 0 and decision.openings == 0
+    limited = call >= max_calls and call < REFINEMENT_CALLS and not empty
+    return SlotBirthPlan(existing_slots, decision.openings, decision.next_level,
+                         empty or limited or call >= REFINEMENT_CALLS, limited)
 
 
 @dataclass(frozen=True)
