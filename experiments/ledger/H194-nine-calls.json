@@ -32,7 +32,7 @@
         "path": "/home/christos/dre-scratch/port/h194/expanded.json"
       },
       "differs": [
-        "model"
+        "evaluator"
       ]
     }
   ],
