@@ -118,6 +118,48 @@ def cohort_sha256(rows: list[dict]) -> str:
     return _sha256(value_json(rows).encode("utf-8"))
 
 
+class RejectedCohortRecords(ValueError):
+    """Frozen cohort records that fail one validation step, all of them, each with its identity and reason.
+
+    A frozen cohort is evaluated whole or not at all: skipping a record would change the benchmark
+    and replacing one is not permitted, so the run stops here, before any extraction.
+    """
+
+    def __init__(self, step: str, rejected: list[dict]):
+        self.step, self.rejected = step, rejected
+        super().__init__(f"{len(rejected)} frozen cohort record(s) failed {step}; no record is skipped or replaced: "
+                         + json.dumps(rejected, ensure_ascii=False))
+
+
+def _check_each_record(step: str, rows: list[dict], items: list, check) -> list:
+    """`check` of every item, or RejectedCohortRecords naming each cohort row whose check raised ValueError.
+
+    Only ValueError, which the record validators raise, is attributed to a record; any other
+    error is not about the input and propagates unchanged.
+    """
+    results, rejected = [], []
+    for position, (row, item) in enumerate(zip(rows, items, strict=True)):
+        try:
+            results.append(check(item))
+        except ValueError as error:
+            rejected.append(dict(step=step, cohort_row=position, id=row["id"], source=row["source"],
+                                 language=row["language"], line_sha256=row["line_sha256"], reason=str(error)))
+    if rejected:
+        raise RejectedCohortRecords(step, rejected)
+    return results
+
+
+def prepare_cohort(preparer, rows: list[dict], lines: list[bytes]) -> list:
+    """Every cohort document prepared for the encoder, or RejectedCohortRecords naming each that cannot be."""
+    def prepare(line):
+        document = preparer.prepare(line)
+        if document is None:
+            raise ValueError(f"more tokens than the encoder's capacity of {preparer.max_tokens}")
+        return document
+
+    return _check_each_record("document preparation", rows, lines, prepare)
+
+
 def load_cohort(path: Path | bytes, documents: int | None = None) -> tuple[list[dict], list[bytes], dict]:
     """The records of a frozen cohort file in its order, their lines, and the report's `cohort` (`frozen_cohort`).
 
@@ -159,7 +201,7 @@ def load_cohort(path: Path | bytes, documents: int | None = None) -> tuple[list[
         if row["id"] not in found:
             raise ValueError(f"missing frozen cohort record {row['id']}")
     lines = [found[row["id"]] for row in rows]
-    records = [parse_record(line) for line in lines]
+    records = _check_each_record("record parsing", rows, lines, parse_record)
     rows = [dict(row, record_sha256=record_sha256(record)) for row, record in zip(rows, records)]
     report = dict(name=COHORT_FORMAT, seed=COHORT_SEED, sha256=cohort_sha256(rows),
                   manifest_sha256=_sha256(data), manifest=manifest, records=rows, split="validation", record_rows=len(rows),
@@ -887,7 +929,8 @@ def run(options) -> tuple[dict, dict]:
     limits = _limits(config)
     records, lines, cohort = load_cohort(options.cohort, options.documents)
     trusted = load_trusted(options.trusted_inventory, options.trusted_inventory_sha256, ontology)
-    scoring_facts = [trusted_scoring_facts(record, trusted, ontology) for record in records]
+    scoring_facts = _check_each_record("the trusted inventory check", cohort["records"], records,
+                                       lambda record: trusted_scoring_facts(record, trusted, ontology))
     deadlines = json.loads(options.deadlines.read_text()) if options.deadlines else None
     measure = options.gold_likelihood == "on" and options.recorded_input is None
     unavailable = {
@@ -940,6 +983,10 @@ def run(options) -> tuple[dict, dict]:
         from dre.head.rules import RetryCounts
 
         torch.set_num_threads(options.threads)
+        labels = {alias: index for aliases in ontology.schemas.values() for alias, index in aliases.items()}
+        preparer = DocumentPreparer(tokenizer, labels, config["encoder"]["max_tokens"], trusted, "scoring")
+        # Before the model is loaded, so a cohort that cannot run costs no model load.
+        prepared = prepare_cohort(preparer, cohort["records"], lines)
         if torch.device(options.device).type == "cuda" and options.memory_fraction is not None:
             torch.cuda.set_per_process_memory_fraction(options.memory_fraction, torch.device(options.device).index)
         weights = options.checkpoint or options.weights or options.bundle / "weights.safetensors"
@@ -957,14 +1004,6 @@ def run(options) -> tuple[dict, dict]:
         if options.silence:
             for kind in options.silence:
                 model.encoder.backbone.silence(OperatorKind(kind))
-        labels = {alias: index for aliases in ontology.schemas.values() for alias, index in aliases.items()}
-        preparer = DocumentPreparer(tokenizer, labels, config["encoder"]["max_tokens"], trusted, "scoring")
-        prepared = []
-        for record, line in zip(records, lines):
-            document = preparer.prepare(line)
-            if document is None:
-                raise ValueError(f"frozen cohort record exceeds encoder capacity: {record['id']}; no replacement permitted")
-            prepared.append(document)
         engine_options = dict(max_slots=options.max_slots, max_calls=call_limit, seed=config["train"]["sampling_seed"])
         engine_options["max_padded_tokens"] = (options.max_padded_tokens or
                                                packing.get("max_padded_tokens", model.encoder.max_tokens))
