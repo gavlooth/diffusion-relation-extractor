@@ -1,0 +1,56 @@
+{
+  "id": "H200-softmask-none-byte-consistency",
+  "created": "2026-12-14T17:44:00.000Z",
+  "status": "registered",
+  "claim": "Including positive NONE mass in `SoftMask.byte[..., 0]` across both `[B,Q,4,T,C]` and `[B,Q,4,T+1,C]` input paths and scaling `none_mass` by `positive_log.exp()` for keyed ends (`1::2`) on the `T` input path aligns `SoftMask.from_marginals` (`dre/head/state.py:198-245`) with `FieldState.revealed_inputs` (`dre/head/state.py:334-385`) and S1/D3 single-embedding expectations while preserving source-token `endpoint_interactions` and D11 pointer coupling.",
+  "mechanism": "On f2117e42, `FieldState.revealed_inputs` (`dre/head/state.py:354-358`) encodes exact revealed positive `NONE` (`values == counts`) with `endpoint_token[..., tokens] = 1`, `endpoint_byte[..., 0] = 1`, `inactive = 0`, and `endpoint_interactions = 0`, so `FieldQuery.field_embeddings` (`dre/head/field_query.py:152-168`) embeds revealed `NONE` as `source_values[:, tokens] + offsets[0]`. By contrast, `SoftMask.from_marginals` (`dre/head/state.py:209-225`) inherited a Rust warm-start discrepancy (`docs/references/head_core_in_python.md:57`): (1) line 218 computes `byte = probability[..., :tokens, :].sum(-2)`, excluding the virtual `NONE` position (`tokens`) from `byte[..., 0]` on both `T+1` (production `ModelCall.field_laws`, `dre/model.py:147-161`) and `T` input paths, so 100% soft `NONE` produces `byte = [0, ...]` and shifts `FieldQuery.field_embeddings` by `-lam * offsets[0]` relative to `(1 - lam) * pointer_masks[field] + lam * (source_values[:, tokens] + offsets[0])` (differing from revealed `NONE` by `offsets[0]` at `lam = 1`, verified deterministically on DGX, violating S1/D3); (2) on the `T` input path (`dre/head/state.py:215-217`), when `positive_log is not None` (keyed-end conditional law where `canonical_log[..., 1::2, :]` holds `log P(end | positive)`, `dre/model.py:135-137`, `dre/head/state.py:231-236`), `none_mass = canonical_log.gather(-1, counts).exp().masked_fill(~valid.unsqueeze(-1), 0.)` omits the `positive_log.exp()` multiplier applied to `probability[..., 1::2, :, :]` at line 211, causing `T` and `T+1` paths to disagree and `token.sum(-1) + inactive` to exceed `1.0` (`1.42` vs `1.0` in deterministic probe with `P(pos)=0.4, P(NONE|pos)=0.7`). Fix (zero new parameters, zero hand-set constants, preserves D1-D11 unchanged and strengthens D3/D11 consistency): in `dre/head/state.py:202-218`, (a) detach `positive_log` when not `None` alongside `relation_log`, `alias_log`, and `canonical_log`; (b) after multiplying `probability[..., 1::2, :, :]` by `positive_log.exp()`, zero `probability` on `~valid` (`probability.masked_fill_(~valid[..., None, None], 0.)`) so padding slots carry exact zeros in `token`, `byte`, and `endpoint_interactions` across both `T` and `T+1` paths; (c) when `token.shape[-1] == tokens`, compute `none_mass = canonical_log.gather(-1, counts).exp()`, multiply `none_mass[..., 1::2, :]` by `positive_log.exp()[..., None, None]` when `positive_log is not None`, then mask `~valid.unsqueeze(-1)` to `0.` before concatenating `token = torch.cat((token, none_mass), -1)`; (d) add `token[..., tokens]` in-place into `byte[..., 0]` (`byte = probability[..., :tokens, :].sum(-2); byte[..., 0] += token[..., tokens]`) so `byte.sum(-1) == token.sum(-1)` on every slot (`== 1 - inactive` on valid slots, `== 0` on padding slots) and 100% soft `NONE` gives the exact D3 mixture `(1 - lam) * pointer_masks[field] + lam * (source_values[:, tokens] + offsets[0])` (matching revealed `NONE` identically at `lam = 1`); (e) keep `alias_probability = probability[..., :tokens, :]` unchanged (`dre/head/state.py:222-225`) so `endpoint_interactions` stays zero for `NONE`, matching `FieldState.revealed_inputs` (`dre/head/state.py:358`); (f) update `docs/references/head_core_in_python.md:57` preserving the historical Rust warm-start fact while recording the H200 S1/D3 alignment. Add unit tests in `tests/dre/head/test_core.py` covering `T` vs `T+1` parity, `NONE` byte-0 consistency with `revealed_inputs` and `FieldQuery.field_embeddings` (at `lam = 1` and general `lam`), keyed-end `positive_log` scaling (including `positive_log = -inf`), `endpoint_interactions == 0` for `NONE`, and `~valid` padding-slot zeroing.",
+  "cost_first": "Test 0 runs remote CPU unit tests (`tests/dre/head/test_core.py`, `tests/dre/head/test_field_query.py`, `tests/dre/head/test_field_query_reference.py`, `tests/dre/extract/test_reverse.py`, `tests/dre/train/test_batch.py`, `tests/dre/train/test_objective.py`) and a deterministic forward/parity probe verifying negligible overhead (zero new parameters, zero extra tensor allocation for in-place `byte[..., 0] += token[..., tokens]` and `probability.masked_fill_`), exact `T == T+1` parity with and without `positive_log` across valid and padding slots, exact `FieldQuery.field_embeddings` D3 mixture equality (`lam * offsets[0]` shift and exact equality with revealed `NONE` at `lam = 1`), `byte.sum(-1) == token.sum(-1)` on all slots (`== 1 - inactive` on valid slots, `== 0` on padding slots), finite zero outputs at `positive_log = -inf`, and unchanged `endpoint_interactions` and D11 keyed-end semantics. Before any live training rollout, run hardest-batch replay parity per AGENTS.md.",
+  "design": "Tier 1 / Test 0 deterministic parity and unit-test verification on `dgx-christos`; any downstream live deployment follows queue orchestration and judges on multi-checkpoint 15-document full validation F1, D9 paired_first_last and paired_settled_terminal metrics, and `rematched_gold_log_p`.",
+  "interpretation": "Repairs the documented Rust-port S1/D3 discrepancy (`head_core_in_python.md:57`) and the `T`-path keyed-end `positive_log` scaling bug with negligible compute cost. Note that in live extraction (`positive` facts), `NONE` mass is nonzero mainly when an endpoint is uncertain or absent, so any live-checkpoint shift before retraining is expected to be small and requires multi-checkpoint evaluation after training adaptation.",
+  "confounders": [
+    "Existing trained `FieldQuery` weights in `latest.pt` were trained under the legacy Rust convention (`soft.byte[..., 0]` omitting `NONE` mass); immediate zero-retrain extraction on a checkpoint with nonzero soft `NONE` mass may shift slightly before weights adapt.",
+    "15-document full validation has ~+-2.8 pp single-checkpoint F1 swing (experiments/README.md Rules 1, 2)."
+  ],
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "recall",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 10,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h200/control.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h200/treatment.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification critic (f8f16cb7-da7b-44fe-8954-b9d38a06c0bb) verified D1-D11, S1/D3 consistency, keyed-end positive_log scaling, T vs T+1 parity, padding-slot masking, endpoint_interactions=0 for NONE, D11 pointer coupling, and all cited file paths/lines. Required 3 edits before commit, all incorporated: (1) detach positive_log, mask probability on ~valid after positive_log scaling, and mask none_mass on ~valid after positive_log scaling so T==T+1 and byte.sum(-1)==token.sum(-1) hold on padding slots too (and 1-inactive on valid slots); (2) clarify FieldQuery.field_embeddings equality at lam=1 (lam*offsets[0] shift for general lam) vs FieldQuery.forward plain scalars; (3) note zero extra allocation for in-place byte[..., 0] update and preserve historical Rust fact in docs/references/head_core_in_python.md:57."
+  },
+  "decision": null
+}
