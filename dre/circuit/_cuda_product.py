@@ -178,6 +178,7 @@ class FinishProduct(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b, a_top, b_top, mass, limit_per_value):
+        a_top, b_top, mass = a_top.contiguous(), b_top.contiguous(), mass.contiguous()
         out = torch.empty_like(mass)
         batches, rows, columns = mass.shape
         if mass.numel():
@@ -278,6 +279,7 @@ class GatedSum(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, partial, gates, backward_edge):
+        partial = partial.contiguous()
         _, rows, states = partial.shape
         weights = torch.empty_like(partial)
         shift = partial.new_empty((rows, states))

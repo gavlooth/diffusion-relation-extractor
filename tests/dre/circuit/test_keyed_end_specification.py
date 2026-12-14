@@ -502,3 +502,24 @@ def test_keyed_end_plain_neutral_preserves_impossible_states_and_points_ignores_
     # Key 2 is the final boundary of toy() (no end alias > 2 exists, so its normaliser is -inf).
     mass = keyed.leaves([(0, 0, 0, 2, PLAIN)])
     assert mass.isneginf().all()
+    assert keyed.aliases([], torch.empty(0, m.states, dtype=torch.float64)).shape == (0, m.tokens, m.bytes)
+
+
+def test_keyed_end_sparse_tiling_matches_untiled_values_and_gradients():
+    m = toy()
+    m.byte_query.requires_grad_()
+    m.intervals.requires_grad_()
+    m.tables[2].requires_grad_()
+    c = at(relation=1, subject_start=m.aliases(0), object_start=(m.none,))
+    target = at(subject_end=Values((0, 1)))
+    inputs = (m.byte_query, m.intervals, m.tables[2])
+    untiled = keyed_call(m)
+    untiled_loss = untiled.event_nll([target], [c])[0]
+    untiled_grads = torch.autograd.grad(untiled_loss, inputs)
+    tiled = keyed_call(m)
+    tiled.program_workspace_bytes = 1  # forces 1 point per checkpointed sparse chunk
+    tiled_loss = tiled.event_nll([target], [c])[0]
+    tiled_grads = torch.autograd.grad(tiled_loss, inputs)
+    torch.testing.assert_close(tiled_loss, untiled_loss, atol=1e-12, rtol=0)
+    for found, wanted in zip(tiled_grads, untiled_grads, strict=True):
+        torch.testing.assert_close(found, wanted, atol=1e-12, rtol=0)

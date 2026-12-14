@@ -300,17 +300,17 @@ class ChainCall:
                         if v > classes - (1 if field == RELATION else 0):
                             raise ValueError("field value outside its support")
                         if v < classes:
-                            if v < -classes:
+                            if v < 0:
                                 raise IndexError("field value outside its support")
-                            rows.append((d * slots + q, v % classes))
+                            rows.append((d * slots + q, v))
                 elif isinstance(value, Points):
                     if field == RELATION:
                         raise ValueError("relation evidence uses relation class values")
                     rows.append((d * slots + q, classes))
                     for point in value.points:
-                        if not -classes <= point.token < classes:
+                        if not 0 <= point.token < classes:
                             raise IndexError("field value outside its support")
-                        rows.append((d * slots + q, point.token % classes))
+                        rows.append((d * slots + q, point.token))
         revealed = torch.zeros(documents * slots, dtype=torch.bool, device=self.device)
         allowed = torch.zeros(documents * slots, classes + 1, dtype=torch.bool, device=self.device)
         if rows:

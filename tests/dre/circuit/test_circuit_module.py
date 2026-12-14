@@ -172,6 +172,28 @@ def test_zero_slot_and_zero_query_calls_do_not_fail():
         assert call.initial_gates.eq(0).all()
 
 
+def test_negative_field_indices_are_rejected_and_empty_categorical_returns_minus_one():
+    from dre.circuit.draws import categorical
+
+    module = circuit()
+    generator = torch.Generator().manual_seed(11)
+    tokens = 3
+    heads, values, hidden = heads_for(1, 1, tokens, generator)
+    documents = [ChainDocument(0, 0, tokens, (0,))]
+    call = module.call(heads, values, outside_bytes(tokens).unsqueeze(0), documents, hidden,
+                       alias_map(documents, tokens + 1))
+    bad_value = ChainEvidence.hidden(1)
+    bad_value.fields[0][0] = Values((-1,))
+    with pytest.raises(IndexError, match="outside its support"):
+        call.field_masks([bad_value], 0)
+    bad_point = ChainEvidence.hidden(1)
+    bad_point.fields[0][1] = Points((Point(-1, 0),))
+    with pytest.raises(IndexError, match="outside its support"):
+        call.field_masks([bad_point], 1)
+    picked = categorical(torch.empty(2, 0), torch.tensor([0.2, 0.8]))
+    assert torch.equal(picked, torch.tensor([-1, -1]))
+
+
 @pytest.mark.reference(archive=True)
 def test_snapshot_12400_loads_by_name_with_every_shape_checked():
     from dre.testing.reference import weights

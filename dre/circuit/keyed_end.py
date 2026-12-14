@@ -326,16 +326,16 @@ class KeyedEnds:
             return fn(*args)
         return checkpoint(fn, *args, use_reentrant=False, preserve_rng_state=False)
 
-    def _sparse(self, requests, inputs):
+    def _sparse_point_budget(self):
         call = self.call
-        points = [(row, t, b) for row, aliases in enumerate(inputs) for t, b in aliases
-                  if 0 <= t < call.classes(2) and 0 <= b < call.byte_source.shape[-1]]
-        if not points:
-            return call.gates.new_full((len(inputs), call.states), NEG_INF)
-        row, t, b = self._requests(points)
-        d, q, role, key = (x[row] for x in self._requests(requests))
+        # Each sparse point builds a [states] logit row and a [classes] byte-law row plus indices.
+        row = (4 * call.states + 4 * call.byte_source.shape[-1]) * call.gates.element_size() + 32
+        return max(1, call.program_workspace() // row)
+
+    def _sparse_chunk(self, d_all, q_all, role_all, key_all, row, t, b, outputs):
+        d, q, role, key = d_all[row], q_all[row], role_all[row], key_all[row]
         none, first, valid = self._geometry(d, key)
-        alias = call.canonical_alias[d, t, b]
+        alias = self.call.canonical_alias[d, t, b]
         law = self._byte_rows(d, q, role, t).gather(-1, b[:, None]).squeeze(-1)
         base = take_rows(self.potential, d, role, q, t) + self._score(d, q, role, first, t - (b == 0).long()) + law
         base = base.masked_fill(~valid | (alias <= key) | (alias >= self.none[d]), NEG_INF)
@@ -343,7 +343,25 @@ class KeyedEnds:
         logits = base[:, None] + take_rows(self.table, self._table_documents(d), role, t)
         none_mass = self._tilted(torch.zeros_like(base), d, q, role, key, alias)
         logits = torch.where((none & (alias == self.none[d]))[:, None], none_mass[:, None], logits)
-        return scatter_log_sum(logits, row, len(inputs))
+        return scatter_log_sum(logits, row, outputs)
+
+    def _sparse(self, requests, inputs):
+        call = self.call
+        points = [(row, t, b) for row, aliases in enumerate(inputs) for t, b in aliases
+                  if 0 <= t < call.classes(2) and 0 <= b < call.byte_source.shape[-1]]
+        if not points:
+            return call.gates.new_full((len(inputs), call.states), NEG_INF)
+        request_tensors = self._requests(requests)
+        if torch.is_grad_enabled():
+            # Caching within checkpoint's callable would change the recomputation graph.
+            _ = self.potential, self.table, self.first
+        budget = self._sparse_point_budget()
+        total = None
+        for start in range(0, len(points), budget):
+            chunk = self._requests(points[start:start + budget])
+            part = self._recompute(self._sparse_chunk, *request_tensors, *chunk, len(inputs))
+            total = part if total is None else log_add(total, part)
+        return total
 
     def _dense_numerators(self, d, q, role, key, specs):
         base = self._weights(d, q, role, key)
@@ -397,6 +415,8 @@ class KeyedEnds:
 
     def aliases(self, requests, outside, *, retain=True):
         """Alias log masses with weighted outside end states, in request order."""
+        if not requests:
+            return self.call.gates.new_empty((0, self.call.classes(2), self.call.byte_source.shape[-1]))
         keys = [request[:4] for request in requests]
         if not retain:
             transient = set(keys) - self.normalisers.keys()

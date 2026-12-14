@@ -30,6 +30,8 @@ def categorical(weights, uniforms):
     if weights.is_cuda:
         from dre.circuit import draws_cuda
         return draws_cuda.categorical(weights, uniforms)
+    if weights.shape[-1] == 0:
+        return torch.full(weights.shape[:-1], -1, dtype=torch.long, device=weights.device)
     weights = weights.double()
     total = torch.logsumexp(weights, -1)
     valid = torch.isfinite(total)
