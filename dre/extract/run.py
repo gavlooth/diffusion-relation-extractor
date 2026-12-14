@@ -9,7 +9,7 @@ slots (`settled_steps`, `paired_settled_terminal`).
 
     python -m dre.extract.run --bundle SNAPSHOT --weights WEIGHTS.safetensors --output REPORT.json \
         --split validation --documents 3 --cohort COHORT.json --trusted-inventory FACTS.json \
-        --trusted-inventory-sha256 HASH --modes proposed --max-slots 256 --max-calls 320 \
+        --trusted-inventory-sha256 HASH --modes proposed --max-slots 256 --max-calls 9 \
         --max-padded-tokens 8192 --threads 1 --gold-likelihood on
 
 `--recorded-input DIR` reads a recorded run instead of running the model: `DIR/events.jsonl` (each
@@ -41,6 +41,7 @@ from dre.extract.readout import (COUNT_FIELDS, METRICS, Fact, Grouping, Readout,
                                  f1, gold_call, lost_facts, make_output, matched_volume, metric_sums, metrics,
                                  metrics_of_sums, new_step, output_tuples, paired_gold_sums, readout, recorded_output, reference_facts,
                                  score, step_report, step_summary)
+from dre.head.rules import REFINEMENT_CALLS, refinement_call_limit
 
 COHORT_FORMAT = "diffusion-step0-cohort-v1"
 #: `COHORT_SEED` of `rust/src/eval/modes.rs`: an identifier the report carries, not a model quantity.
@@ -799,7 +800,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--split", choices=("validation",), default="validation")
     p.add_argument("--documents", type=int, help="must equal the cohort's number of records")
     p.add_argument("--max-slots", type=int, required=True, help="most slots of a trajectory (operational limit)")
-    p.add_argument("--max-calls", type=int, required=True, help="most calls of a trajectory (operational limit)")
+    p.add_argument("--max-calls", type=int, required=True,
+                   help=f"most calls of a trajectory, up to the {REFINEMENT_CALLS}-call refinement schedule")
     p.add_argument("--max-padded-tokens", type=int,
                    help="maximum padded source tokens across trajectory rows in a batch")
     p.add_argument("--threads", type=int, default=4, help="CPU threads of PyTorch")
@@ -846,6 +848,7 @@ def _limits(config: dict) -> SolverLimits:
 def run(options) -> tuple[dict, dict]:
     if options.max_slots <= 0 or options.max_calls <= 0 or options.threads <= 0:
         raise ValueError("--max-slots, --max-calls and --threads must be positive")
+    call_limit = refinement_call_limit(options.max_calls) if options.recorded_input is None else options.max_calls
     if options.max_padded_tokens is not None and options.max_padded_tokens <= 0:
         raise ValueError("--max-padded-tokens must be positive")
     if options.bootstrap < LEAST_BOOTSTRAP_SAMPLES:
@@ -951,7 +954,7 @@ def run(options) -> tuple[dict, dict]:
             if document is None:
                 raise ValueError(f"frozen cohort record exceeds encoder capacity: {record['id']}; no replacement permitted")
             prepared.append(document)
-        engine_options = dict(max_slots=options.max_slots, max_calls=options.max_calls, seed=config["train"]["sampling_seed"])
+        engine_options = dict(max_slots=options.max_slots, max_calls=call_limit, seed=config["train"]["sampling_seed"])
         engine_options["max_padded_tokens"] = (options.max_padded_tokens or
                                                packing.get("max_padded_tokens", model.encoder.max_tokens))
         if "max_padded_slots" in packing:
@@ -1028,9 +1031,9 @@ def run(options) -> tuple[dict, dict]:
         trusted_inventory_sha256=options.trusted_inventory_sha256,
         deadlines=str(options.deadlines) if options.deadlines else None, gold_likelihood=gold_text,
         deadline_ns_by_record={key: round(value * 1e6) for key, value in sorted(deadlines.items())} if deadlines else None,
-        max_calls=options.max_calls, memory=_memory(**peaks),
+        max_calls=call_limit, memory=_memory(**peaks),
         query_policy=dict(canvas="adaptive slot births from zero; local EMPTY", max_slots=options.max_slots,
-                          max_calls=options.max_calls),
+                          max_calls=call_limit),
         cohort=cohort, modes=modes,
         provided_inference=dict(kind="same_adaptive_extraction_with_supplied_entity_inventory", calibration="not applied"),
         bootstrap=dict(unit="canonical record hash clusters preserving repeated referee row exposures",
