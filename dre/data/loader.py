@@ -274,8 +274,9 @@ class Loader:
                    if shard["source"] == source)
 
     def complete_document_probability(self) -> float:
-        """Expected fraction of drawn training documents that are completely labelled, derived from
-        the loader's shard counts and trusted inventory (no hand-set constant)."""
+        """Expected fraction of drawn training tokens belonging to completely labelled documents,
+        derived from the loader's token-share sampling measure and trusted inventory (no hand-set
+        constant; H197 aligns Horvitz-Thompson inclusion probability with Loader's token quotas)."""
         trusted = self.preparer.trusted
         if trusted is None:
             return 0.0
@@ -283,18 +284,18 @@ class Loader:
         if not trusted_counts:
             return 0.0
         records_by_source: dict[str, int] = {}
-        drawn_by_source: dict[str, int] = {}
+        tokens_by_source: dict[str, int] = {}
         for shard, position in zip(self.state["shards"], self.state["positions"], strict=True):
             source = shard["source"]
             records_by_source[source] = records_by_source.get(source, 0) + shard["records"]
-            drawn_by_source[source] = drawn_by_source.get(source, 0) + position["documents"]
+            tokens_by_source[source] = tokens_by_source.get(source, 0) + position.get("tokens", 0)
         complete_share = {
             source: min(1.0, trusted_counts.get(source, 0) / total)
             for source, total in records_by_source.items() if total > 0
         }
-        total_drawn = sum(drawn_by_source.values())
-        if total_drawn > 0:
-            return sum(drawn_by_source.get(source, 0) * share for source, share in complete_share.items()) / total_drawn
+        total_tokens = sum(tokens_by_source.values())
+        if total_tokens > 0:
+            return sum(tokens_by_source.get(source, 0) * share for source, share in complete_share.items()) / total_tokens
         active_weight = sum(weight for source, weight in SOURCES if source in complete_share)
         if active_weight <= 0.0:
             return 0.0

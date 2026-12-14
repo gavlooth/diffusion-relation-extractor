@@ -702,7 +702,7 @@ def test_parameter_groups_follow_the_rust_rules():
     assert "intrinsic" not in groups
     assert {kind: (group["weight_decay"], group["clipped"]) for kind, group in groups.items()} == {
         "network": (0.05, True), "no_decay": (0.0, True), "soft_mask": (0.0, False), "gate": (0.0, False),
-        "keep": (0.0, False), "auxiliary": (0.0, False)}
+        "keep": (0.0, False), "auxiliary": (0.0, "per_module")}
     assert sum(len(group["params"]) for group in groups.values()) == len(kinds) - 2
     set_learning_rates(optimizer, schedule, 10)  # the first of two warm-up steps
     assert {kind: group["lr"] for kind, group in groups.items()} == pytest.approx(

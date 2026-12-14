@@ -117,17 +117,19 @@ def event_loss(call, targets, conditions, forward_targets, scored, positive_targ
     return EventLoss(content, hidden, positive, negative, conditioned, empty_conditional)
 
 
-def flow_update(event: EventLoss, call, scored, target_variables, documents) -> FlowUpdate:
-    """Σ_d (w(t_d) / V_d)·F_d of this microbatch, read after the loss's backward pass.
+def flow_update(event: EventLoss, call, scored, target_variables, documents, event_scale: float = 1.0) -> FlowUpdate:
+    """Σ_d (w(t_d) * event_scale)·F_d of this microbatch, read after the loss's backward pass.
 
-    Necessary task adaptation (H196): documents have variable target-variable counts V_d (1..1280)
-    unlike S1/S2 fixed block length N. The neural loss divides each document's circuit event terms
-    by `documents * max(1, V_d)`; `flow_update` multiplies out `documents` and scales `reach` by
-    `1 / max(1, V_d)` so positive, negative, and reach stay dimensionally consistent in Eq. (9).
+    Necessary task adaptation (H197): documents have variable labelled-fact counts unlike S1/S2
+    fixed block length N. The neural loss scales each document's circuit event terms by the
+    logical-batch factor `event_scale = len(documents) / logical_fact_fields` and divides by
+    `documents`; `flow_update` multiplies out `documents` and scales `reach` by `event_scale` so
+    positive, negative, and reach stay dimensionally consistent in Eq. (9) without starving dense
+    multi-fact documents relative to sparse partial ones.
     """
     positive = tuple(-documents * leaf.grad for leaf in event.positive)
     negative = tuple(documents * leaf.grad for leaf in event.negative)
-    reach_weights = [float(flag) / max(1, count) for flag, count in zip(scored, target_variables, strict=True)]
+    reach_weights = [float(event_scale) if flag else 0.0 for flag in scored]
     reach = call.reach([ChainEvidence.hidden(count) for count in call.counts], reach_weights)
     return FlowUpdate(positive, negative, reach, sum(scored), sum(target_variables))
 
@@ -203,7 +205,5 @@ def role_pointer_loss(frame, targets, conditions, placements, conditioned=None):
             terms = terms.index_copy(0, term, terms[term] + scores)
     roles = scatter_log_sum(terms.unsqueeze(-1), torch.tensor(term_role, device=device), len(role_document)).squeeze(-1)
     owners = torch.tensor(role_document, device=device)
-    # Necessary task adaptation (H196): average per coupled role-pair target (D11) so dense
-    # documents do not outweigh sparse ones inside the global gradient clip.
-    counts = torch.bincount(owners, minlength=call.documents).clamp_min(1).to(roles.dtype)
-    return sum_rows(-roles.clamp_max(0), owners, call.documents) / counts, len(role_document)
+    # Raw per-document coupled role-pair sum (D11); batch-level role scaling is applied in objective.py (H197).
+    return sum_rows(-roles.clamp_max(0), owners, call.documents), len(role_document)

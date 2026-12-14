@@ -366,7 +366,9 @@ class RelationExtractor(nn.Module):
         offset = position_features(support.byte_classes, h_final.shape[-1], h_final.dtype, self.device)
         pooled = []
         for row, first, last in zip(layout.document_rows.tolist(), layout.document_start.tolist(), layout.document_end.tolist(), strict=True):
-            items = h_final[row, first:last + 1].unsqueeze(0)
+            # H197: detach encoder states for count_doc_pool (matching same_entity_linker) so
+            # complete-batch count spikes do not push into the shared encoder.
+            items = h_final[row, first:last + 1].detach().unsqueeze(0)
             pooled.append(self.count.pool(items, torch.ones(items.shape[:2], dtype=torch.bool, device=self.device)))
         width = max((last - first + 2 for first, last in zip(layout.document_start.tolist(), layout.document_end.tolist())), default=1)
         alias = support.boundary_alias(width)

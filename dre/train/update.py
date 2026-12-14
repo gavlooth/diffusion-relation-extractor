@@ -24,8 +24,8 @@ from dre.head.relation import definition_batch
 from dre.head.rules import refinement_call_limit
 from dre.layout import RelationDefinitionChunkLayout
 from dre.train.objective import batch_objective
-from dre.train.optimizer import (CircuitOptimizer, Schedule, adamw_names, clip_gradients, migrate_adamw,
-                                 neural_optimizer, schedule_end, set_learning_rates)
+from dre.train.optimizer import (CircuitOptimizer, Schedule, adamw_names, auxiliary_clip_buckets, clip_gradients,
+                                 migrate_adamw, neural_optimizer, schedule_end, set_learning_rates)
 
 
 def refinement_metrics(batches):
@@ -126,6 +126,7 @@ class Trainer:
         train = model.config["train"]
         self.schedule = Schedule(train["optimizer"], schedule_end(train["optimizer"], total_steps, options), train["phase"])
         self.neural = neural_optimizer(model, self.schedule)
+        self._auxiliary_buckets = auxiliary_clip_buckets(model)
         self.circuit = CircuitOptimizer(model.chain_circuit, self.schedule)
         self.relation_chunks = relation_chunks(model, tokenizer, options["max_padded_tokens"])
 
@@ -182,11 +183,14 @@ class Trainer:
                         found.backward(grad[chunk[-2]:chunk[-1]])
                     del found
         del relations, grad
-        norm, unclipped_norm = 0., 0.
+        norm, unclipped_norm, aux_norms = 0., 0., {name: 0.0 for name in self._auxiliary_buckets}
         if supervised:
             with timer("clip"):
-                norm, unclipped_norm = clip_gradients(self.neural, self.schedule.settings["gradient_clip_norm"])
-        return microbatches, flows, norm, unclipped_norm, supervised
+                norm, unclipped_norm, aux_norms = clip_gradients(
+                    self.neural, self.schedule.settings["gradient_clip_norm"],
+                    auxiliary_buckets=self._auxiliary_buckets,
+                )
+        return microbatches, flows, norm, unclipped_norm, aux_norms, supervised
 
     def update(self, documents):
         """One logical update, retrying allocation failures before either optimiser is stepped."""
@@ -205,7 +209,7 @@ class Trainer:
         while True:
             self.neural.zero_grad(set_to_none=True)
             try:
-                microbatches, flows, norm, unclipped_norm, supervised = self._accumulate(documents, plans, timer, attempt)
+                microbatches, flows, norm, unclipped_norm, aux_norms, supervised = self._accumulate(documents, plans, timer, attempt)
                 break
             except torch.OutOfMemoryError as error:
                 # Leave the exception scope before recovery: its traceback owns the failed graph.
@@ -262,6 +266,7 @@ class Trainer:
             "oom_retries": retries, "microbatch_split": [[at for row in plan.placement for at in row] for plan in plans],
             "peak_memory_bytes": peak, "peak_reserved_bytes": reserved, "profile_seconds": dict(timer.seconds),
             "gradient_norm": norm, "unclipped_gradient_norm": unclipped_norm,
+            "auxiliary_gradient_norms": aux_norms,
             "clip_scale": min(1.0, self.schedule.settings["gradient_clip_norm"] / norm) if norm > 0 else 1.0,
             "learning_rates": {group["kind"]: group["lr"] for group in self.neural.param_groups},
             "circuit_step": self.schedule.circuit_step(self.step), "circuit_accumulation": circuit,
@@ -323,7 +328,7 @@ class Trainer:
                                "start their new input columns at zero, and the revision readout no longer repeats "
                                "its unnormalised content blocks")
             if adamw["moments_reset"]:
-                reasons.append("the decision networks left the global gradient clip")
+                reasons.append("auxiliary networks moved to independent per-module gradient clipping")
             self.checkpoint_upgrade = dict(
                 source_step=snapshot["next_step"], retained=retained, retired=sorted(retired), fresh=sorted(fresh),
                 warm_started=sorted(warm_started), adamw=adamw, reset_reason=" and ".join(reasons),

@@ -8,12 +8,13 @@ from test_batch import model, trainer
 
 def as_written_before_the_decision_group(snapshot):
     """Regroup a snapshot as the earlier rule saved it: the clock and revision
-    networks in the clipped `network` group while `keep` and `count` stay unclipped. Every
+    networks in the clipped `network` group while `keep` and `auxiliary` stay unclipped. Every
     parameter gets distinct saved moments."""
     groups = snapshot["neural_optimizer"]["param_groups"]
     names = snapshot["neural_parameter_names"]
     auxiliary = next(group for group in groups if group["kind"] == "auxiliary")
     network = next(group for group in groups if group["kind"] == "network")
+    auxiliary["clipped"] = False
     moved = ("level_clock.", "revision.")
     kept_names, kept_params = [], []
     for name, index in zip(names["auxiliary"], auxiliary["params"], strict=True):
@@ -42,21 +43,22 @@ def test_decision_networks_leave_the_clip_with_fresh_moments_and_the_keep_networ
     source, target = trainer(model(), own=0), trainer(model(), own=0)
     old, indices = as_written_before_the_decision_group(source.snapshot({"loader": "old"}))
     assert target.restore(old) == {"loader": "old"}
-    moved = ("level_clock.", "revision.")
+    auxiliary_prefixes = ("count.", "same_entity_linker.", "level_clock.", "revision.")
     for name, parameter in target.model.named_parameters():
-        if name.startswith(moved):
+        if name.startswith(auxiliary_prefixes):
             assert parameter not in target.neural.state, name
         elif name in indices:
             for key, value in old["neural_optimizer"]["state"][indices[name]].items():
                 assert torch.equal(target.neural.state[parameter][key], value), name
     groups = {group["kind"]: group for group in target.neural.param_groups}
-    assert groups["auxiliary"]["clipped"] is False and groups["auxiliary"]["weight_decay"] == 0.0
+    assert groups["auxiliary"]["clipped"] == "per_module" and groups["auxiliary"]["weight_decay"] == 0.0
     assert groups["keep"]["clipped"] is False and groups["keep"]["weight_decay"] == 0.0
     assert groups["network"]["clipped"] is True
     migration = target.checkpoint_upgrade
     assert "level_clock.readout.output.weight" in migration["adamw"]["moments_reset"]
+    assert "count.count_readout_output.weight" in migration["adamw"]["moments_reset"]
     assert not any(name.startswith("keep.") for name in migration["adamw"]["moments_reset"])
-    assert "left the global gradient clip" in migration["reset_reason"]
+    assert "independent per-module gradient clipping" in migration["reset_reason"]
     assert migration["circuit"] == {"completed": "retained", "pending": "retained"}
     target.restore(target.snapshot({"loader": "new"}))
     assert target.checkpoint_upgrade is None

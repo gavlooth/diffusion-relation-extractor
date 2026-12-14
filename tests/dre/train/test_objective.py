@@ -179,12 +179,12 @@ def test_flows_read_from_the_backward_pass_are_the_circuits_weighted_flows():
     target, _, _ = content_target(condition[0], [0, None], [fact()], [], True, 0)
     projected, _ = forward_target(condition[0], target, 1)
     event = event_loss(call, [target], condition, [projected], [True])
-    weight, documents, variables = 3.0, 4, 6
-    (((event.content + weight * event.forward_hidden) / variables).sum() / documents).backward()
-    update = flow_update(event, call, [True], [variables], documents)
-    positive, negative = call.flows([target], condition, [1.0 / variables])
-    extra_positive, extra_negative = call.flows([projected], condition, [weight / variables])
-    reach = call.reach([ChainEvidence.hidden(2)], [1.0 / variables])
+    weight, documents, variables, event_scale = 3.0, 4, 6, 0.2
+    (((event.content + weight * event.forward_hidden) * event_scale).sum() / documents).backward()
+    update = flow_update(event, call, [True], [variables], documents, event_scale=event_scale)
+    positive, negative = call.flows([target], condition, [event_scale])
+    extra_positive, extra_negative = call.flows([projected], condition, [weight * event_scale])
+    reach = call.reach([ChainEvidence.hidden(2)], [event_scale])
     for family in range(2):
         torch.testing.assert_close(update.positive[family], positive[family] + extra_positive[family], atol=1e-10, rtol=1e-10)
         torch.testing.assert_close(update.negative[family], negative[family] + extra_negative[family], atol=1e-10, rtol=1e-10)

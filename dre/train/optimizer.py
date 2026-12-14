@@ -102,7 +102,7 @@ _NO_DECAY_NAME = re.compile(
     r"(\.(gamma|bias|bias_ih|bias_hh)$|_(bias|scale|scales|offsets|gate|sink|prior_strength)$|\.cache\.(gate|sink)$"
     r"|\.embedding\.table\.weight$)")
 INTRINSIC_PARAMETERS = ("chain_circuit.initial", "chain_circuit.transition")
-#: Unclipped auxiliary heads trained at the network rate without weight decay.
+#: Auxiliary heads trained at the network rate without weight decay, clipped per module (H197).
 AUXILIARY_NETWORKS = ("count.", "same_entity_linker.", "level_clock.", "revision.")
 
 
@@ -113,11 +113,11 @@ def parameter_kinds(model) -> dict[str, str]:
     - `soft_mask`: S1's six Eq. (3) scalars and the soft-evidence strengths.
     - `gate`: the gate head and the per-edge gate residual.
     - `keep`: the keep network (gate head's rate, S2 Table 5, 10⁻³, no weight decay, outside the clip).
-    - `auxiliary`: the count network, the same-entity linker, the
-      level clock and the revision scope network. Each learns only from its own label loss, without
-      weight decay and outside the global clip, at the network rate: under the clip their moments
-      fell below AdamW's epsilon and stopped learning, while at 10⁻³ with fresh moments one sparse
-      document update over-stepped the 1,795-wide level clock.
+    - `auxiliary`: the count network, the same-entity linker, the level clock and the revision scope
+      network. Each learns only from its own label loss, without weight decay, at the network rate,
+      clipped independently per module at `gradient_clip_norm` (H197): under the shared network clip
+      their moments fell below AdamW's epsilon, while unclipped count spikes (norm 47-50) on
+      complete-heavy batches drove a 25-step slot/emission oscillation.
     - `no_decay`: norm scales, biases (GRU `bias_ih`/`bias_hh` included), scale and offset
       scalars, the token embedding table, the span-band scalars, the span prior strengths.
     - `network`: everything else.
@@ -272,7 +272,8 @@ def neural_optimizer(model, schedule: Schedule) -> torch.optim.AdamW:
     grouped = _neural_groups(model.named_parameters(), parameter_kinds(model), settings["lngram_tables_reference_rule"])
     groups = [{"params": parameters, "kind": kind,
                "weight_decay": settings["weight_decay"] if kind == "network" else 0.0,
-               "clipped": kind in ("network", "no_decay", "lngram")}
+               "clipped": (True if kind in ("network", "no_decay", "lngram")
+                           else "per_module" if kind == "auxiliary" else False)}
               for kind, parameters in grouped.items()]
     return torch.optim.AdamW(groups, lr=settings["learning_rate"], betas=(settings["beta_1"], settings["beta_2"]),
                              eps=settings["epsilon"])
@@ -292,28 +293,63 @@ def set_learning_rates(optimizer, schedule: Schedule, step: int) -> None:
             group["lr"] = rate
 
 
-def clip_gradients(optimizer, maximum: float) -> tuple[float, float]:
-    """The global clip over the network groups; the others keep their gradient (T14).
+def auxiliary_clip_buckets(model) -> dict[str, list[torch.nn.Parameter]]:
+    """Per-module parameter buckets for independent auxiliary gradient clipping (H197)."""
+    buckets = {prefix.rstrip("."): [] for prefix in AUXILIARY_NETWORKS}
+    for name, parameter in model.named_parameters():
+        for prefix in AUXILIARY_NETWORKS:
+            if name.startswith(prefix):
+                buckets[prefix.rstrip(".")].append(parameter)
+                break
+    return buckets
 
-    Returns the network's norm before the clip and the norm of the unclipped gradients. Both must be
+
+def _parameter_norm(parameters) -> float:
+    squares = [parameter.grad.double().square().sum() for parameter in parameters if parameter.grad is not None]
+    return float(torch.stack(squares).sum().sqrt()) if squares else 0.0
+
+
+def clip_gradients(optimizer, maximum: float, *,
+                   auxiliary_buckets: dict[str, list[torch.nn.Parameter]] | None = None
+                   ) -> tuple[float, float, dict[str, float]]:
+    """Clip network groups jointly at `maximum`, clip each auxiliary module independently at
+    `maximum` (H197), and leave `clipped is False` groups (soft_mask, gate, keep) unclipped.
+
+    Returns `(network_norm, unclipped_norm, auxiliary_norms)` before clipping. Every norm must be
     finite: a non-finite gradient never reaches AdamW.
     """
-    def norm(clipped):
-        squares = [parameter.grad.double().square().sum() for group in optimizer.param_groups
-                   if group["clipped"] == clipped for parameter in group["params"] if parameter.grad is not None]
-        return float(torch.stack(squares).sum().sqrt()) if squares else 0.0
-
-    network, others = norm(True), norm(False)
+    network = _parameter_norm(
+        parameter for group in optimizer.param_groups if group["clipped"] is True for parameter in group["params"]
+    )
+    others = _parameter_norm(
+        parameter for group in optimizer.param_groups if group["clipped"] is False for parameter in group["params"]
+    )
     if not math.isfinite(network) or not math.isfinite(others):
         raise FloatingPointError(f"non-finite gradient: network norm {network}, unclipped norm {others}")
     if network > maximum:
         scale = maximum / network
         for group in optimizer.param_groups:
-            if group["clipped"]:
+            if group["clipped"] is True:
                 for parameter in group["params"]:
                     if parameter.grad is not None:
                         parameter.grad.mul_(scale)
-    return network, others
+    if auxiliary_buckets is None:
+        auxiliary_buckets = {
+            group["kind"]: group["params"]
+            for group in optimizer.param_groups if group["clipped"] == "per_module"
+        }
+    aux_norms: dict[str, float] = {}
+    for bucket_name, parameters in auxiliary_buckets.items():
+        bucket_norm = _parameter_norm(parameters)
+        if not math.isfinite(bucket_norm):
+            raise FloatingPointError(f"non-finite gradient: auxiliary {bucket_name} norm {bucket_norm}")
+        aux_norms[bucket_name] = bucket_norm
+        if bucket_norm > maximum:
+            scale = maximum / bucket_norm
+            for parameter in parameters:
+                if parameter.grad is not None:
+                    parameter.grad.mul_(scale)
+    return network, others, aux_norms
 
 
 @dataclass

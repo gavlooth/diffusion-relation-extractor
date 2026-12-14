@@ -536,6 +536,13 @@ def linker_loss(model, encoded, documents, offsets):
     return result.index_add(0, rows, losses) / counts.clamp_min(1)
 
 
+def _positive_fact_count(document, no_relation: int) -> int:
+    """Positive labelled fact count matching `gold_facts` (uses trusted inventory when complete)."""
+    if document.fully_labelled:
+        return len({fact for fact in document.trusted_facts if fact[2] != no_relation})
+    return document.labelled_fact_count(no_relation)
+
+
 @dataclass
 class BatchObjective:
     loss: torch.Tensor
@@ -551,7 +558,7 @@ class BatchObjective:
         if self.event is None:
             return None
         return flow_update(self.event, self.call, self.scored, self.metrics["target_variables"],
-                           self.metrics["logical_documents"])
+                           self.metrics["logical_documents"], event_scale=self.metrics["event_scale"])
 
 
 def batch_objective(model, documents, physical, relations, options, *, step, seed, pad_id,
@@ -561,6 +568,18 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     profile = (lambda name: nullcontext()) if profile is None else profile
     max_slots = options["max_slots"]
     max_calls = refinement_call_limit(options["max_calls"])
+    # Necessary task adaptation (H197): normalize circuit event and role-pointer losses by
+    # logical-batch labelled fact-field and role-target totals so gradient norms stay bounded
+    # across batch densities without starving dense complete documents relative to sparse partial
+    # ones. Derived from the full logical batch `documents`, so microbatch-split invariant.
+    logical_fact_fields = max(
+        1, sum(max(1, 5 * min(_positive_fact_count(doc, model.no_relation), max_slots)) for doc in documents)
+    )
+    logical_role_targets = max(
+        1, sum(max(1, 2 * min(_positive_fact_count(doc, model.no_relation), max_slots)) for doc in documents)
+    )
+    event_scale = len(documents) / logical_fact_fields
+    role_scale = len(documents) / logical_role_targets
     encoded, order, selected, offsets, boundaries = encode_microbatch(model, documents, physical, relations, pad_id, profile)
     rows = range(len(selected))
     with profile("targets"):
@@ -678,18 +697,18 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     content, hidden = (zero, zero) if event is None else (event.content, event.forward_hidden)
     empty_extra = (zero if event is None or empty_extra_weight <= 0.0 or event.empty_conditional is None
                    else event.empty_conditional * empty_extra_weight)
-    # Necessary task adaptation (H196): normalize circuit event losses per document target variable
-    # (vs S1/S2 fixed block length N), keeping S2 forward_extra_weight, H195 EMPTY Horvitz-Thompson
-    # ratio, and flow_update's 1/max(1, variables[d]) reach scaling exact.
-    var_scale = content.new_tensor([1.0 / max(1, count) for count in variables])
-    content = content * var_scale
-    hidden = hidden * var_scale
-    empty_extra = empty_extra * var_scale
+    # Necessary task adaptation (H197): batch-level labelled-field scaling keeps gradient norms
+    # bounded across sparse and dense batches while giving every fact equal weight within a batch
+    # and matching flow_update's reach scaling in Eq. (9).
+    content = content * event_scale
+    hidden = hidden * event_scale
+    empty_extra = empty_extra * event_scale
     role, role_targets = zero, 0
     if any(scoring):
         with profile("role_arguments"):
             role, role_targets = role_pointer_loss(
                 frame, targets, conditions, placements, None if event is None else event.conditioned)
+            role = role * role_scale
     with profile("linker"):
         linker = linker_loss(model, encoded, selected, offsets)
     with profile("keep_replay"):
@@ -728,7 +747,9 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         "target_variables": variables, "target_fields": positive_fields, "empty_targets": empties,
         "absent_sets": [len(sets) for sets in absent], "count_targets": count_targets,
         "missing_beyond_capacity": beyond_capacity, "forward_weights": weights,
-        "empty_extra_weight": empty_extra_weight, "loss_terms": terms.report(),
+        "empty_extra_weight": empty_extra_weight, "event_scale": event_scale, "role_scale": role_scale,
+        "logical_fact_fields": logical_fact_fields, "logical_role_targets": logical_role_targets,
+        "loss_terms": terms.report(),
         "forward_hidden_fields": sum(forward_hidden),
         "role_targets": role_targets,
         "keep_loss_sum": float((keep["keep_units"] + keep["keep_sets"]).detach()),

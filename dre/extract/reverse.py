@@ -146,14 +146,15 @@ class ReverseProcess:
                 for seed, call in zip(self.seeds, self.calls, strict=True)]
 
     def prepare_call(self):
-        """Differentiable prepass and count pools; query-derived readings stay detached."""
+        """Detached denoiser prepass with differentiable count pools and clock readout (H197)."""
         # Training can install a forward-corrupted state and its slot layout here.
         if self.slots.prefix_counts is None:
             self.counts = self.slots.slot_valid.sum(-1).tolist()
         if self.legal.shape[:2] != self.slots.slot_valid.shape:
             self.legal = self._legal()
-        frame = self.model.denoise(self.encoded, self.state, self.slots, self.legal)
-        prepass = condition_pass(frame.circuit, self._evidence(frame)) if any(self.counts) else None
+        with torch.no_grad():
+            frame = self.model.denoise(self.encoded, self.state, self.slots, self.legal)
+            prepass = condition_pass(frame.circuit, self._evidence(frame)) if any(self.counts) else None
         for context, level, call in zip(self.contexts, self.levels, self.calls, strict=True):
             context.at_call(level, call)
         inputs, measures = self.model.count_inputs(frame, self.keys, self.contexts, self.max_slots,
