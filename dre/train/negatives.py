@@ -65,7 +65,7 @@ class CheckedNegatives:
             (g.subject, g.object, g.label) for g in document.gold}
         tuples = []
         for (ss, se, os, oe, label), subject, object_ in indexed:
-            if not (ss < se and os < oe and text[ss:se] == subject.encode('utf-8')
+            if not (0 <= ss < se <= len(text) and 0 <= os < oe <= len(text) and text[ss:se] == subject.encode('utf-8')
                     and text[os:oe] == object_.encode('utf-8')):
                 raise ValueError('checked negative source-byte span or surface differs')
             for s, o, relation in triples:
