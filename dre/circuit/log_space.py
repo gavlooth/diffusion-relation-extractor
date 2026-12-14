@@ -76,7 +76,7 @@ def _product_tile_rows(a: torch.Tensor, count: int) -> int:
 def adjoint_ceiling(a: torch.Tensor, b: torch.Tensor, columns: int) -> float:
     """Keep the pre-exponentiation GEMM adjoints finite, including shared-table sums."""
     batches, rows, _ = a.shape
-    return torch.finfo(a.dtype).max / max(2, columns, rows * (batches if b.shape[0] == 1 else 1))
+    return 0.5 * torch.finfo(a.dtype).max / max(2, columns, rows * (batches if b.shape[0] == 1 else 1))
 
 
 class _FinishProduct(torch.autograd.Function):

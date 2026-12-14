@@ -26,7 +26,7 @@ def _points(spec, tokens, classes):
         return spec[1]
     if kind in ("values", "tokens", "value"):
         allowed = (spec[1],) if kind == "value" else spec[1]
-        return tuple((t, b) for t in allowed if t < tokens for b in range(classes))
+        return tuple((t, b) for t in allowed if 0 <= t < tokens for b in range(classes))
     return None
 
 
@@ -381,12 +381,14 @@ class KeyedEnds:
                 specs = [unique[i][-1] for i in at]
                 args = self._requests(keys)
                 raw = self._recompute(self._dense_numerators, *args, specs)
-                mass = raw - finite(torch.stack([self.normalisers[k] for k in keys]))
+                norm = torch.stack([self.normalisers[k] for k in keys])
+                mass = raw - finite(norm)
                 if self.tilt is not None and PLAIN in specs:
                     d, q, role, key = args
                     unit = self._index([spec == PLAIN for spec in specs])[0].bool()
                     neutral = ~(self.tilt[d, q, role] & (key == self.keys[d, q, role]))
-                    mass = mass.masked_fill((unit & neutral).unsqueeze(-1), 0.)
+                    mass = torch.where((unit & neutral).unsqueeze(-1),
+                                       torch.where(torch.isfinite(norm), 0., NEG_INF), mass)
                 values = values.index_copy(0, self._index(at)[0], mass)
         if len(unique) == len(requests):
             return values

@@ -117,9 +117,10 @@ def expand_weights(tensors, expected):
             dest += lift
         expanded[first] = weights
     digest = "keep.digest_first.weight"
-    rows, width = expected[digest].shape
-    saved = _saved(tensors, digest, (rows, width - KEEP_SCALARS))
-    expanded[digest] = torch.nn.functional.pad(saved, (0, KEEP_SCALARS))
+    if digest in tensors and tensors[digest].shape != expected[digest].shape:
+        rows, width = expected[digest].shape
+        saved = _saved(tensors, digest, (rows, width - KEEP_SCALARS))
+        expanded[digest] = torch.nn.functional.pad(saved, (0, KEEP_SCALARS))
     query = "keep.other_slots_query.weight"
     if query not in tensors:
         expanded[query] = torch.zeros_like(expected[query], device="cpu")

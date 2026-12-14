@@ -150,3 +150,13 @@ def test_ec16185c_checkpoint_keeps_document_memory_columns_and_restarts_the_lift
             assert torch.equal(parameter, saved[name]), name
     target.restore(target.snapshot({"loader": "new"}))
     assert target.checkpoint_upgrade is None
+
+
+def test_expand_weights_leaves_already_expanded_keep_digest_unchanged():
+    from dre.head.expand_weights import expand_weights
+
+    found = model()
+    expected = {name: parameter.detach().clone() for name, parameter in found.named_parameters()}
+    tensors = {name: value.clone() for name, value in expected.items()}
+    expanded = expand_weights(tensors, expected)
+    assert "keep.digest_first.weight" not in expanded

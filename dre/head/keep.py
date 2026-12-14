@@ -273,8 +273,8 @@ def keep_slot_scalars(*, held, offered, logits, pair_logits, previous, empty, le
                         pair_scores), -1)
     length_features = torch.cat((offered.sum(-1, keepdim=True), lengths, distance[:, None],
                                  duplicates[:, None]), -1).double().log1p()
-    difference = joint - unit_log_sum
     clipped_joint = joint.clamp_min(LOG_FLOOR)
+    difference = clipped_joint - unit_log_sum.clamp_min(LOG_FLOOR)
     joint_features = torch.stack((has_joint, clipped_joint.exp(), clipped_joint.abs().log1p(),
                                   (difference > 0).int() - (difference < 0).int(), difference.abs().log1p()), -1)
     after = torch.cat((level[:, None], length_features, joint_features.masked_fill(~has_joint[:, None], 0.)), -1)

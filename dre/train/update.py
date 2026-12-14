@@ -255,6 +255,8 @@ class Trainer:
         circuit = None
         if supervised:
             with timer("step"):
+                if flows is not None:
+                    flows.check()
                 set_learning_rates(self.neural, self.schedule, self.step)
                 self.neural.step()
                 if model.same_entity_linker.block_exponent.grad is not None:

@@ -145,11 +145,15 @@ def main(argv=None):
     preparer = DocumentPreparer(tokenizer, labels, config["train"]["max_document_tokens"], trusted)
     checked = options.get("checked_training_negatives")
     negatives = None if checked is None else CheckedNegatives(checked["path"], checked["sha256"], config)
-    trainer = Trainer(model, tokenizer, options, PackingLimits(**resume["packing"]), resume["total_steps"],
-                      resume["next_step"], resume["rng_seed"], negatives, profile=not args.no_profile,
-                      empty_extra_weight=empty_extra_weight_at(resume["loader"], preparer))
     loader = Loader(resume["loader"], preparer) if args.next_batches > 0 else None
     try:
+        if loader is not None and not args.batch:
+            empty_extra_weight = loader.empty_extra_weight() if loader.drawn_documents() > 0 else None
+        else:
+            empty_extra_weight = empty_extra_weight_at(resume["loader"], preparer)
+        trainer = Trainer(model, tokenizer, options, PackingLimits(**resume["packing"]), resume["total_steps"],
+                          resume["next_step"], resume["rng_seed"], negatives, profile=not args.no_profile,
+                          empty_extra_weight=empty_extra_weight)
         for path in [*args.batch, *[None] * max(args.next_batches, 0)]:
             if path is not None:
                 batch = read_batch_file(path)
@@ -158,6 +162,8 @@ def main(argv=None):
                 documents, quantity = [], "loader"
                 for _ in range(options["accumulation"]):
                     documents.extend(loader.next_batch())
+                if trainer.empty_extra_weight is None:
+                    trainer.empty_extra_weight = loader.empty_extra_weight()
             batch_documents = len(documents)
             if args.first_documents is not None:
                 documents = documents[:args.first_documents]

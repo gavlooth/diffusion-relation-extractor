@@ -158,6 +158,20 @@ def test_physical_evidence_moves_to_each_documents_own_axis():
     assert first.fields[0][2] == Points((Point(1, 0),)) and second.fields[0][2] == Points((Point(0, 1),))
 
 
+def test_zero_slot_and_zero_query_calls_do_not_fail():
+    module = circuit()
+    for queries in (0, 2):
+        generator = torch.Generator().manual_seed(7 + queries)
+        tokens = 3
+        heads, values, hidden = heads_for(1, queries, tokens, generator)
+        documents = [ChainDocument(0, 0, tokens, ())]
+        call = module.call(heads, values, outside_bytes(tokens).unsqueeze(0), documents, hidden,
+                           alias_map(documents, tokens + 1))
+        assert call.slots == 0 and call.counts == [0]
+        assert call.initial_gates.shape == (1, STATES)
+        assert call.initial_gates.eq(0).all()
+
+
 @pytest.mark.reference(archive=True)
 def test_snapshot_12400_loads_by_name_with_every_shape_checked():
     from dre.testing.reference import weights

@@ -260,6 +260,26 @@ def test_recorded_extraction_rules(capsys):
     assert agreements == totals
 
 
+def test_keep_slot_scalars_stays_finite_on_impossible_joint_and_unit_logs():
+    n = 3
+    before, after = keep_slot_scalars(
+        held=torch.zeros(n, 5, dtype=torch.bool),
+        offered=torch.ones(n, 5, dtype=torch.bool),
+        logits=torch.tensor([[-math.inf] * 5, [-1.0] * 5, [-math.inf, -2.0, -2.0, -3.0, -3.0]]),
+        pair_logits=torch.tensor([[-math.inf, -math.inf], [-1.0, -1.0], [-2.0, -math.inf]]),
+        previous=torch.zeros(n, 5),
+        empty=torch.zeros(n, dtype=torch.bool),
+        lengths=torch.ones(n, 2),
+        distance=torch.zeros(n),
+        level=torch.full((n,), 0.5),
+        duplicates=torch.zeros(n),
+        joint=torch.tensor([-math.inf, -math.inf, -2.0]),
+        has_joint=torch.ones(n, dtype=torch.bool),
+        unit_log_sum=torch.tensor([-math.inf, -1.0, -math.inf]),
+    )
+    assert torch.isfinite(before).all() and torch.isfinite(after).all()
+
+
 @pytest.mark.skipif(os.environ.get("DRE_DECISION_GPU") != "1", reason="GPU cost measurement is opt-in")
 def test_gpu_cost_256_slots_eight_documents(capsys):
     torch.cuda.set_per_process_memory_fraction(.3)

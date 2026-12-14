@@ -486,3 +486,19 @@ def test_cuda_keyed_draws_equal_cpu_draws_for_the_same_uniforms():
             assert sample(actual, streams) == drawn
             subject_pairs.update(tuple(document.endpoints[0][:2]) for document in drawn)
         assert len(subject_pairs) > 2
+
+
+def test_keyed_end_plain_neutral_preserves_impossible_states_and_points_ignores_negatives():
+    from dre.circuit.keyed_end import PLAIN, _points
+
+    assert _points(("values", (-1, 0, 2)), tokens=2, classes=2) == ((0, 0), (0, 1))
+    m = toy()
+    # Active tilt with mismatched feedback_key while held start is the final boundary (normaliser -inf).
+    m.feedback_key = (0, None)
+    m.canonical[1, 0, 1] = math.log(5)
+    condition = at(relation=1, subject_start=m.aliases(2), object_start=(m.none,))
+    call = keyed_call(m)
+    keyed = call.conditioned([condition]).keyed
+    # Key 2 is the final boundary of toy() (no end alias > 2 exists, so its normaliser is -inf).
+    mass = keyed.leaves([(0, 0, 0, 2, PLAIN)])
+    assert mass.isneginf().all()

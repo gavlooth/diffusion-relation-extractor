@@ -120,7 +120,7 @@ class ChainCircuit(nn.Module):
 
     def tables(self, values: torch.Tensor, relations: torch.Tensor, documents: list[ChainDocument]) -> list[torch.Tensor]:
         """log π of every field: relation `[1, R, S]`, endpoints `[D, width, S]` (`project_tables`)."""
-        width = max(document.length for document in documents) + 1
+        width = max((document.length for document in documents), default=0) + 1
         index, padding = source_indices(documents, values.shape[1], width, values.device)
         local = values.reshape(-1, values.shape[-1])[index].reshape(len(documents), width, -1)
         local = local.masked_fill(padding.unsqueeze(-1), 0.0)
@@ -145,11 +145,12 @@ class ChainCircuit(nn.Module):
         physical = values.shape[1]
         counts = [len(document.slots) for document in documents]
         slots = max(counts, default=0)
-        width = max(document.length for document in documents) + 1
+        width = max((document.length for document in documents), default=0) + 1
         device = values.device
         flat = torch.tensor([document.row * queries + document.slots[min(k, len(document.slots) - 1)]
-                             if document.slots else 0 for document in documents for k in range(slots)], device=device)
-        empty_documents = torch.tensor([not document.slots for document in documents], device=device)
+                             if document.slots else 0 for document in documents for k in range(slots)],
+                            dtype=torch.long, device=device)
+        empty_documents = torch.tensor([not document.slots for document in documents], dtype=torch.bool, device=device)
 
         def gather(tensor, fill):
             rest = tensor.shape[2:]
@@ -169,10 +170,13 @@ class ChainCircuit(nn.Module):
         outside = byte_outside.reshape(batch * physical, -1)[index].reshape(len(documents), width, -1)
         outside = outside | padding.unsqueeze(-1) | empty_documents.reshape(-1, 1, 1)
         gates = gather(self.edge_log_gates(slot_hidden, heads.transition_log_gates), 0.0)
-        first = torch.tensor([document.row * queries + (document.slots[0] if document.slots else 0)
-                              for document in documents], device=device)
-        initial = heads.initial_log_gates.reshape(batch * queries, -1)[first]
-        initial = initial.masked_fill(empty_documents.unsqueeze(-1), 0.0)
+        if queries == 0:
+            initial = heads.initial_log_gates.new_zeros((len(documents), self.gate_groups))
+        else:
+            first = torch.tensor([document.row * queries + (document.slots[0] if document.slots else 0)
+                                  for document in documents], dtype=torch.long, device=device)
+            initial = heads.initial_log_gates.reshape(batch * queries, -1)[first]
+            initial = initial.masked_fill(empty_documents.unsqueeze(-1), 0.0)
         soft = None
         if heads.relation_soft is not None:
             soft = [gather(heads.relation_soft, 0.0)] + [values.new_zeros(len(documents), slots, width) for _ in range(4)]
@@ -213,8 +217,8 @@ def source_indices(documents: list[ChainDocument], physical: int, width: int, de
             real = token < document.length
             index.append(document.row * physical + (document.first + token if real else physical - 1))
             padding.append(not real and token + 1 != width)
-    return (torch.tensor(index, device=device),
-            torch.tensor(padding, device=device).reshape(len(documents), width))
+    return (torch.tensor(index, dtype=torch.long, device=device),
+            torch.tensor(padding, dtype=torch.bool, device=device).reshape(len(documents), width))
 
 
 # ---- coordinates ------------------------------------------------------------------------------

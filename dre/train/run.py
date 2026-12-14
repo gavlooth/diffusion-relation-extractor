@@ -310,8 +310,10 @@ def train(args, stopped):
     preparer = DocumentPreparer(tokenizer, labels, config["train"]["max_document_tokens"], trusted)
     checked = options.get("checked_training_negatives")
     negatives = None if checked is None else CheckedNegatives(checked["path"], checked["sha256"], config)
-    trainer = Trainer(model, tokenizer, options, PackingLimits(**state["packing"]), state["total_steps"],
-                      next_step, seed, negatives, profile=options["profile_phase_sync"])
+    source_state = state if old is None else old
+    trainer = Trainer(model, tokenizer, options, PackingLimits(**source_state["packing"]),
+                      source_state["total_steps"], next_step, seed, negatives,
+                      profile=options["profile_phase_sync"])
     upgraded = False
     if resuming:
         loader_state = trainer.restore(state)
