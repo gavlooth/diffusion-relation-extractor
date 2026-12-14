@@ -65,7 +65,7 @@ def test_conditional_empty_extra_zero_on_partial_and_positive_balanced_on_comple
     assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
 
 
-def test_loader_complete_document_probability_uses_token_share_and_sources_fallback():
+def test_loader_complete_document_probability_counts_drawn_documents():
     fake = object.__new__(Loader)
     fake.state = {
         "shards": [
@@ -73,6 +73,7 @@ def test_loader_complete_document_probability_uses_token_share_and_sources_fallb
             {"source": "sredfm", "records": 100000},
             {"source": "klue", "records": 20000},
         ],
+        # Long complete documents hold most tokens but few of the drawn documents.
         "positions": [
             {"documents": 100, "tokens": 20000},
             {"documents": 800, "tokens": 35000},
@@ -82,16 +83,18 @@ def test_loader_complete_document_probability_uses_token_share_and_sources_fallb
     fake.preparer = SimpleNamespace(
         trusted=SimpleNamespace(training_counts_by_source=lambda: {"redocred": 3000, "sredfm": 100})
     )
-    prob = fake.complete_document_probability()
-    expected = (20000 * 1.0 + 35000 * (100 / 100000) + 15000 * 0.0) / 70000
-    assert prob == pytest.approx(expected)
+    expected = (100 * 1.0 + 800 * (100 / 100000) + 100 * 0.0) / 1000
+    assert fake.complete_document_probability() == pytest.approx(expected)
     assert fake.empty_extra_weight() == pytest.approx(1.0 / expected - 1.0)
 
-    # Fresh loader (tokens == 0 or missing key) falls back to SOURCES token weights.
-    fake.state["positions"] = [{"documents": 0}, {"documents": 0}, {"documents": 0}]
-    fallback = fake.complete_document_probability()
-    expected_fallback = (0.20 * 1.0 + 0.35 * (100 / 100000) + 0.15 * 0.0) / (0.20 + 0.35 + 0.15)
-    assert fallback == pytest.approx(expected_fallback)
+    # With no drawn document the drawn mix is unknown: the weight must come from drawn documents or a snapshot.
+    fake.state["positions"] = [{"documents": 0, "tokens": 0}, {"documents": 0, "tokens": 0}, {"documents": 0, "tokens": 0}]
+    with pytest.raises(ValueError, match="needs drawn documents"):
+        fake.complete_document_probability()
+
+    # Without a trusted inventory no document is complete and no weight is needed.
+    fake.preparer = SimpleNamespace(trusted=None)
+    assert fake.empty_extra_weight() == 0.0
 
 
 def test_batch_level_normalization_is_microbatch_split_invariant_and_balanced():

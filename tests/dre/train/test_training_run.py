@@ -12,7 +12,7 @@ import pytest
 import torch
 
 from dre.data.loader import initial_state, training_shards
-from dre.model import AVERAGED_SPAN_PARAMETERS, KEEP_SCORE_WEIGHT
+from dre.model import AVERAGED_SPAN_PARAMETERS, KEEP_SCORE_WEIGHT, RelationExtractor
 from dre.train import run, validation
 from dre.train.optimizer import FlowUpdate
 from test_batch import Tokenizer, document, model, trainer
@@ -656,24 +656,63 @@ def microbatch_empty_weights(path):
     return [batch["empty_extra_weight"] for row in rows(path) for batch in row["microbatches"]]
 
 
-def test_resume_keeps_the_stored_empty_extra_weight_and_an_older_snapshot_takes_the_loader(training, tmp_path,
-                                                                                          monkeypatch, capsys):
-    # The estimate moves with the documents drawn so far, as the token-share estimate does.
-    monkeypatch.setattr(run.Loader, "empty_extra_weight", lambda self: 1.0 + self.state["emitted_documents"])
-    output = tmp_path / "weighted"
-    args = [*training(output), "--stop-at-step", "13"]
+def loader_weight_from_drawn_documents(monkeypatch):
+    # Like the real estimate, it needs drawn documents; its value moves with the documents emitted so far.
+    def estimate(loader):
+        if loader.drawn_documents() == 0:
+            raise ValueError("the complete-document probability needs drawn documents")
+        return 1.0 + loader.state["emitted_documents"]
+
+    monkeypatch.setattr(run.Loader, "empty_extra_weight", estimate)
+
+
+def empty_weight_sources(capsys):
+    return [json.loads(line)["source"] for line in capsys.readouterr().out.splitlines()
+            if line.startswith('{"kind": "empty_extra_weight"')]
+
+
+def test_fresh_run_takes_the_empty_extra_weight_after_its_first_batch_and_resumes_keep_it(training, tmp_path,
+                                                                                         monkeypatch, capsys):
+    loader_weight_from_drawn_documents(monkeypatch)
+    monkeypatch.setattr(RelationExtractor, "load_rust", lambda self, path: None)
+    reference, output = tmp_path / "reference", tmp_path / "fresh"
+    run.main([*training(reference), "--stop-at-step", "13"])
+    output.mkdir()
+    args = training(output)
+    start = torch.load(tmp_path / "start.pt", weights_only=False)
+    assert sum(position["documents"] for position in start["loader"]["positions"]) == 0
+    resume = tmp_path / "resume.json"
+    resume.write_text(json.dumps({"loader": start["loader"], "packing": start["packing"], "rng_seed": start["seed"],
+                                  "total_steps": start["total_steps"], "next_step": start["next_step"]}))
+    args[args.index("--resume-state") + 1] = str(resume)
+    capsys.readouterr()
+    run.main([*args, "--stop-at-step", "13"])
+    snapshot = torch.load(output / "latest.pt", weights_only=False)
+    # Taken after the first logical batch of two documents, with no further draw.
+    assert snapshot["empty_extra_weight"] == 3.0 and snapshot["loader"]["emitted_documents"] == 2
+    first, = rows(output / "metrics.jsonl")
+    assert first["tokens"] == rows(reference / "metrics.jsonl")[0]["tokens"]
+    run.main(args)
+    assert set(microbatch_empty_weights(output / "metrics.jsonl")) == {3.0}
+    assert empty_weight_sources(capsys) == ["loader at new run, after the first batch this run drew", "snapshot"]
+
+
+def test_an_older_snapshot_with_drawn_documents_takes_the_loader_weight_before_drawing(training, tmp_path,
+                                                                                       monkeypatch, capsys):
+    output = tmp_path / "older"
+    args = training(output)
+    run.main([*args, "--stop-at-step", "13"])
+    loader_weight_from_drawn_documents(monkeypatch)
     older = torch.load(output / "latest.pt", weights_only=False)
+    assert older["loader"]["emitted_documents"] == 2
     del older["empty_extra_weight"]
     torch.save(older, output / "latest.pt")
+    capsys.readouterr()
     run.main(args)
-    assert torch.load(output / "latest.pt", weights_only=False)["empty_extra_weight"] == 1.0
-    run.main(args[:-2])
-    assert torch.load(output / "latest.pt", weights_only=False)["loader"]["emitted_documents"] == 4
-    assert torch.load(output / "latest.pt", weights_only=False)["empty_extra_weight"] == 1.0
-    assert set(microbatch_empty_weights(output / "metrics.jsonl")) == {1.0}
-    sources = [json.loads(line)["source"] for line in capsys.readouterr().out.splitlines()
-               if line.startswith('{"kind": "empty_extra_weight"')]
-    assert sources == ["loader at this resume; the snapshot predates the stored weight", "snapshot"]
+    snapshot = torch.load(output / "latest.pt", weights_only=False)
+    assert snapshot["empty_extra_weight"] == 3.0 and snapshot["loader"]["emitted_documents"] == 4
+    assert microbatch_empty_weights(output / "metrics.jsonl")[-1] == 3.0
+    assert empty_weight_sources(capsys) == ["loader at this resume; the snapshot predates the stored weight"]
 
 
 def test_an_update_refuses_an_unset_empty_extra_weight():

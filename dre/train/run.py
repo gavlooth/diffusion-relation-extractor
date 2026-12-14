@@ -6,7 +6,8 @@ upgraded to paired keeps on native resume; its three changed tensors start fresh
 history, and the next snapshot records the upgrade. OUTPUT/STOP or SIGTERM requests a
 checkpoint after the current update. Remove STOP before restarting. Each snapshot stores the EMPTY
 extra objective weight the run trains with and a resume restores it; a new run, a migration, or a
-resume of a snapshot written before the weight was stored takes it from the loader. Training metrics use the
+resume of a snapshot written before the weight was stored takes it from the loader, after the first
+batch is drawn when the loader state has drawn no document yet. Training metrics use the
 step passed to the objective and schedule; validation labels the checkpoint by its next step.
 
 `--migrate-from PLAN.json` starts a new output directory from a Python checkpoint of an older
@@ -334,14 +335,20 @@ def train(args, stopped):
     schedule = ValidationSchedule()
     with closing(Loader(loader_state, preparer)) as loader:
         del loader_state
-        if trainer.empty_extra_weight is not None:
-            source = "snapshot"
-        else:
+        source = ("loader at this resume; the snapshot predates the stored weight" if resuming
+                  else "loader at migration" if migration is not None else "loader at new run")
+
+        def take_empty_extra_weight_from_loader(source):
             trainer.empty_extra_weight = loader.empty_extra_weight()
-            source = ("loader at this resume; the snapshot predates the stored weight" if resuming
-                      else "loader at migration" if migration is not None else "loader at new run")
-        print(json.dumps(dict(kind="empty_extra_weight", value=trainer.empty_extra_weight, source=source)),
-              flush=True)
+            print(json.dumps(dict(kind="empty_extra_weight", value=trainer.empty_extra_weight, source=source)),
+                  flush=True)
+
+        if trainer.empty_extra_weight is not None:
+            print(json.dumps(dict(kind="empty_extra_weight", value=trainer.empty_extra_weight, source="snapshot")),
+                  flush=True)
+        elif loader.drawn_documents() > 0:
+            take_empty_extra_weight_from_loader(source)
+        # A loader state that has drawn nothing shows its draw mix only after the first batch below draws.
         saved_step = trainer.step if resuming and not upgraded else None
         saved_at = time.monotonic()
         while (options["train_indefinitely"] or trainer.step < options["steps"]) and not stopping():
@@ -353,6 +360,8 @@ def train(args, stopped):
                 documents.extend(batch)
             if not documents:
                 break
+            if trainer.empty_extra_weight is None:
+                take_empty_extra_weight_from_loader(source + ", after the first batch this run drew")
             result = trainer.update(documents)
             restart = check_update(result, len(documents))
             if restart:
