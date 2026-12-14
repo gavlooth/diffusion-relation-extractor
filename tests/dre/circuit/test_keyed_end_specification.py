@@ -451,3 +451,38 @@ def test_count_relation_is_reused_by_keyed_feedback_on_its_own_pass(monkeypatch)
     gradient_after, = torch.autograd.grad(loss_after.sum(), parameters)
     assert torch.equal(loss_after, loss_before)
     assert torch.equal(gradient_after, gradient_before)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_cuda_keyed_draws_equal_cpu_draws_for_the_same_uniforms():
+    from test_draw_batching import on_device
+
+    generator = torch.Generator().manual_seed(5)
+    first, second = toy(tokens=3), toy(tokens=3)
+    for m in (first, second):
+        for table in m.tables[1:]:
+            table.copy_(torch.randn(table.shape, generator=generator, dtype=torch.float64))
+        m.log_transition.copy_(torch.randn(m.log_transition.shape, generator=generator,
+                                           dtype=torch.float64).log_softmax(-1))
+    # A saved start guess tilts the end only while that start is held and the end is hidden.
+    first.feedback_key = (0, None)
+    first.canonical[1, 0, 1] = math.log(5)
+    free = at(relation=1, object_start=(first.none,))
+    # The end is drawn from the law conditioned on the held start and the end state after it (D11).
+    held_start = at(subject_start=first.aliases(0), object_start=(first.none,))
+    restricted = free.copy()
+    restricted.set_slot_endpoint_pairs(0, 0, (*product(first.aliases(0), first.aliases(1)),
+                                              *product(first.aliases(1), first.aliases(2))))
+    call = keyed_call(first, second)
+    on_cuda = on_device(call, "cuda")
+    rng = Random(91)
+    for conditions in ([free, held_start], [held_start, restricted], [restricted, free]):
+        expected, actual = condition_pass(call, conditions), condition_pass(on_cuda, conditions)
+        subject_pairs = set()
+        for _ in range(32):
+            streams = [[rng.random() for _ in range(per_document(first.slots))] for _ in conditions]
+            drawn = sample(expected, streams)
+            assert sample(actual, streams) == drawn
+            subject_pairs.update(tuple(document.endpoints[0][:2]) for document in drawn)
+        assert len(subject_pairs) > 2
