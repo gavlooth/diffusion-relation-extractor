@@ -1,0 +1,56 @@
+{
+  "id": "H198-clock-count-gradient-isolation",
+  "created": "2026-12-14T17:18:00.000Z",
+  "status": "registered",
+  "claim": "Detaching `memory` and `current` at the `level_clock` call site in `ReverseProcess.prepare_call` (`dre/extract/reverse.py:167`) completes H197's intended count isolation by stopping `clock_error` from backpropagating into `CountNetwork` parameters (`count_doc_pool`, `count_slot_pool`, `count_document`, `count_slot`, `document_memory`), while preserving bit-identical forward outputs, full `count` loss gradients into `CountNetwork`, full `clock_error` gradients into `LevelClock`, and standalone `LevelClock` input differentiability.",
+  "mechanism": "On 3cbaf2b4 (H197), `dre/train/objective.py:628-631` runs `model.count.replay` and `process.prepare_call()` with autograd enabled whenever `any(document.fully_labelled for document in selected)`. Inside `ReverseProcess.prepare_call` (`dre/extract/reverse.py:155-167`), `model.denoise` and `condition_pass` are wrapped in `torch.no_grad()`, `model.count_inputs` (`dre/model.py:368-372,438-476`, calling `count.pool` at `dre/head/count.py:184-192`) and `model.count.read` (`dre/head/count.py:209-230`) run with autograd, `decision_scalars` (`dre/head/trajectory.py:44-63`) already detaches `log_probabilities` (`trajectory.py:50`) and `refinement_progress` (`trajectory.py:35-41`) reads detached `self.previous_progress` (`reverse.py:197,205-206`), but line 167 calls `self.model.level_clock(memory, current, self.levels, scalars, law, remaining_calls)` with undetached `memory` and `current`. Because `dre/train/objective.py:647,723-724` adds `clock_error / logical_documents` to `loss`, `clock_error.backward()` leaks gradients through `memory` and `current` into `CountNetwork` (`count.count_doc_pool`, `count.count_slot_pool`, `count.count_document`, `count.count_slot`, `count.document_memory`, including replayed history steps), undermining H197 per-module auxiliary isolation (`dre/train/optimizer.py:106,275-276,296-304`). Fix (zero new parameters, zero hand-set constants, preserves D1-D11 unchanged): pass `memory.detach(), current.detach()` into `self.model.level_clock(...)` at `dre/extract/reverse.py:167`, leaving `LevelClock.forward` (`dre/head/clock.py:33-44`) differentiable for standalone input-sensitivity tests (`tests/dre/head/test_clock_inputs.py:6-20`). Add unit test coverage in `tests/dre/train/test_empty_balance.py` using non-zero `count.count_readout_output.weight` (matching `tests/dre/train/test_batch.py:119-120`), covering both `own=False` and `own=True` (`exposure_own_probability=1.0`, exercising `count.replay`), and capturing `clock_error` directly via a `dre.train.objective.clock_loss` spy (avoiding `obj.loss` subtraction `0.0` gradients) to verify that `clock_error.backward()` produces non-zero finite gradients on `level_clock.*` and `None` on every parameter outside `level_clock.*`, while `obj.terms.count.sum().backward()` produces strictly non-zero gradients on `count.*` pooling/memory/readout parameters and `None` on `level_clock.*`, `encoder.*`, and `denoiser.*`.",
+  "cost_first": "Test 0 runs an isolated DGX GPU gradient and parity probe on real H197 checkpoint `latest.pt` comparing 3cbaf2b4 (control) against the detached fix (treatment) on identical real batch inputs covering both `own=False` and `own=True` (exercising `count.replay` -> `document_memory`), plus scanned hardest-batch `Trainer.update` replay (largest in tokens, labelled facts, candidate spans) when preparing for deployment, verifying: (1) before fix, `clock_error.backward()` leaks non-zero gradients into `count.*`; (2) after fix, `clock_error.backward()` leaves `grad is None` on all parameters outside `level_clock.*` while preserving bit-identical `level_clock.*` gradients; (3) `count` loss preserves bit-identical non-zero `count.*` gradients and `grad is None` on `level_clock.*`, `encoder.*`, and `denoiser.*`; (4) full `loss.backward()` gives `count.*` gradients bit-identical to `count`-term-only gradients (and differing from 3cbaf2b4's mixed `count + clock_error` gradients) and `level_clock.*` gradients bit-identical to 3cbaf2b4; (5) forward `count_log_probabilities` and `next_levels` are bit-identical; (6) peak VRAM and step time are equal or lower than 3cbaf2b4 with 0 OOM and 0 dropped documents. Paired with remote CPU pytest on affected `tests/dre/{head,extract,train}/` suites.",
+  "design": "Tier 1 / Test 0 isolated DGX GPU gradient and parity probe on `latest.pt` plus remote CPU unit tests; if deployed later under queue orchestration, judge on matched-window 15-document full validation F1, D9 paired_first_last and paired_settled_terminal metrics, count loss stability, and per-module auxiliary gradient norms.",
+  "interpretation": "This is a targeted isolation defect fix completing H197's declared per-module count/clock separation. Primary verification is exact gradient isolation (zero `clock_error` gradient outside `level_clock.*`, preserved `count` gradient on `count.*` and `clock_error` gradient on `level_clock.*`) with equal or lower runtime/VRAM cost; any downstream training-quality comparison follows experiments/README.md multi-checkpoint window rules.",
+  "confounders": [
+    "Existing `count.*` AdamW moments retained on resume from `latest.pt` accumulated mixed `count + clock_error` gradients prior to this fix: `exp_avg` (`beta_1=0.9`) adapts in ~10-20 updates while `exp_avg_sq` (`beta_2=0.999`) decays over ~1000 updates, so a short 10-minute Tier 3 probe falls inside that `exp_avg_sq` transient and ~+-2.8 pp single-checkpoint F1 swing; downstream F1 judgement follows multi-checkpoint window rules.",
+    "15-document full validation has ~+-2.8 pp single-checkpoint F1 swing (experiments/README.md Rules 1, 2)."
+  ],
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "recall",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 10,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h198/control.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h198/treatment.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification-critic (5e10dae8-6964-4b23-9829-d3998a655d16) verified all cited paths/lines, D1-D11 preservation, standalone LevelClock differentiability (tests/dre/head/test_clock_inputs.py, tests/dre/extract/test_clock.py), test_batch.py:628-651, and traced every argument/output of ReverseProcess.prepare_call (scalars, law, remaining_calls, levels, count.replay, prepared.document_memory, apply_openings, objective.py:646-647) confirming zero remaining gradient paths from clock_error into count.*/encoder.*/denoiser.* and bit-identical count->count.* and clock_error->level_clock.* gradients. Required 3 edits, all incorporated: (1) expanded cost_first Test 0 to include scanned hardest-batch Trainer.update replay, own=True (count.replay) + own=False batches, None gradient check on all non-level_clock.* params, and full loss.backward() parity; (2) specified direct clock_error capture (avoiding obj.loss subtraction 0.0 gradients), non-zero count_readout_output.weight, and own=True coverage in tests/dre/train/test_empty_balance.py; (3) corrected confounders[0] AdamW exp_avg (beta_1=0.9, ~10-20 updates) vs exp_avg_sq (beta_2=0.999, ~1000 updates) transient and dre/model.py / optimizer.py line spans."
+  },
+  "decision": null
+}
