@@ -33,6 +33,40 @@ function entry(signature = [{ metric: "precision", direction: "up", min_effect: 
   };
 }
 
+describe("historical trainer action schema", () => {
+  function validateTreatment(fields) {
+    const registration = entry();
+    Object.assign(registration.tests[0], {
+      kind: "train_probe",
+      treatment: { kind: "train_probe", bundle: "/start", prod_train: "/trainer", options: "/options.json",
+        eval: "/eval", documents: 2, eval_args: [], updates: 8, option_overrides: {}, ...fields },
+    });
+    return validateEntry(registration);
+  }
+
+  test("accepts a pinned guard restart and rejects malformed continuations", () => {
+    const digest = "a".repeat(64);
+    const continuation = { directory: "/run", timing: "/run/timing.json", manifest_sha256: digest,
+      previous_action_sha256: digest, finish_sha256: digest, timing_sha256: digest };
+    expect(validateTreatment({ guard_resumes: { max_restarts: 15, continuation } })).toEqual([]);
+    for (const change of [{ directory: "relative" }, { timing_sha256: "wrong" }, { extra: true }]) {
+      expect(validateTreatment({ guard_resumes: { max_restarts: 1, continuation: { ...continuation, ...change } } })
+        .join(" ")).toContain("treatment.guard_resumes.continuation");
+    }
+    for (const max_restarts of [0, 16, -1, "15", Infinity]) {
+      expect(validateTreatment({ guard_resumes: { max_restarts } }).join(" ")).toContain("treatment.guard_resumes");
+    }
+  });
+
+  test("accepts increasing snapshot steps without guard restarts", () => {
+    expect(validateTreatment({ snapshot_steps: [3, 4] })).toEqual([]);
+    for (const fields of [{ snapshot_steps: [4, 3] }, { snapshot_steps: [3, 3] }, { snapshot_steps: [] },
+      { snapshot_steps: [3], guard_resumes: { max_restarts: 1 } }]) {
+      expect(validateTreatment(fields).join(" ")).toContain("treatment.snapshot_steps");
+    }
+  });
+});
+
 function document(id, counts = {}, source = "redfm", stages = {}) {
   return {
     id, source, language: "en", record_sha256: `record-${id}`,
