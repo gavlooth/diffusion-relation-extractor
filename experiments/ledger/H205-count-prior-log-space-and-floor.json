@@ -1,0 +1,56 @@
+{
+  "id": "H205-count-prior-log-space-and-floor",
+  "created": "2026-12-14T19:50:00.000Z",
+  "status": "registered",
+  "claim": "Flooring the trainable divisor `count_prior_length[1]` at machine epsilon (`torch.finfo(length.dtype).eps`) and computing `missing_count_prior_logits` purely in log-space from `(log_mean, log_dispersion)` without any `.exp()` call (`dre/head/count.py:140-192, 219-220`) eliminates division-by-zero / sign-flip and `exp()` underflow/overflow `NaN` failure modes for both `log_mean` and `log_dispersion` in `CountNetwork.read` while preserving exact checkpoint compatibility and identical values on healthy parameters.",
+  "mechanism": "Code facts: in `dre/head/count.py:171, 185-191`, `self.count_prior_length` is a raw trainable `nn.Parameter` of shape `(3,)` initialized to `(6.571259329415561, 0.7309000592728985, 0.3541344639073885)`, and `document_count_prior` computes `log_mean = source[:, 0] + language + (log_bytes - length[0]) / length[1] * length[2] + source[:, 2]` and returns `torch.stack((log_mean.exp(), source[:, 1].exp()), -1)`. Immediately afterwards, `CountNetwork.read` (`dre/head/count.py:219-220`) passes that tensor to `missing_count_prior_logits` (`dre/head/count.py:140-149`), which computes `mean, dispersion = prior[:, :1], prior[:, 1:]`, `log_ratio = F.logsigmoid(mean.log() - dispersion.log())`, and `(dispersion + filled.unsqueeze(-1) + before).log()`. Defect: (1) `length[1]` has no positivity floor; if an optimizer step drives `length[1]` to or across `0`, division blows up to `+-inf`/`NaN` or flips the length slope sign; (2) exponentiating `log_mean` and `log_dispersion` (`source[:, 1]`) causes `NaN` failures at extreme finite values in FP32: `log_mean < -88` underflows `mean` to `0.0` (`mean.log() = -inf`, `NaN` grad), `log_mean > 88` overflows to `+inf` (`+inf - (+inf) = NaN`), `log_dispersion > 88.7` overflows `dispersion` to `+inf` (`log_softmax(+inf) = NaN`, breaking the NegBin -> Poisson limit), and `log_dispersion < -104` with `filled == 0, before == 0` underflows `dispersion` to `0.0` (`0.log() = -inf`, `(+inf) * 0 = NaN` grad). Fix (zero new parameters, zero hand-set constants per AGENTS.md, identical parameter names/shapes for existing checkpoints, single implementation, preserves D1-D11 and D11 pointer coupling unchanged): (a) add `document_count_prior_logs(self, keys)` in `dre/head/count.py` computing `log_mean` with `length[1].clamp_min(torch.finfo(length.dtype).eps)` (matching machine-derived floors in `dre/head/rules.py:55`, `dre/encoder/streams.py:94`) and returning `torch.stack((log_mean, source[:, 1]), -1)`; (b) have `document_count_prior(self, keys)` return `self.document_count_prior_logs(keys).exp()` (retaining the `(mean, dispersion)` helper used only by `tests/dre/head/test_decisions.py:103` and `tests/dre/head/test_count.py:132`; note overflow immunity at `|log_mean| > 88` or `length[1] <= 0` applies to `CountNetwork.read` / `document_count_prior_logs`, not this `.exp()` test helper); (c) change `missing_count_prior_logits(log_prior, filled, level, support, counts)` (whose sole caller across `dre/` and `tests/` is `dre/head/count.py:220`) to take `(log_mean, log_dispersion)` directly and eliminate `.exp()` completely via `log_ratio = F.logsigmoid(log_mean - log_dispersion)`, `c = filled.unsqueeze(-1) + before` (`>= 0`, including fractional `filled` in `(0, 1)`), `safe_c = torch.where(c > 0, c, torch.ones_like(c))`, and `log_alpha = torch.where(c > 0, torch.logaddexp(log_dispersion, safe_c.log()), log_dispersion)`, using `log_alpha - (before + 1).log() + log_ratio + log_level`; (d) pass `self.document_count_prior_logs([x.key for x in inputs])` at `dre/head/count.py:219-220`. On every checkpoint with `length[1] >= finfo.eps` and in-range `(log_mean, log_dispersion)`, forward values and gradients are mathematically identical up to floating-point roundoff.",
+  "cost_first": "Zero new parameters and strictly fewer/cleaner log-space ops (eliminates `.exp()` and two `.log()` calls in `CountNetwork.read`). Unit tests in `tests/dre/head/test_count.py` verify (1) exact parity with `NegBin` prior probabilities on normal parameters (including fractional `filled` in `(0, 1)`), (2) finite outputs and finite parameter gradients for BOTH `log_mean` and `log_dispersion` (`source[:, 1]`) at `-120` and `+120` in FP32 (individually and jointly, with `filled = 0.0` and `filled > 0`), and (3) finite outputs and gradients without division by zero when `count_prior_length[1] <= 0` (preserving FP64 `gradcheck`). Tier 1 / Test 0 before Tier 3: inspect live `latest.pt` prior parameters (`count_prior_length`, `count_prior_sources`, `count_prior_languages`) and realized `(log_mean, log_dispersion)` ranges, and verify `< 1e-6` / ULP parity plus timing/VRAM parity on scanned hardest-batch replay per AGENTS.md.",
+  "design": "Start with Tier 1 / Test 0 unit tests (parity, extreme `log_mean` and `log_dispersion` at `+-120` with `filled = 0` and `filled > 0`, `length[1] <= 0`) and `latest.pt` parameter/range + hardest-batch replay verifying ULP-level parity and zero overhead. Per `experiments/README.md` Rules 5 and 9, when Test 0 confirms `latest.pt` has healthy in-range parameters and ULP-level parity, the 10-minute Tier 3 15-doc `f1` probe (`tests[0]`) cannot overcome the +-2.8 pp swing (`decide.mjs` would score exact zero/ULP parity as `KILLED`) and must not be run or used as an F1 falsification kill test.",
+  "interpretation": "Eliminates division-by-zero / sign-flip and all `exp()` underflow/overflow `NaN` failure modes for both `log_mean` and `log_dispersion` in `CountNetwork.read` (including the NegBin -> Poisson limit) with zero hand-set constants and full checkpoint compatibility. On healthy checkpoints with in-range parameters, behavior is identical up to floating-point roundoff.",
+  "confounders": [
+    "If `count_prior_length[1]` hits the `torch.finfo(length.dtype).eps` clamp floor, its gradient becomes `0` while clamped (however `length[2]` still learns the slope freely and normal training stays near `0.73`).",
+    "Because the fix is mathematically identical on healthy in-range parameters, a 10-minute Tier 3 F1 probe over 15 documents (+-2.8 pp swing) cannot show a real F1 delta (`decide.mjs` would score exact parity as `KILLED`) and is governed by `experiments/README.md` Rules 5 and 9."
+  ],
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "recall",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 10,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h205/control.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h205/treatment.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification critic (e7dbdcf8-f18d-4a29-a256-83a83a53f110, separate model) verified all file/line citations and D1-D11 compliance, and required 3 exact edits before commit, all incorporated: (1) eliminated log_dispersion.exp() completely via logaddexp(log_dispersion, safe_c.log()) with safe_c = torch.where(c > 0, c, ones_like(c)) (fixing both log_dispersion > 88.7 overflow / NegBin->Poisson limit, log_dispersion < -104 underflow at filled=0, and fractional filled in (0, 1)); (2) replaced hand-set 1e-4 floor with machine-derived torch.finfo(length.dtype).eps per AGENTS.md and clarified document_count_prior() test-helper scope; (3) extended Test 0 unit tests to cover both log_mean and log_dispersion at +-120 (filled=0 and filled>0), added live latest.pt parameter/range check, and added explicit Rules 5/9 gating against running a zero-signal Tier 3 F1 probe."
+  },
+  "decision": null
+}
