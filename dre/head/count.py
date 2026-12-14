@@ -94,15 +94,6 @@ def count_conditioning(relation, held, no_relation, valid):
     return torch.cat((empty.double(), collisions[:, None], partial[:, None]), -1)
 
 
-def count_relation_features(relation, document, documents, no_relation):
-    """Flat slot relation probabilities; `documents` is a discarded owner for padding."""
-    positive = relation.clone()
-    positive[:, no_relation] = 0
-    total = relation.new_zeros((documents + 1, relation.shape[-1])).index_add(0, document, positive)
-    squares = relation.new_zeros(documents + 1).index_add(0, document, positive.square().sum(-1))
-    return relation[:, no_relation], ((total.square().sum(-1) - squares) * .5).clamp_min(0)[:documents]
-
-
 @dataclass(frozen=True)
 class DocumentCountKey:
     source: int | None

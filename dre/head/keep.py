@@ -20,7 +20,6 @@ KEEP_KINDS = (("flags", 17), ("drawn_log_probabilities", 12),
               ("law_summaries", 17), ("lengths_counts_level", 6), ("joint_evidence", 5))
 KEEP_SCALARS = sum(width for _, width in KEEP_KINDS)
 KEEP_HOST_BEFORE = sum(width for _, width in KEEP_KINDS[:2])
-KEEP_HOST_AFTER = 11
 KEEP_WIDTH = 512
 KEEP_DIGEST = 1024
 KEEP_SCALAR_WIDTH = 256

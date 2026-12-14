@@ -124,23 +124,6 @@ def schema_label_indices(config: dict, schema: str) -> list[int]:
     return result
 
 
-def legal_relation_mask(slot_document: torch.Tensor, document_schemas: list[list[list[int]]], labels: int,
-                        no_relation: int) -> torch.Tensor:
-    """Boolean `[B,Q,R]` support for each slot's dataset; unowned slots allow only NO_RELATION."""
-    batch, queries = slot_document.shape
-    if len(document_schemas) != batch or labels <= 0 or not 0 <= no_relation < labels:
-        raise ValueError("relation schema layout differs from slots")
-    mask = torch.zeros(batch, queries, labels, dtype=torch.bool, device=slot_document.device)
-    for row in range(batch):
-        for query in range(queries):
-            document = int(slot_document[row, query])
-            allowed = [no_relation] if document < 0 else document_schemas[row][document]
-            if not allowed or no_relation not in allowed or any(label < 0 or label >= labels for label in allowed):
-                raise ValueError("each document schema must contain in-range NO_RELATION")
-            mask[row, query, allowed] = True
-    return mask
-
-
 class RelationScores(nn.Module):
     def __init__(self, hidden: int):
         super().__init__()

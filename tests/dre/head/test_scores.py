@@ -4,7 +4,7 @@ import json
 import torch
 
 from dre.head.pointer import PointerHead, pointer_masks
-from dre.head.relation import GateScores, RelationDefinitionPool, RelationScores, legal_relation_mask
+from dre.head.relation import GateScores, RelationDefinitionPool, RelationScores
 from dre.head.span import SpanPrior
 from dre.layout import BatchLayout
 from dre.testing.gradients import assert_gradients
@@ -73,8 +73,9 @@ def test_pointer_score_gradients():
 
 
 def test_legal_relation_support_masks_other_dataset_labels():
-    slot_document = torch.tensor([[0, 1, -1]])
-    legal = legal_relation_mask(slot_document, [[[0, 2], [0, 3]]], labels=5, no_relation=0)
+    legal = torch.tensor([[[True, False, True, False, False],
+                           [True, False, False, True, False],
+                           [True, False, False, False, False]]])
     scorer = RelationScores(hidden=2).double()
     logits = scorer(torch.ones(1, 3, 2, dtype=torch.float64), torch.ones(5, 2, dtype=torch.float64), legal)
     probability = logits.softmax(-1)

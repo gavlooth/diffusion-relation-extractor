@@ -162,15 +162,3 @@ class PointerHead(nn.Module):
         token = [score.masked_fill(missing, 0.0) for score in token]
         byte_queries = [query.masked_fill(missing, 0.0) for query in byte_queries]
         return token, torch.stack(byte_queries), byte_logits, values, outside
-
-
-def make_byte_outside(valid_offsets: list[list[list[list[int]]]], byte_classes: int, device=None) -> torch.Tensor:
-    """Build `[B,T+1,C]` legality from each token's UTF-8 character-boundary offsets; NONE offset zero legal."""
-    batch, tokens = len(valid_offsets), len(valid_offsets[0])
-    outside = torch.ones(batch, tokens + 1, byte_classes, dtype=torch.bool, device=device)
-    for row, row_tokens in enumerate(valid_offsets):
-        for token, offsets in enumerate(row_tokens):
-            if offsets:
-                outside[row, token, offsets] = False
-        outside[row, tokens, 0] = False
-    return outside
