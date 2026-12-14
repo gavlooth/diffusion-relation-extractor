@@ -115,11 +115,13 @@ def split_microbatch(documents, physical, limits, max_slots):
 class Trainer:
     """The model with its two optimisers and the step they are at."""
 
-    def __init__(self, model, tokenizer, options, limits, total_steps, step, seed, negatives=None, profile=True):
+    def __init__(self, model, tokenizer, options, limits, total_steps, step, seed, negatives=None, profile=True,
+                 empty_extra_weight=0.0):
         refinement_call_limit(options["max_calls"])
         options = {k: v for k, v in options.items() if k not in ("min_training_calls", "max_training_calls")}
         self.model, self.tokenizer, self.options, self.limits = model, tokenizer, options, limits
         self.step, self.seed, self.negatives, self.profile = step, seed, negatives, profile
+        self.empty_extra_weight = float(empty_extra_weight)
         self.total_steps = total_steps
         train = model.config["train"]
         self.schedule = Schedule(train["optimizer"], schedule_end(train["optimizer"], total_steps, options), train["phase"])
@@ -147,7 +149,8 @@ class Trainer:
             before = time.perf_counter()
             objective = batch_objective(model, documents, physical, relations, self.options, step=self.step,
                                         seed=self.seed, pad_id=self.tokenizer.pad_id, negatives=self.negatives,
-                                        profile=timer, logical_documents=count)
+                                        profile=timer, logical_documents=count,
+                                        empty_extra_weight=self.empty_extra_weight)
             if objective.loss.requires_grad:
                 with timer("backward"):
                     objective.loss.backward()

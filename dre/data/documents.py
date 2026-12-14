@@ -180,6 +180,15 @@ class TrustedFacts:
     def excludes_training(self, document: Document) -> bool:
         return document.text_sha256 in self.scoring_texts
 
+    def training_counts_by_source(self) -> dict[str, int]:
+        """Number of trusted training records per source."""
+        counts: dict[str, int] = {}
+        for row in self.records.values():
+            if row["split"] == "training":
+                source = row["source"]
+                counts[source] = counts.get(source, 0) + 1
+        return counts
+
     def apply(self, document: Document, split: str = "training") -> None:
         """Set `trusted_facts` when the record is listed for `split` (Rust `TrustedFactInventory::apply`)."""
         document.trusted_facts = None

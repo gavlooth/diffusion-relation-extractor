@@ -555,7 +555,7 @@ class BatchObjective:
 
 
 def batch_objective(model, documents, physical, relations, options, *, step, seed, pad_id,
-                    negatives=None, profile=None, logical_documents=None):
+                    negatives=None, profile=None, logical_documents=None, empty_extra_weight=0.0):
     """The loss of the documents `physical` places, scaled by the whole logical batch."""
     logical_documents = len(documents) if logical_documents is None else logical_documents
     profile = (lambda name: nullcontext()) if profile is None else profile
@@ -647,7 +647,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         # supplied value conditions the clean event of an own row (`supplied_condition`).
         supplied_only = frame.evidence(FieldState(state.values.masked_fill(~state.supplied, -1), state.supplied))
         held = state.values.tolist()
-        placements, targets, forward, variables, positive_fields, empties, forward_hidden = [], [], [], [], [], [], []
+        placements, targets, forward, positive_only, variables, positive_fields, empties, forward_hidden = (
+            [], [], [], [], [], [], [], [])
         for row, (document, draw, gold) in enumerate(zip(selected, draws, facts, strict=True)):
             if draw.own:
                 conditions[row] = supplied_only[row]
@@ -656,9 +657,13 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
             target, fields_scored, empty_slots = content_target(conditions[row], placed, gold, absent[row],
                                                                 document.fully_labelled, model.no_relation)
             projected, hidden_fields = forward_target(conditions[row], target, len(draw.survivors))
+            pos_target = None
+            if empty_extra_weight > 0.0 and document.fully_labelled and empty_slots > 0:
+                pos_target, _, _ = content_target(conditions[row], placed, gold, absent[row], False, model.no_relation)
             placements.append(placed)
             targets.append(target)
             forward.append(projected if hidden_fields else None)
+            positive_only.append(pos_target)
             forward_hidden.append(hidden_fields)
             positive_fields.append(fields_scored)
             empties.append(empty_slots)
@@ -667,9 +672,12 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     scored = [count > 0 for count in variables]
     weights = [forward_extra_weight(level, draw.own) for level, draw in zip(levels, draws, strict=True)]
     with profile("circuit_likelihood"):
-        event = event_loss(frame.circuit, targets, conditions, forward, scored)
+        event = event_loss(frame.circuit, targets, conditions, forward, scored,
+                           positive_targets=positive_only if empty_extra_weight > 0.0 else None)
     zero = count.new_zeros(len(selected))
     content, hidden = (zero, zero) if event is None else (event.content, event.forward_hidden)
+    empty_extra = (zero if event is None or empty_extra_weight <= 0.0 or event.empty_conditional is None
+                   else event.empty_conditional * empty_extra_weight)
     role, role_targets = zero, 0
     if any(scoring):
         with profile("role_arguments"):
@@ -683,7 +691,7 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
             model.revision, [record for path in revision_records for record in path], len(selected))
         keep["revision"] = revision.sum()
         keep["revision_sum"], keep["revision_labelled"] = retry_sum, retry_count
-    terms = LossTerms(content, hidden, hidden * hidden.new_tensor(weights), count, linker, role)
+    terms = LossTerms(content, hidden, hidden * hidden.new_tensor(weights), count, linker, role, empty_extra)
     # Each document's auxiliary label mean has the same weight as its denoising terms.
     # A document with many policy labels no longer outweighs one with few.
     loss = (terms.total(logical_documents)
@@ -712,7 +720,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         "partial_facts_beyond_capacity": sum(facts_beyond_capacity[row] for row in partial),
         "target_variables": variables, "target_fields": positive_fields, "empty_targets": empties,
         "absent_sets": [len(sets) for sets in absent], "count_targets": count_targets,
-        "missing_beyond_capacity": beyond_capacity, "forward_weights": weights, "loss_terms": terms.report(),
+        "missing_beyond_capacity": beyond_capacity, "forward_weights": weights,
+        "empty_extra_weight": empty_extra_weight, "loss_terms": terms.report(),
         "forward_hidden_fields": sum(forward_hidden),
         "role_targets": role_targets,
         "keep_loss_sum": float((keep["keep_units"] + keep["keep_sets"]).detach()),

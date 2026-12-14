@@ -19,7 +19,8 @@ from dre.train.optimizer import FlowUpdate
 
 @dataclass
 class LossTerms:
-    """Per document `[D]`. `content` is −log P(T | C); `forward_extra` is (w(t) − 1)·(−log P(B | C))."""
+    """Per document `[D]`. `content` is −log P(T | C); `forward_extra` is (w(t) − 1)·(−log P(B | C));
+    `empty_extra` is w_empty·(−log P(E | T⁺ ∧ A ∧ C)) for Horvitz-Thompson EMPTY balance."""
 
     content: torch.Tensor
     forward_hidden: torch.Tensor
@@ -27,17 +28,19 @@ class LossTerms:
     count: torch.Tensor
     linker: torch.Tensor
     role_argument: torch.Tensor
+    empty_extra: torch.Tensor | None = None
 
     @property
     def per_document(self):
-        return self.content + self.forward_extra + self.count + self.linker + self.role_argument
+        base = self.content + self.forward_extra + self.count + self.linker + self.role_argument
+        return base if self.empty_extra is None else base + self.empty_extra
 
     def total(self, documents):
         """The update's document mean: `documents` is the whole logical batch, not this microbatch."""
         return self.per_document.sum() / documents
 
     def report(self):
-        return {name: value.detach().tolist() for name, value in vars(self).items()}
+        return {name: value.detach().tolist() for name, value in vars(self).items() if value is not None}
 
 
 def count_loss(log_probabilities, targets):
@@ -60,13 +63,17 @@ class EventLoss:
     positive: tuple[torch.Tensor, torch.Tensor]
     negative: tuple[torch.Tensor, torch.Tensor]
     conditioned: Conditioned
+    empty_conditional: torch.Tensor | None = None  # [D] −log P(E | T⁺ ∧ A ∧ C) on complete docs with EMPTY slots
 
 
-def event_loss(call, targets, conditions, forward_targets, scored) -> EventLoss | None:
-    """NLL(T | C) and NLL(B | C) under one joint and one condition C; None without scored variables.
+def event_loss(call, targets, conditions, forward_targets, scored, positive_targets=None) -> EventLoss | None:
+    """NLL(T | C), NLL(B | C), and optional conditional EMPTY NLL(E | T⁺ ∧ A ∧ C) under one joint
+    and one condition C; None without scored variables.
 
-    `forward_targets[d]` is the projected event B of document d, or None. The three log evidences
-    share the condition's leaf banks; a field revealed in C passes no gradient to its potential.
+    `forward_targets[d]` is the projected event B of document d, or None. `positive_targets[d]` is
+    the positive-and-absent event T⁺ ∧ A (leaving EMPTY slots Hidden) on completely labelled
+    documents that carry EMPTY targets, or None. The log evidences share the condition's leaf
+    banks; a field revealed in C passes no gradient to its potential.
     """
     if not any(scored):
         return None
@@ -74,20 +81,40 @@ def event_loss(call, targets, conditions, forward_targets, scored) -> EventLoss 
     positive, negative = call.flow_leaves(), call.flow_leaves()
     joint = [conjunction(target, condition) for target, condition in zip(targets, conditions, strict=True)]
     rows = [row for row, target in enumerate(forward_targets) if target is not None]
+    pos_rows = ([] if positive_targets is None else
+                [row for row, target in enumerate(positive_targets) if target is not None])
     evidence = [conditions, joint]
+    fwd_index = None
     if rows:
+        fwd_index = len(evidence)
         evidence.append([conjunction(target, condition) if target is not None else condition
                          for target, condition in zip(forward_targets, conditions, strict=True)])
+    pos_index = None
+    if pos_rows:
+        pos_index = len(evidence)
+        evidence.append([conjunction(target, condition) if target is not None else condition
+                         for target, condition in zip(positive_targets, conditions, strict=True)])
     parts = call.prepare_partitions(evidence, conditioned)
     denominator = call.log_evidence_conditioned(conditions, conditioned, negative, programs=parts[0])
     numerator = call.log_evidence_conditioned(joint, conditioned, positive, programs=parts[1])
     content = (denominator - numerator) * denominator.new_tensor(scored)
     hidden = torch.zeros_like(content)
     if rows:
-        score = denominator - call.log_evidence_conditioned(evidence[2], conditioned, positive, programs=parts[2])
+        score = denominator - call.log_evidence_conditioned(evidence[fwd_index], conditioned, positive,
+                                                            programs=parts[fwd_index])
         index = torch.tensor(rows, device=score.device)
         hidden = hidden.index_copy(0, index, score[index])
-    return EventLoss(content, hidden, positive, negative, conditioned)
+    empty_conditional = torch.zeros_like(content)
+    if pos_rows:
+        # −log P(E | T⁺ ∧ A ∧ C) = log Z(T⁺ ∧ A ∧ C) − log Z(T⁺ ∧ E ∧ A ∧ C).
+        # Positive-joint log Z enters `negative` flow leaves and `numerator` enters `positive` flow
+        # leaves, preserving nonnegative balanced Eq. (9) flows.
+        pos_log_z = call.log_evidence_conditioned(evidence[pos_index], conditioned, negative,
+                                                  programs=parts[pos_index])
+        empty_score = pos_log_z - numerator
+        index = torch.tensor(pos_rows, device=empty_score.device)
+        empty_conditional = empty_conditional.index_copy(0, index, empty_score[index])
+    return EventLoss(content, hidden, positive, negative, conditioned, empty_conditional)
 
 
 def flow_update(event: EventLoss, call, scored, target_variables, documents) -> FlowUpdate:

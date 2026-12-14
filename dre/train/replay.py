@@ -31,7 +31,7 @@ def microbatch_terms(batch: dict) -> dict:
     """One microbatch's terms under the names of the Rust `denoising_metrics` record."""
     terms = {name: sum(values) for name, values in batch["loss_terms"].items()}
     documents = batch["logical_documents"]
-    weighted = terms["content"] + terms["count"] + terms["forward_extra"]
+    weighted = terms["content"] + terms["count"] + terms["forward_extra"] + terms.get("empty_extra", 0.0)
     return {
         "target_nll": terms["content"] + terms["count"], "weighted_nll": weighted, "count_nll": terms["count"],
         "forward_hidden_nll": terms["forward_hidden"], "forward_hidden_extra_nll": terms["forward_extra"],

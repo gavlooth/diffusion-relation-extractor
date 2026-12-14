@@ -226,6 +226,7 @@ def train(args, stopped):
     schedule = ValidationSchedule()
     with closing(Loader(loader_state, preparer)) as loader:
         del loader_state
+        trainer.empty_extra_weight = loader.empty_extra_weight()
         saved_step = trainer.step if resuming and not upgraded else None
         saved_at = time.monotonic()
         while (options["train_indefinitely"] or trainer.step < options["steps"]) and not stopping():
