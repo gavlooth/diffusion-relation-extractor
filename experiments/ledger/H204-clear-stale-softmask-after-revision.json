@@ -1,0 +1,57 @@
+{
+  "id": "H204-clear-stale-softmask-after-revision",
+  "created": "2026-12-14T19:50:00.000Z",
+  "status": "registered",
+  "claim": "Clearing pre-revision `SoftMask` entries on slots whose held values were modified by an accepted revision in `ReverseProcess.apply_openings()` (`dre/extract/reverse.py:236-258`) eliminates stale pre-revision soft feedback on revised slots (`EMPTY -> positive` injected `inactive_endpoint` mass, stale `P(end | old_start)` in `FieldQuery`, and stale other-role soft feedback) at zero extra denoiser or circuit cost, while preserving bit-identical behavior whenever no revision is accepted.",
+  "mechanism": "Code facts: in `ReverseProcess.apply_openings` (`dre/extract/reverse.py:219-258, 285`), when `any(revisions)` is True (`236`), line `237` clones `next_values`, lines `238-239` write the accepted revision's drawn/released fields into `next_values[rows, slots]`, and line `240` records `self.accepted_revisions = revisions`. Immediately afterwards, lines `244-258` (`252-253` compute, `254-258` mask disabled rows) build `soft = frame.soft_mask(frame.field_laws(prepass, ...))` from `prepared.frame` / `prepared.prepass` — the pre-revision state — and line `285` binds them together into `FieldState(next_values, fixed, soft)`. Defect: on any slot `(r, s)` changed by an accepted revision, `soft` still reflects the rejected pre-revision values: (1) on an `EMPTY -> positive` revision, `prepared.frame` had `positive_log = -inf`, `soft.inactive = 1.0`, `endpoint_entropy = 0.0`, and `soft.present[..., 1:] = True` (`dre/head/state.py:249-251`), so after switching to a positive relation (`closed = False`), `FieldQuery` (`dre/head/field_query.py:125-137, 159-168`) computes maximal `lam` and injects `lam * self.inactive_endpoint` into all 4 hidden endpoints in `content_frame()`; (2) on a held-start revision (`ss_old -> ss_new`) with a hidden end, `dre/circuit/keyed_end.py:47` blocks circuit tilt (`keys == call.end_feedback_key` is False), but `FieldQuery` still mixes stale `P(end | ss_old)` into the hidden end's denoiser query (including on terminal calls); (3) on a single-role revision with the other role hidden, `soft` for the hidden role stays conditioned on the rejected role in both `FieldQuery` and `soft_evidence_factors`. Fix (zero new parameters, zero new constants, zero extra denoiser/circuit passes; strengthens D2/D3/D6/D11 consistency while leaving D1-D11 unweakened): initialize `revised = []` before `if any(scopes):` (`dre/extract/reverse.py:219`), and inside `if any(revisions):` (`reverse.py:236-240`) populate `revised = [(row, result.scope.slot) for row, result in enumerate(retried) if result is not None and result.accepted]`. Right after computing and row-masking `soft` (`reverse.py:252-258`, before width-growth copying at `reverse.py:270-282`), if `soft is not None and revised:`, fill every field of `soft` at `(rev_rows, rev_slots)` with `SoftMask.fill(item.name)` (`dre/head/state.py:190-195`: `present=False`, `end_key=-1`, `end_estimated=False`, `inactive=0`, `evidence_*=-inf`, zero mixtures/entropy), matching newborn slots and `soft_feedback=False` rows. Revised slots still expose their newly accepted held values as exact revealed inputs in `next_values` (D3), unrevised slots keep their soft feedback unchanged, and `refine()` recomputes post-revision `SoftMask` for the next call (`reverse.py:456`). When no revision is accepted (`not revised`), execution is bit-identical. D11 pointer coupling is strengthened: a revised start no longer feeds stale `P(end | old_start)` into `FieldQuery`.",
+  "cost_first": "Zero new parameters, zero extra denoiser/circuit calls, and zero overhead when `not any(revisions)`. Unit tests in `tests/dre/extract/test_reverse.py` verify that on an accepted revision (`EMPTY -> positive`, start-change with hidden end, and single-role change), every `SoftMask` field at the revised `(row, slot)` equals `SoftMask.fill(name)` (`present=False`, `end_key=-1`, `inactive=0`, `evidence_*=-inf`), unrevised sibling slots retain identical `SoftMask` values, and non-revising calls are bit-identical. Tier 1 / Test 0 before Tier 3: (1) measure whether `latest.pt` triggers `accepted_revisions > 0` in training (`batch_objective`) or extraction; (2) on synthetic and forced-revision states (including on `latest.pt`), assert the functional oracle that post-revision `content_frame()` (`FieldQuery` outputs, `soft_evidence_factors`, hidden-field circuit laws) matches a clean `FieldState(next_values, fixed)` with `SoftMask.fill` on the revised slot and removes the stale `inactive_endpoint` / `P(end | old_start)` leak while leaving unrevised sibling slots unchanged; (3) verify scanned hardest-batch replay timing/VRAM parity per AGENTS.md.",
+  "design": "Start with Tier 1 / Test 0 deterministic unit tests, functional oracle probes on synthetic and forced-revision `latest.pt` states, and scanned hardest-batch replay parity. Per `experiments/README.md` Rules 5 and 9 and H201 (0 accepted retries at step 14681/14900), while live checkpoints accept 0 retries, a 10-minute Tier 3 15-doc `f1` probe has zero signal (identical reports score `KILLED` under `decide.mjs` because CI `[0, 0]` is not `> 0`) and must not be run or used as an F1 falsification kill test before retry acceptance rises.",
+  "interpretation": "Repairs a D2/D3/D6/D11 state-consistency bug on accepted revisions with zero compute cost. Because H201 measured 0 accepted circuit retries on the current live checkpoint (step 14900), judge this change on Tier 1 / Test 0 functional oracle parity and treat it as a correctness prerequisite for whenever revisions are accepted rather than running an underpowered Tier 3 F1 probe while retry acceptance is 0.",
+  "confounders": [
+    "In H201, step-14900 accepted 0/480 retries; while retry acceptance stays at 0, this path is never triggered on live checkpoints and a 10-minute Tier 3 F1 probe has zero signal (`decide.mjs` would score `[0, 0]` as `KILLED`).",
+    "Unrevised sibling slots in the same document retain pre-revision `SoftMask` (re-running `condition_pass` on the whole document would require an extra circuit pass; clearing only the revised slot avoids extra cost while removing direct stale self-conditioning).",
+    "15-document full validation has ~+-2.8 pp single-checkpoint F1 swing (experiments/README.md Rules 1, 2, 9)."
+  ],
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "recall",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 10,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h204/control.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h204/treatment.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification critic (e7dbdcf8-f18d-4a29-a256-83a83a53f110, separate model) verified D1-D11 preserved (D2/D3/D6/D11 strengthened, neutral 0 factors in soft_evidence_factors without NaN, existing tests intact). Required 3 exact edits before commit, all incorporated: (1) updated dre/extract/reverse.py line citations after H202 shift (219-258, 285; 236-240; 252-258); (2) explicitly specified initializing revised=[] before if any(scopes): (219) and clearing (rev_rows, rev_slots) right after 258 before width growth (270-282); (3) strengthened Tier 1 / Test 0 functional oracle (latest.pt accepted_revisions check, content_frame/FieldQuery/soft_evidence_factors oracle vs clean FieldState) and explicit Rules 5/9 gating against running a zero-signal Tier 3 F1 probe while retry acceptance is 0."
+  },
+  "decision": null
+}
