@@ -5,7 +5,8 @@
         --rust-phases RUN/phases.jsonl --rust-metrics RUN/metrics.jsonl
 
 The model starts from the Rust weights of `--reference` with fresh optimiser states. `--resume`
-gives the loader state, the next step, the seed and the packing limits. Each `--batch` (a
+gives the loader state, the next step, the seed and the packing limits; the EMPTY extra weight is
+the loader's estimate at that state, as a new training run takes it. Each `--batch` (a
 hardest-batch file) is one update on its documents; `--next-batches N` then draws N batches from the
 loader state. Updates run one after another on the same model, as training would.
 
@@ -25,7 +26,7 @@ from dre.data.packing import PackingLimits
 from dre.data.tokenizer import Tokenizer
 from dre.model import RelationExtractor
 from dre.train.negatives import CheckedNegatives
-from dre.train.update import Trainer
+from dre.train.update import Trainer, empty_extra_weight_at
 
 def microbatch_terms(batch: dict) -> dict:
     """One microbatch's terms under the names of the Rust `denoising_metrics` record."""
@@ -145,7 +146,8 @@ def main(argv=None):
     checked = options.get("checked_training_negatives")
     negatives = None if checked is None else CheckedNegatives(checked["path"], checked["sha256"], config)
     trainer = Trainer(model, tokenizer, options, PackingLimits(**resume["packing"]), resume["total_steps"],
-                      resume["next_step"], resume["rng_seed"], negatives, profile=not args.no_profile)
+                      resume["next_step"], resume["rng_seed"], negatives, profile=not args.no_profile,
+                      empty_extra_weight=empty_extra_weight_at(resume["loader"], preparer))
     loader = Loader(resume["loader"], preparer) if args.next_batches > 0 else None
     try:
         for path in [*args.batch, *[None] * max(args.next_batches, 0)]:

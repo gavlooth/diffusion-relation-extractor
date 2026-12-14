@@ -539,7 +539,8 @@ def test_nonanchor_fact_cannot_take_the_slot_of_a_gold_likelihood_target():
 
 
 def trainer(found, own, step=12):
-    return Trainer(found, Tokenizer(), options(own), PackingLimits(8, 4, 16, 8, 4, 16), 30, step, 19, profile=False)
+    return Trainer(found, Tokenizer(), options(own), PackingLimits(8, 4, 16, 8, 4, 16), 30, step, 19, profile=False,
+                   empty_extra_weight=0.0)
 
 
 @pytest.mark.parametrize("own", [0.0, 1.0])

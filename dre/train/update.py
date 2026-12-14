@@ -10,7 +10,7 @@ same document draws in smaller microbatches. A singleton refusal is fatal, as is
 when no microbatch can be made smaller. Non-finite losses and gradients are not retried.
 """
 
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, replace
 import gc
 import logging
@@ -18,6 +18,7 @@ import time
 
 import torch
 
+from dre.data.loader import Loader
 from dre.data.packing import plan_training_batch
 from dre.head.expand_weights import DECISION_LIFTS
 from dre.head.relation import definition_batch
@@ -112,16 +113,24 @@ def split_microbatch(documents, physical, limits, max_slots):
     return plans
 
 
+def empty_extra_weight_at(loader_state: dict, preparer) -> float:
+    """The loader's EMPTY extra weight at `loader_state`: what training takes when it starts a new run,
+    migrates, or resumes a snapshot written before the weight was stored."""
+    with closing(Loader(loader_state, preparer)) as loader:
+        return loader.empty_extra_weight()
+
+
 class Trainer:
     """The model with its two optimisers and the step they are at."""
 
     def __init__(self, model, tokenizer, options, limits, total_steps, step, seed, negatives=None, profile=True,
-                 empty_extra_weight=0.0):
+                 empty_extra_weight=None):
         refinement_call_limit(options["max_calls"])
         options = {k: v for k, v in options.items() if k not in ("min_training_calls", "max_training_calls")}
         self.model, self.tokenizer, self.options, self.limits = model, tokenizer, options, limits
         self.step, self.seed, self.negatives, self.profile = step, seed, negatives, profile
-        self.empty_extra_weight = float(empty_extra_weight)
+        # Unset (None) until a stored snapshot value or the loader's estimate gives the run's weight.
+        self.empty_extra_weight = None if empty_extra_weight is None else float(empty_extra_weight)
         self.total_steps = total_steps
         train = model.config["train"]
         self.schedule = Schedule(train["optimizer"], schedule_end(train["optimizer"], total_steps, options), train["phase"])
@@ -132,6 +141,9 @@ class Trainer:
 
     def _accumulate(self, documents, plans, timer, attempt):
         """Build/backpropagate one attempt; no model weight or optimiser state is changed."""
+        if self.empty_extra_weight is None:
+            raise ValueError("the EMPTY extra weight is unset: restore a snapshot that stores it, "
+                             "or take it from the loader with empty_extra_weight_at")
         model, device = self.model, self.model.device
         count = len(documents)
         attempt["physical"] = None
@@ -280,8 +292,9 @@ class Trainer:
 
         Model weights, the AdamW state of every group (moments and step counts), the circuit
         optimiser's momentum, step count and pending flows, the loader state after the last drawn
-        batch, the next step, the options and the random generator states. Rust optimiser files are
-        not read: a run started from Rust weights begins with fresh moments.
+        batch, the next step, the options, the EMPTY extra weight the run trains with and the random
+        generator states. Rust optimiser files are not read: a run started from Rust weights begins
+        with fresh moments.
         """
         device = self.model.device
         return {"version": 1, "config": self.model.config, "options": self.options, "model": self.model.state_dict(),
@@ -289,6 +302,7 @@ class Trainer:
                 "neural_parameter_names": adamw_names(self.model, self.neural),
                 "loader": loader_state, "next_step": self.step, "seed": self.seed, "schedule_end": self.schedule.end,
                 "total_steps": self.total_steps, "packing": asdict(self.limits),
+                "empty_extra_weight": self.empty_extra_weight,
                 "torch_rng": torch.get_rng_state(),
                 "cuda_rng": torch.cuda.get_rng_state_all() if device.type == "cuda" else None}
 
@@ -337,6 +351,8 @@ class Trainer:
                 self.checkpoint_upgrade["previous"] = snapshot["migration"]
         self.restore_circuit(circuit)
         self.step = snapshot["next_step"]
+        # A snapshot written before the weight was stored leaves it unset, to be taken from the loader.
+        self.empty_extra_weight = snapshot.get("empty_extra_weight")
         self.restore_rng(snapshot)
         return snapshot["loader"]
 

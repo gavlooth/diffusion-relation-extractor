@@ -353,6 +353,9 @@ def training(args, model, tokenizer, options, checkpoint, out):
     trainer = update.Trainer(model, tokenizer, options, PackingLimits(**checkpoint['packing']), checkpoint['total_steps'],
                              checkpoint['next_step'], checkpoint['seed'], negatives, profile=True)
     trainer.restore(checkpoint)
+    if trainer.empty_extra_weight is None:
+        # The checkpoint predates the stored weight: take the loader's estimate, as training's resume does.
+        trainer.empty_extra_weight = update.empty_extra_weight_at(checkpoint['loader'], prepare)
     print('training: prepared', [(doc.record['id'], doc.token_count, doc.fully_labelled) for doc in documents], flush=True)
 
     def run(measured, patches, trace, cpu):

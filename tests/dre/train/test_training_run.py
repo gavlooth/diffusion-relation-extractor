@@ -297,6 +297,7 @@ def test_migration_preserves_adam_history_by_name_and_starts_fresh_entries_at_ze
     target_model.extra = torch.nn.ParameterList([torch.nn.Parameter(torch.zeros(2)) for _ in range(2)])
     source_model.keep.decision_output = torch.nn.Linear(source_model.keep.width, 7)
     source, target = trainer(source_model, own=0), trainer(target_model, own=0)
+    source.empty_extra_weight, target.empty_extra_weight = 2.5, None
     old_params, params = dict(source.model.named_parameters()), dict(target.model.named_parameters())
     fresh = ["keep.initial", "keep.decision_output.weight", "keep.decision_output.bias"]
     for i, name in enumerate([*fresh, "extra.0", "extra.1", "denoiser.head_norm.weight"], 1):
@@ -323,6 +324,8 @@ def test_migration_preserves_adam_history_by_name_and_starts_fresh_entries_at_ze
     torch.rand(3)
     migration = run.migrate(target, old, [], (), plan)
     assert torch.equal(torch.get_rng_state(), old["torch_rng"])
+    # A migration starts a new run configuration: training takes the weight from the loader, not the old run.
+    assert old["empty_extra_weight"] == 2.5 and target.empty_extra_weight is None
     assert target.circuit.steps == source.circuit.steps == 1
     for channel, values in source.circuit.momentum.items():
         for before, after in zip(values, target.circuit.momentum[channel], strict=True):
@@ -647,3 +650,34 @@ def test_training_resumes_through_latest_after_a_rollback_and_keeps_both_saves(t
     first, again = rows(output / "metrics.jsonl")
     assert first["step"] == again["step"] == 12
     assert first["objective"] == again["objective"] and first["tokens"] == again["tokens"]
+
+
+def microbatch_empty_weights(path):
+    return [batch["empty_extra_weight"] for row in rows(path) for batch in row["microbatches"]]
+
+
+def test_resume_keeps_the_stored_empty_extra_weight_and_an_older_snapshot_takes_the_loader(training, tmp_path,
+                                                                                          monkeypatch, capsys):
+    # The estimate moves with the documents drawn so far, as the token-share estimate does.
+    monkeypatch.setattr(run.Loader, "empty_extra_weight", lambda self: 1.0 + self.state["emitted_documents"])
+    output = tmp_path / "weighted"
+    args = [*training(output), "--stop-at-step", "13"]
+    older = torch.load(output / "latest.pt", weights_only=False)
+    del older["empty_extra_weight"]
+    torch.save(older, output / "latest.pt")
+    run.main(args)
+    assert torch.load(output / "latest.pt", weights_only=False)["empty_extra_weight"] == 1.0
+    run.main(args[:-2])
+    assert torch.load(output / "latest.pt", weights_only=False)["loader"]["emitted_documents"] == 4
+    assert torch.load(output / "latest.pt", weights_only=False)["empty_extra_weight"] == 1.0
+    assert set(microbatch_empty_weights(output / "metrics.jsonl")) == {1.0}
+    sources = [json.loads(line)["source"] for line in capsys.readouterr().out.splitlines()
+               if line.startswith('{"kind": "empty_extra_weight"')]
+    assert sources == ["loader at this resume; the snapshot predates the stored weight", "snapshot"]
+
+
+def test_an_update_refuses_an_unset_empty_extra_weight():
+    unset = trainer(model(), own=0)
+    unset.empty_extra_weight = None
+    with pytest.raises(ValueError, match="EMPTY extra weight is unset"):
+        unset.update([document("abcd")])

@@ -4,7 +4,9 @@ Once OUTPUT/latest.pt exists, both optimisers, the random generators and the loa
 that trusted Python checkpoint, not from the Rust files. A five-field keep network is
 upgraded to paired keeps on native resume; its three changed tensors start fresh AdamW
 history, and the next snapshot records the upgrade. OUTPUT/STOP or SIGTERM requests a
-checkpoint after the current update. Remove STOP before restarting. Training metrics use the
+checkpoint after the current update. Remove STOP before restarting. Each snapshot stores the EMPTY
+extra objective weight the run trains with and a resume restores it; a new run, a migration, or a
+resume of a snapshot written before the weight was stored takes it from the loader. Training metrics use the
 step passed to the objective and schedule; validation labels the checkpoint by its next step.
 
 `--migrate-from PLAN.json` starts a new output directory from a Python checkpoint of an older
@@ -332,7 +334,14 @@ def train(args, stopped):
     schedule = ValidationSchedule()
     with closing(Loader(loader_state, preparer)) as loader:
         del loader_state
-        trainer.empty_extra_weight = loader.empty_extra_weight()
+        if trainer.empty_extra_weight is not None:
+            source = "snapshot"
+        else:
+            trainer.empty_extra_weight = loader.empty_extra_weight()
+            source = ("loader at this resume; the snapshot predates the stored weight" if resuming
+                      else "loader at migration" if migration is not None else "loader at new run")
+        print(json.dumps(dict(kind="empty_extra_weight", value=trainer.empty_extra_weight, source=source)),
+              flush=True)
         saved_step = trainer.step if resuming and not upgraded else None
         saved_at = time.monotonic()
         while (options["train_indefinitely"] or trainer.step < options["steps"]) and not stopping():

@@ -368,6 +368,12 @@ def main():
     if args.time:
         trainer.restore(snapshot)
         trainer.step = args.step
+    else:
+        trainer.empty_extra_weight = snapshot.get('empty_extra_weight')
+    if trainer.empty_extra_weight is None:
+        # The checkpoint predates the stored weight: take the loader's estimate, as training's resume does.
+        trainer.empty_extra_weight = update.empty_extra_weight_at(snapshot['loader'], preparer)
+    if args.time:
         del snapshot
         out = trainer.update(documents)
         emit('timing', seconds=out['seconds'], peak_memory_bytes=out['peak_memory_bytes'],
