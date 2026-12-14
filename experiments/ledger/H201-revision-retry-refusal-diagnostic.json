@@ -45,5 +45,12 @@
     "status": "approved",
     "notes": "Independent critic on a different model. First pass: revise, with four exact changes (refusal reasons per extra draw; raw-value proxy note for the same-event test; true release corrected to deferral through refine and the keep network and left unmeasured; two confounders). Second pass on the revision: approved, \"All four changes are correct and complete\"; it confirmed the rerun scoring via released.evidence(state=process.state), gold_facts trajectory-row indexing, coupled uniform streams, an unchanged trajectory, and D1-D11 untouched. Probe pinned on dgx-christos: ~/dre-scratch/experiments/H201-revision-retry-refusal-diagnostic/revision_retry_probe.py, sha256 35f65a1aa9543155a5f3351c51235442b92dcaad861b1ee8b163fc3000f3fe79."
   },
-  "decision": null
+  "decision": {
+    "verdict": "INCONCLUSIVE; held",
+    "recorded": "2026-12-14",
+    "effect": "Fixed checkpoint step-14900, one quick-cohort document, 3 chosen scopes (none labelled right), 32 extra draws per scope and circuit. Accepted: 0/3 production draws (stale arm only) and 0/96 extra draws in each arm. Extra draws differing from the old value: 48/96 stale, 82/96 rerun; mean old-event probability 0.479 stale, 0.184 rerun; no sampled draw scored above the old event in either arm.",
+    "cost": "Extra denoise 0.126 s per call with a chosen scope against 4.94 s per call (CPU, 8 threads); probe 106.9 s after a first attempt that the oneDNN aarch64 JIT failed and a rerun with oneDNN disabled.",
+    "reading": "On these scopes the strict rule refused because none of the sampled alternatives scored higher than the old event, even after release (the true mode was not enumerated), and the refusals kept a value that agrees with a labelled fact. No cheap evidence here supports changing the retry, the rerun or the release path; this is a point estimate on one document, not a quality verdict.",
+    "results": "experiments/results/H201-revision-retry-refusal-diagnostic.json"
+  }
 }

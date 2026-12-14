@@ -1,0 +1,129 @@
+[
+  {
+    "id": "H201-revision-retry-refusal-diagnostic",
+    "test_index": 0,
+    "tier": 2,
+    "kind": "fixed_checkpoint",
+    "verdict": "INCONCLUSIVE",
+    "reasons": [
+      "one canonical document and three scopes: a point estimate without an interval; not a quality verdict"
+    ],
+    "recorded": "2026-12-14",
+    "n_documents": 1,
+    "document": "Çağlar Söyüncü",
+    "cohort": "quick validation cohort, document 0",
+    "checkpoint": {
+      "run": "py-ghc",
+      "step": 14900,
+      "code": "3cbaf2b4",
+      "sha256": "5d26b8a7f56829318d2d5e5daddc1b9a6782326cb16fcc4d29e7749f15ec863c"
+    },
+    "evidence": {
+      "folder": "dgx-christos:~/dre-scratch/experiments/H201-revision-retry-refusal-diagnostic",
+      "probe_sha256": "35f65a1aa9543155a5f3351c51235442b92dcaad861b1ee8b163fc3000f3fe79",
+      "probe_json_sha256": "887b6e33d347d6b06517ad1b58fa6a620743b90fee2da5b1979030addd96527a",
+      "probe_log_sha256": "31bfce615cb9ea91dc5ef33f4b7427bf894aa116bbf39ca7bc41b7bdd6cdcd3f",
+      "onednn_failure_log_sha256": "a2e43a02994298f82edb8cc690ba3311e7c1f685a0cad1f8f14c6987289d1113"
+    },
+    "host": {
+      "device": "CPU only, 8 threads on cores 10-17 of dgx-christos; no GPU use, live trainers untouched",
+      "first_attempt": "failed before any reverse call: the oneDNN aarch64 JIT rejected the encoder wavelet conv1d dilation (RuntimeError: illegal immediate parameter (range error), probe-onednn-failure.log)",
+      "retry": "rerun at once with torch.backends.mkldnn.enabled = False set by a wrapper before running the unchanged pinned probe (PyTorch reference convolution); completed in 106.9 s"
+    },
+    "scopes": {
+      "chosen": 3,
+      "trajectory_calls": 36,
+      "calls_with_a_chosen_scope": [
+        1,
+        2
+      ],
+      "labelled_right": 0,
+      "slots_with_any_right_scope": 0,
+      "note": "All three chosen scopes release the whole held fact [497, 0, 14, 123, 137] in three trajectories; the document has 34 labelled facts. At step 14681 the policy chose a scope on 480 of 480 trajectory calls; at step 14900 on this document on 3 of 36."
+    },
+    "stale": {
+      "production_draws": {
+        "accepted": 0,
+        "attempts": 3,
+        "differ_from_old": 2
+      },
+      "extra_draws": {
+        "accepted": 0,
+        "draws": 96,
+        "differ_from_old": 48,
+        "agree_with_a_labelled_fact": 48,
+        "refused": {
+          "repeats_old": 48,
+          "non_finite": 0,
+          "lower_or_equal": 48,
+          "gain_within_rounding": 0
+        }
+      },
+      "old_probability": [
+        0.4985,
+        0.5335,
+        0.4049
+      ],
+      "mean_old_probability": 0.479,
+      "best_gain_over_old": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "median_gain_over_old": [
+        0.0,
+        0.0,
+        -0.6552
+      ]
+    },
+    "rerun": {
+      "extra_draws": {
+        "accepted": 0,
+        "draws": 96,
+        "differ_from_old": 82,
+        "agree_with_a_labelled_fact": 37,
+        "refused": {
+          "repeats_old": 14,
+          "non_finite": 0,
+          "lower_or_equal": 82,
+          "gain_within_rounding": 0
+        }
+      },
+      "old_probability": [
+        0.1675,
+        0.2768,
+        0.1077
+      ],
+      "mean_old_probability": 0.184,
+      "best_gain_over_old": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "median_gain_over_old": [
+        -1.2789,
+        -1.67,
+        -2.1395
+      ],
+      "same_uniform_draws": {
+        "accepted": 0,
+        "attempts": 3,
+        "differ_from_old": 2,
+        "note": "the production uniforms drawn again under the rerun circuit; not a production draw, which exists only in the stale arm"
+      }
+    },
+    "cost": {
+      "mean_seconds_per_call": 4.942,
+      "mean_production_retry_seconds": 0.269,
+      "mean_extra_denoise_seconds": 0.126,
+      "extra_denoise_seconds": [
+        0.119,
+        0.119,
+        0.141
+      ],
+      "note": "CPU timings; one extra denoise per call with a chosen scope is about 2.5% of the mean call on this host"
+    },
+    "reading": "No sampled draw in either circuit scored above the old event (best gain 0.0 in all six scope-circuit pairs): 0 of 3 production draws were accepted (stale arm, the only one that decides the trajectory) and 0 of 96 extra draws in each arm. Releasing the scope and rerunning the denoiser lowered the old event's probability from a mean 0.479 to 0.184 and raised the share of extra draws differing from the old value from 48/96 to 82/96, but none of the sampled alternatives scored higher than the old event, which the strict rule requires; the true mode was not enumerated. On these scopes the refusal therefore comes from the acceptance rule refusing every sampled alternative, not from the stale circuit alone. None of the three scopes was labelled right; under the stale circuit every draw that agreed with a labelled fact (48/96) was a repeat of the old value, so keeping it was right, and the rerun moved draws onto unlabelled values (37/96 agree). Some draws counted as differing score exactly the old event's probability: the differ test compares raw values and two values can be one circuit event. True release was not run.",
+    "decision": "Held: no production change. One document, three scopes and one checkpoint give no interval and no quality verdict."
+  }
+]
