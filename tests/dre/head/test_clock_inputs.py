@@ -36,11 +36,21 @@ def test_decision_readouts_do_not_depend_on_the_units_of_their_vector_blocks():
     memory, current = torch.randn(4, 8, dtype=torch.double), torch.randn(4, 24, dtype=torch.double)
     scalars = torch.rand(4, len(DECISION_SCALARS), dtype=torch.double)
     law = torch.softmax(torch.randn(4, 7, dtype=torch.double), -1)
-    logits, hidden = clock.readout(memory, current, scalars, law)
-    # The current read's pools arrive normalised and its scalars raw, so only memory and law are rescaled.
-    scaled_logits, scaled_hidden = clock.readout(memory * 1e3, current, scalars, law * 50)
+    # Rescale in the rms >> sqrt(eps) regime (eps=1e-5); the current read's pools arrive normalised.
+    logits, hidden = clock.readout(memory * 1e3, current, scalars, law * 1e3)
+    scaled_logits, scaled_hidden = clock.readout(memory * 1e6, current, scalars, law * 5e4)
     torch.testing.assert_close(scaled_logits, logits, rtol=1e-9, atol=1e-9)
     torch.testing.assert_close(scaled_hidden, hidden, rtol=1e-9, atol=1e-9)
+
+
+def test_unit_scale_uses_rms_norm_eps_with_bounded_zero_gradient():
+    import math
+    from dre.head.trajectory import unit_scale
+
+    block = torch.zeros(2, 8, requires_grad=True)
+    scaled = unit_scale(block)
+    scaled.sum().backward()
+    torch.testing.assert_close(block.grad, torch.full_like(block, 1.0 / math.sqrt(1e-5)))
 
 
 def test_scalar_groups_keep_raw_values_beside_two_layer_lifts_of_32_or_48_channels():

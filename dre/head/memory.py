@@ -55,8 +55,8 @@ class DocumentMemory(nn.Module):
 
     def inputs(self, pooled_document, pooled_slots, scalars):
         """The current read, also used without recomputing it by the count head."""
-        document = F.rms_norm(pooled_document, (self.pooled_width,))
-        slots = F.rms_norm(pooled_slots, (self.pooled_width,))
+        document = F.rms_norm(pooled_document, (self.pooled_width,), eps=1e-5)
+        slots = F.rms_norm(pooled_slots, (self.pooled_width,), eps=1e-5)
         lifted = [F.gelu(layer(scalars[:, list(kind)]))
                   for kind, layer in zip(MEMORY_KINDS, self.scalar_lifts, strict=True)]
         return torch.cat((document, slots, scalars, *lifted), -1)

@@ -21,8 +21,8 @@ def test_current_read_retains_raw_scalars_and_full_pools():
     scalars = torch.randn(2, len(MEMORY_SCALARS))
     current = memory.inputs(document, slots, scalars)
     assert [layer.out_features for layer in memory.scalar_lifts] == [128, 128, 128, 64, 64, 64, 128]
-    torch.testing.assert_close(current[:, :3], torch.nn.functional.rms_norm(document, (3,)))
-    torch.testing.assert_close(current[:, 3:6], torch.nn.functional.rms_norm(slots, (3,)))
+    torch.testing.assert_close(current[:, :3], torch.nn.functional.rms_norm(document, (3,), eps=1e-5))
+    torch.testing.assert_close(current[:, 3:6], torch.nn.functional.rms_norm(slots, (3,), eps=1e-5))
     torch.testing.assert_close(current[:, 6:6 + len(MEMORY_SCALARS)], scalars)
 
 
@@ -55,3 +55,17 @@ def test_other_documents_and_counterfactual_reads_do_not_change_memory():
     torch.testing.assert_close(result[0], after[0])
     torch.testing.assert_close(incoming, before)
     assert not torch.equal(result[1], after[1])
+
+
+def test_memory_inputs_zero_pool_gradient_matches_rms_norm_eps():
+    import math
+
+    memory = DocumentMemory(pooled_width=3, width=4)
+    document = torch.zeros(2, 3, requires_grad=True)
+    slots = torch.zeros(2, 3, requires_grad=True)
+    scalars = torch.zeros(2, len(MEMORY_SCALARS))
+    current = memory.inputs(document, slots, scalars)
+    current[:, :6].sum().backward()
+    expected = torch.full((2, 3), 1.0 / math.sqrt(1e-5))
+    torch.testing.assert_close(document.grad, expected)
+    torch.testing.assert_close(slots.grad, expected)

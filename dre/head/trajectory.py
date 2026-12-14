@@ -65,7 +65,7 @@ def decision_scalars(state, valid, counts, levels, calls, log_probabilities, pre
 
 def unit_scale(block):
     """One RMS normalisation per input block, so no block's units set the scale of another."""
-    return F.rms_norm(block, (block.shape[-1],))
+    return F.rms_norm(block, (block.shape[-1],), eps=1e-5)
 
 
 class DecisionInputs(nn.Module):
