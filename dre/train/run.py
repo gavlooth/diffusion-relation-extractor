@@ -21,8 +21,10 @@ step clocks, the absolute step, loader, seed and random streams carry over. If t
 import argparse
 from contextlib import closing, contextmanager
 import json
+import math
 import os
 from pathlib import Path
+import re
 import signal
 import tempfile
 import time
@@ -46,6 +48,11 @@ def append_row(path, row):
         stream.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
 
 
+#: Owner retention policy (2026-12-14): keep the 2 newest step checkpoints plus best.pt.
+KEEP_LATEST_CHECKPOINTS = 2
+_STEP_CHECKPOINT = re.compile(r"^step-(\d+)\.pt$")
+
+
 def save_checkpoint(path, trainer, loader, identity, migration):
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", delete=False) as stream:
         temporary = Path(stream.name)
@@ -60,6 +67,90 @@ def save_checkpoint(path, trainer, loader, identity, migration):
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def _link_replace(source: Path, target: Path) -> None:
+    """Atomically point `target` at `source` via a same-directory hardlink (zero extra disk copy)."""
+    temporary = Path(tempfile.mktemp(dir=target.parent, prefix=target.name + ".link."))
+    try:
+        os.link(source, temporary)
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _write_json_atomic(path: Path, payload: dict) -> None:
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=path.name + ".", delete=False, encoding="utf-8") as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(payload, stream, allow_nan=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def prune_checkpoints(output: Path, *, keep_latest: int = KEEP_LATEST_CHECKPOINTS) -> list[Path]:
+    """Remove older `step-*.pt` snapshots beyond the `keep_latest` highest steps; `best.pt` stays untouched."""
+    numbered = []
+    for entry in output.iterdir():
+        match = _STEP_CHECKPOINT.match(entry.name)
+        if match and entry.is_file():
+            numbered.append((int(match.group(1)), entry))
+    numbered.sort(key=lambda item: item[0])
+    removed = []
+    for _, stale in numbered[:-keep_latest] if keep_latest > 0 else numbered:
+        stale.unlink(missing_ok=True)
+        removed.append(stale)
+    return removed
+
+
+def save_retained_checkpoint(output: Path, trainer, loader, identity, migration, *,
+                             keep_latest: int = KEEP_LATEST_CHECKPOINTS) -> Path:
+    """Save `step-<next_step>.pt`, atomically link `latest.pt` to it, and prune older step checkpoints."""
+    step_path = output / f"step-{trainer.step}.pt"
+    save_checkpoint(step_path, trainer, loader, identity, migration)
+    _link_replace(step_path, output / "latest.pt")
+    prune_checkpoints(output, keep_latest=keep_latest)
+    return step_path
+
+
+def update_best_checkpoint(output: Path, checkpoint: Path, row: dict) -> bool:
+    """Promote `checkpoint` to `best.pt` + `best.json` when a `full` validation row sets a new best terminal F1."""
+    if row.get("cohort") != "full" or "error" in row:
+        return False
+    paired = row.get("paired_first_last")
+    if not isinstance(paired, dict) or not isinstance(paired.get("terminal"), dict):
+        return False
+    terminal = paired["terminal"]
+    f1 = terminal.get("f1")
+    if not isinstance(f1, (int, float)) or not math.isfinite(f1):
+        return False
+    best_pt = output / "best.pt"
+    best_meta = output / "best.json"
+    series = row.get("validation_series")
+    if best_pt.is_file() and best_meta.is_file():
+        try:
+            previous = json.loads(best_meta.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            previous = None
+        if (isinstance(previous, dict) and previous.get("validation_series") == series
+                and isinstance(previous.get("f1"), (int, float)) and f1 <= previous["f1"]):
+            return False
+    _link_replace(checkpoint, best_pt)
+    _write_json_atomic(best_meta, {
+        "step": row["step"],
+        "cohort": row["cohort"],
+        "f1": f1,
+        "rematched_gold_log_p": terminal.get("rematched_gold_log_p"),
+        "fixed_target_gold_log_p": terminal.get("fixed_target_gold_log_p"),
+        "validation_series": series,
+        "cohort_sha256": row.get("cohort_sha256"),
+        "trusted_inventory_sha256": row.get("trusted_inventory_sha256"),
+    })
+    return True
 
 
 @contextmanager
@@ -241,7 +332,7 @@ def train(args, stopped):
                 result["restart_reason"] = restart
             append_row(args.output / "metrics.jsonl", result)
             if restart:
-                save_checkpoint(latest, trainer, loader, identity, migration)
+                save_retained_checkpoint(args.output, trainer, loader, identity, migration)
                 if not stopping() and (options["train_indefinitely"] or trainer.step < options["steps"]):
                     print(json.dumps(dict(kind="restart", reason=restart, next_step=trainer.step)), flush=True)
                     raise SystemExit(os.EX_TEMPFAIL)
@@ -250,7 +341,7 @@ def train(args, stopped):
             due = schedule.due(stopped=stopping())
             if (due or (interval and trainer.step % interval == 0)
                     or time.monotonic() - saved_at >= options["checkpoint_minutes"] * 60):
-                save_checkpoint(latest, trainer, loader, identity, migration)
+                save_retained_checkpoint(args.output, trainer, loader, identity, migration)
                 saved_step, saved_at = trainer.step, time.monotonic()
             for name in due:
                 if stopping():
@@ -261,8 +352,9 @@ def train(args, stopped):
                 if row is not None:
                     schedule.record(name, row["seconds"])
                     append_row(validation_log, row)
+                    update_best_checkpoint(args.output, latest, row)
         if saved_step != trainer.step:
-            save_checkpoint(latest, trainer, loader, identity, migration)
+            save_retained_checkpoint(args.output, trainer, loader, identity, migration)
 
 
 def main(argv=None):

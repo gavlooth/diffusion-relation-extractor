@@ -482,3 +482,47 @@ def test_interrupted_checkpoint_write_preserves_previous_snapshot(training, tmp_
         run.main([*args, "--stop-at-step", "13"])
     assert latest.read_bytes() == before
     assert set(output.iterdir()) == {latest, output / "metrics.jsonl"}
+
+
+def test_checkpoint_pruning_keeps_two_latest_and_preserves_best_across_prunes(tmp_path):
+    output = tmp_path / "run"
+    output.mkdir()
+    loader = SimpleNamespace(snapshot=lambda: {"emitted": 1})
+
+    def fake_trainer(step):
+        return SimpleNamespace(step=step, snapshot=lambda l: {"next_step": step, "loader": l})
+
+    def full_row(step, f1, series="s1"):
+        return {
+            "step": step, "cohort": "full", "validation_series": series,
+            "cohort_sha256": "c", "trusted_inventory_sha256": "t",
+            "paired_first_last": {"terminal": {"f1": f1, "rematched_gold_log_p": -7.0, "fixed_target_gold_log_p": -9.0}},
+        }
+
+    # Save 4 steps; step 2 achieves the best full F1 (0.35), while quick F1 (0.99) is ignored.
+    run.save_retained_checkpoint(output, fake_trainer(10), loader, {}, None)
+    assert run.update_best_checkpoint(output, output / "latest.pt", full_row(10, 0.25))
+
+    run.save_retained_checkpoint(output, fake_trainer(20), loader, {}, None)
+    assert run.update_best_checkpoint(output, output / "latest.pt", full_row(20, 0.35))
+    assert not run.update_best_checkpoint(output, output / "latest.pt", {**full_row(20, 0.99), "cohort": "quick"})
+
+    run.save_retained_checkpoint(output, fake_trainer(30), loader, {}, None)
+    assert not run.update_best_checkpoint(output, output / "latest.pt", full_row(30, 0.30))
+
+    run.save_retained_checkpoint(output, fake_trainer(40), loader, {}, None)
+    assert not run.update_best_checkpoint(output, output / "latest.pt", full_row(40, 0.32))
+
+    # Only step-30.pt and step-40.pt remain among numbered checkpoints; latest.pt == step 40; best.pt == step 20.
+    step_files = sorted(p.name for p in output.glob("step-*.pt"))
+    assert step_files == ["step-30.pt", "step-40.pt"]
+    assert torch.load(output / "latest.pt", weights_only=False)["next_step"] == 40
+    assert torch.load(output / "best.pt", weights_only=False)["next_step"] == 20
+    assert json.loads((output / "best.json").read_text())["f1"] == pytest.approx(0.35)
+
+    # A new best at step 50 promotes best.pt and prunes step-30.pt.
+    run.save_retained_checkpoint(output, fake_trainer(50), loader, {}, None)
+    assert run.update_best_checkpoint(output, output / "latest.pt", full_row(50, 0.41))
+    assert sorted(p.name for p in output.glob("step-*.pt")) == ["step-40.pt", "step-50.pt"]
+    assert torch.load(output / "best.pt", weights_only=False)["next_step"] == 50
+    assert json.loads((output / "best.json").read_text())["f1"] == pytest.approx(0.41)
