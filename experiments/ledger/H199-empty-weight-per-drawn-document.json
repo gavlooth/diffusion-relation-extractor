@@ -1,0 +1,54 @@
+{
+  "id": "H199-empty-weight-per-drawn-document",
+  "created": "2026-12-14T17:34:27.000Z",
+  "status": "registered",
+  "claim": "The EMPTY extra weight is a Horvitz-Thompson excess weight on a per-document term, so its inclusion probability is the probability that a drawn training document (one objective row) is completely labelled. The current estimate is the complete share of drawn tokens instead. Computing it per drawn document, from the per-source drawn-document counts the loader state already keeps, gives the probability the term needs, at no compute cost.",
+  "mechanism": "Code facts: `EventLoss.empty_conditional` is a per-document vector [D], −log P(E | T⁺ ∧ A ∧ C), set only on complete documents with EMPTY slots (dre/train/loss.py:66, 107-117). The objective builds a positive-only target per complete document row (dre/train/objective.py:680), passes it to `event_loss` (objective.py:695), and constructs `empty_extra = event.empty_conditional * empty_extra_weight` (objective.py:698-699) and scales it by the batch-level `event_scale` like the positive terms (objective.py:705). The weight is `1/p - 1` from `Loader.empty_extra_weight` (dre/data/loader.py:304-308). Training takes it from the loader only when the snapshot stores none, which covers a new run, a migration, or a snapshot written before 29ad061a (dre/train/run.py:340); replay tools use `empty_extra_weight_at` (dre/train/update.py:116). Defect: `Loader.complete_document_probability` (loader.py:276-302) multiplies each source's consumed token count by its trusted record share (`trusted training records / shard records`). That is the complete share of drawn tokens, not of drawn documents. Horvitz-Thompson weighting of a per-row term needs π = P(row is complete), so that Σ_rows 1{complete}·L/π estimates Σ_rows L. Offline evidence (tier 1, live py-ghc run, read-only): over 2,397 updates (steps 12483..14878, 164,706 drawn documents), metrics.jsonl gives a realized complete-document fraction of 0.0799 (update-bootstrap 95% CI 0.0764–0.0839, weight 11.52) and a realized complete-token fraction of 0.2008 (CI 0.194–0.209, weight 3.98). The current estimate is 0.2005 (logged weight 3.9878): it tracks tokens. The H197 entry's 0.0805 was document-weighted. On the live latest.pt loader state (step 14880), Σ_s documents_s·share_s / Σ_s documents_s = 0.0805, inside the realized document CI. Completeness is essentially one source: redocred has share 1.0, redfm 0.0024, sredfm 7.7e-6, klue and webred 0. Change (necessary adaptation: the task's partial labels leave EMPTY unsupervised outside complete documents; zero new constants, zero new parameters): `complete_document_probability` returns Σ_s D_s·min(1, trusted_s/records_s) / Σ_s D_s, with D_s = Σ position['documents'] over source s. A loader state that has drawn no document (a fresh initial_state) has no draw mix yet. Training then takes the weight after its first logical batch is drawn, before the first update, from the documents that batch drew, with no extra draw. At the live settings that batch fills a 2,048-document bucket and gives p = 0.0791 (weight 11.65) for three loader seeds, inside the realized document CI. A resume of a state with draws still takes the weight before drawing. The fallback on SOURCES token weights is removed: it gives the token fraction. Snapshots that store a weight keep it (29ad061a); only derived weights change. Preserves D1-D11.",
+  "cost_first": "No tensor, memory or time change: one scalar computed once per process start from loader state already in memory. Cost test 0 is the CPU unit test of the estimator and the train test suite on dgx-christos.",
+  "design": "Tier 1 (done, offline): estimator against the realized fractions above. Tier 3: a paired training probe from the same py-ghc checkpoint and exact loader state/data order (<=20 min total), control at weight 3.9878, treatment at the per-document estimate on the same state. Evaluate on the 15-document full validation cohort, reporting D9 paired_first_last F1, fixed_target_gold_log_p and rematched_gold_log_p, precision, recall, emitted facts per document against gold facts per document, non-empty slot fraction, and runtime/peak memory. The probe pauses the service; it runs only when the owner or the landing manager schedules that pause.",
+  "interpretation": "The targeted quantity is the per-row inclusion probability; tier 1 shows the estimate now matches the realized document fraction. Training-quality effect: a weight about 2.9x larger puts more EMPTY supervision on complete documents. The predicted signature is fewer emitted facts per gold fact and higher precision, at some cost to recall. Judge it by averaged trends over the probe window (experiments/README.md rules 1, 2 and 7), not one endpoint. H197 bundled its token-share weighting with four other changes, so its likelihood gain does not isolate this weight.",
+  "confounders": [
+    "Completeness is confined to redocred, so EMPTY supervision on complete rows stands in for other sources' missing EMPTY supervision under a source shift; neither unit removes that bias.",
+    "H197's measured rematched_gold_log_p recovery came with four other simultaneous changes and cannot be attributed to the 11.43 to 3.99 weight change alone.",
+    "15-document validation has about +-3 pp single-checkpoint F1 swing (experiments/README.md rules 1, 2 and 6).",
+    "The live run's latest.pt predates the stored weight: restarting it on this build derives the per-document weight instead of keeping 3.9878, unless it was first restarted on a build that stores the weight (29ad061a).",
+    "A fresh run's weight comes from the first logical batch's bucket only (2,048 documents at the live settings, p = 0.0791 against 0.0805 after a million draws) and is then stored for the run; a much smaller documents_per_batch or tokens_per_batch would give a noisier bucket. A token-share fallback was not used: it gives the token fraction (about 2.5 times the document fraction here)."
+  ],
+  "signature": [
+    {
+      "metric": "precision",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "f1",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 18,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h198/control.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h198/treatment.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification critic (different model) approved: per-drawn-document is the inclusion probability for the per-row term empty_conditional [D]; all cited code facts verified; tier-1 evidence measures the targeted quantity; D1-D11 unchanged; no cheaper falsifier than the tier-3 probe. Changes: (4) the objective.py citation was corrected, accepted; (3) a confounder about the zero-drawn-document path was added, accepted in reworded form; (1) keep the SOURCES token-share fallback for zero drawn documents: the fallback was not adopted, because it is about 2.5x off in token units and would be stored for the whole run, but the concern stands: a fresh trusted initial_state is a supported new-run input. Resolved after review by taking the weight after the first drawn logical batch, before the first update; the estimator is unchanged; (2) differs ['empty_extra_weight'], not adopted: train_probe arms differ in model, the value the schema admits, and the weight is a training setting, not a report setting."
+  },
+  "decision": null
+}
