@@ -208,13 +208,12 @@ class ReverseProcess:
         next_values = self.state.values
         revisions = [0] * self.rows
         source, spans = self._source()
-        examples = revision_inputs(self, frame, prepared.document_memory, spans) if any(self.counts) else None
+        examples = (revision_inputs(self, frame, prepared.document_memory, spans, eligible_rows=retry_rows)
+                    if any(self.counts) else None)
         self.revision_examples = examples
         if examples is not None:
             logits = self.model.revision(examples.inputs, examples.masks)
             scopes = chosen_scopes(logits, examples.masks, examples.slots, self.rows)
-            if retry_rows is not None:
-                scopes = [scope if enabled else None for scope, enabled in zip(scopes, retry_rows, strict=True)]
         else:
             scopes = [None] * self.rows
         if any(scopes):

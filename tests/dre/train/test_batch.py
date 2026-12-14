@@ -402,6 +402,18 @@ def test_uneven_exposure_matches_dense_calls_through_the_attached_gradient(monke
         torch.testing.assert_close(left, right, rtol=1e-8, atol=1e-10)
 
 
+def test_forward_corrupted_rows_do_not_supervise_revision_network():
+    found = model().double().eval()
+    documents = [document("abcdef"), document("ghij")]
+    physical = Microbatch(((0, 1),), 16, 3, False)
+    relations = torch.randn(3, 4, dtype=torch.float64)
+    result = batch_objective(found, documents, physical, relations, options(0.), step=5, seed=19, pad_id=0)
+    assert all(not own for own in result.metrics["own"])
+    assert result.metrics["revision_loss"] == 0.0
+    grad, = torch.autograd.grad(result.loss, (found.revision.output.weight,), allow_unused=True)
+    assert grad is None
+
+
 def test_an_unlabelled_fact_of_a_partly_labelled_document_adds_no_loss_and_no_slot_target():
     found = model().eval()
     relations = torch.randn(3, 4)

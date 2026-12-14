@@ -5,6 +5,7 @@ import math
 from random import Random
 from types import SimpleNamespace
 
+import pytest
 import torch
 from torch.func import functional_call
 
@@ -208,3 +209,25 @@ def test_releasing_a_copy_gives_the_document_room_for_a_distinct_fact():
     record, = records[0]
     assert not record.leave.item()
     assert record.right.tolist() == [[False, False, True]] * 2
+
+
+def test_record_revision_and_revision_inputs_exclude_ineligible_rows():
+    from dre.train.objective import _record_revision
+
+    first = GoldFact(1, ((2, 3),), ((6, 7),))
+    second = GoldFact(2, ((4, 5),), ((8, 9),))
+    held = [[[1, 2, 3, 6, 7]], [[8, 2, 3, 6, 7]]]
+    masks = torch.tensor([[0, 6, 24, 31]] * 2)
+    examples = RevisionExamples(torch.randn(2, 7), masks, [(0, 0), (1, 0)], held, [[[False] * 5], [[False] * 5]])
+    documents = [SimpleNamespace(fully_labelled=True), SimpleNamespace(fully_labelled=True)]
+    facts = [[SimpleNamespace(canonical=first)], [SimpleNamespace(canonical=first), SimpleNamespace(canonical=second)]]
+    records = [[], []]
+    _record_revision(examples, documents, facts, records, 0, [0, 1], eligible=[False, True])
+    assert records[0] == [] and len(records[1]) == 1
+    assert records[1][0].rows.tolist() == [1]
+    with pytest.raises(ValueError, match="eligible"):
+        _record_revision(examples, documents, facts, [[], []], 0, [0, 1], eligible=[False])
+    process = SimpleNamespace(done=[False, False])
+    assert revision_inputs(process, None, None, None, eligible_rows=[False, False]) is None
+    with pytest.raises(ValueError):
+        revision_inputs(process, None, None, None, eligible_rows=[False])

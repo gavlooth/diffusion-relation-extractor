@@ -447,14 +447,16 @@ def _record_keep(results, documents, facts, trajectories, owners):
             facts=[fact.canonical for fact in facts[owner]], no_relation=result.frame.circuit.no_relation))
 
 
-def _record_revision(examples, documents, facts, records, no_relation, owners):
+def _record_revision(examples, documents, facts, records, no_relation, owners, eligible=None):
     if examples is None:
         return
+    if eligible is not None and len(eligible) != len(owners):
+        raise ValueError("eligible flags must match owners")
     indices, targets, rows, counts, leave = [], [], [], [], []
     current = None
     for index, (row, slot) in enumerate(examples.slots):
         owner = owners[row]
-        if not documents[owner].fully_labelled:
+        if not documents[owner].fully_labelled or (eligible is not None and not eligible[row]):
             continue
         if row != current:
             current = row
@@ -649,7 +651,8 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
         process.apply_openings(pre, soft_feedback=[draw.soft for draw in draws], retry_rows=[draw.own for draw in draws])
         forced_completions = sum(birth.cap_terminal for birth in pre.births)
         del pre
-        _record_revision(process.revision_examples, selected, facts, revision_records, model.no_relation, rows)
+        _record_revision(process.revision_examples, selected, facts, revision_records, model.no_relation, rows,
+                         eligible=[draw.own for draw in draws])
     opened = process.counts
     openings = [after - start for after, start in zip(opened, before, strict=True)]
     # H173 and H181: give each labelled fact a slot within capacity in the attached scoring frame.

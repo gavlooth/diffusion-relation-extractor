@@ -195,10 +195,17 @@ def chosen_scopes(logits, masks, slots, rows):
     return result
 
 
-def revision_inputs(process, frame, document_memory, span_source):
+def revision_inputs(process, frame, document_memory, span_source, *, eligible_rows=None):
     """Held/returned text, boundary tokens, slot history and document memory."""
+    if eligible_rows is None:
+        active_rows = [not done for done in process.done]
+    else:
+        active_rows = [not done and bool(enabled)
+                       for done, enabled in zip(process.done, eligible_rows, strict=True)]
+    if not any(active_rows):
+        return None
     host_values, host_supplied = frame.observations
-    active = torch.tensor([not done for done in process.done])
+    active = torch.tensor(active_rows)
     addresses = (active[:, None] & ((host_values >= 0) & ~host_supplied).any(-1)).nonzero()
     if not len(addresses):
         return None
