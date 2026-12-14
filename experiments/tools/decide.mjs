@@ -255,7 +255,8 @@ function estimate(criterion, control, treatment, pairedKeys) {
   const controlValue = value(cn, cd);
   const treatmentValue = value(tn, td);
   const random = randomGenerator(BOOTSTRAP_SEED);
-  const draws = new Array(BOOTSTRAP_RESAMPLES);
+  // Resampling one canonical document only repeats its point estimate.
+  const draws = new Array(keys.length > 1 ? BOOTSTRAP_RESAMPLES : 0);
   for (let sample = 0; sample < draws.length; sample++) {
     cn = 0; cd = 0; tn = 0; td = 0;
     for (let i = 0; i < keys.length; i++) {
@@ -272,7 +273,7 @@ function estimate(criterion, control, treatment, pairedKeys) {
     control: controlValue,
     treatment: treatmentValue,
     point_estimate: treatmentValue - controlValue,
-    ci95: [percentile(draws, 0.025), percentile(draws, 0.975)],
+    ci95: draws.length ? [percentile(draws, 0.025), percentile(draws, 0.975)] : null,
     n_documents: keys.length,
   };
 }
@@ -302,6 +303,10 @@ export function decide(entry, controlReport, treatmentReport, { testIndex = 0 } 
   const keys = [...control.keys()].sort();
   const signature = criteria.signature.map((criterion) => {
     const result = estimate(criterion, control, treatment, keys);
+    if (result.ci95 === null) {
+      return { ...result, min_effect: criterion.min_effect, passed: false,
+        reasons: ["a paired interval requires more than one canonical document"] };
+    }
     const signedEffect = criterion.direction === "up" ? result.point_estimate : -result.point_estimate;
     const excludesZero = criterion.direction === "up" ? result.ci95[0] > 0 : result.ci95[1] < 0;
     const passed = excludesZero && signedEffect >= criterion.min_effect;
@@ -312,6 +317,10 @@ export function decide(entry, controlReport, treatmentReport, { testIndex = 0 } 
   });
   const guardrails = criteria.guardrails.map((criterion) => {
     const result = estimate(criterion, control, treatment, keys);
+    if (result.ci95 === null) {
+      return { ...result, tolerance: criterion.tolerance, failed: false,
+        reasons: ["a paired interval requires more than one canonical document"] };
+    }
     const failed = criterion.direction === "not_down"
       ? result.point_estimate < -criterion.tolerance && result.ci95[1] < 0
       : result.point_estimate > criterion.tolerance && result.ci95[0] > 0;
@@ -320,12 +329,14 @@ export function decide(entry, controlReport, treatmentReport, { testIndex = 0 } 
   });
   const reasons = [];
   signature.forEach((result, index) => { if (!result.passed) reasons.push(`signature[${index}] ${result.metric}: ${result.reasons.join("; ")}`); });
-  guardrails.forEach((result, index) => { if (result.failed) reasons.push(`guardrails[${index}] ${result.metric}: ${result.reasons.join("; ")}`); });
+  guardrails.forEach((result, index) => { if (result.reasons.length) reasons.push(`guardrails[${index}] ${result.metric}: ${result.reasons.join("; ")}`); });
+  const failed = signature.some(result => result.ci95 !== null && !result.passed) || guardrails.some(result => result.failed);
+  const missingInterval = [...signature, ...guardrails].some(result => result.ci95 === null);
   return {
     id: entry.id,
     test_index: testIndex,
     tier: entry.tests[testIndex].tier,
-    verdict: reasons.length === 0 ? "SURVIVES" : "KILLED",
+    verdict: failed ? "KILLED" : missingInterval ? "INCONCLUSIVE" : "SURVIVES",
     reasons: reasons.length ? reasons : ["all predicted signatures pass and no guardrail fails"],
     cohort_sha256: cohort,
     n_documents: keys.length,

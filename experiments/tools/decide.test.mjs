@@ -59,7 +59,8 @@ function report(documents, cohort = "paired-cohort") {
 const metric = (name, direction = "up", min_effect = 0, sources) => ({ metric: name, direction, min_effect, ...(sources ? { sources } : {}) });
 
 function simplePair(controlCounts, treatmentCounts) {
-  return [report([document("one", controlCounts)]), report([document("one", treatmentCounts)])];
+  return [report([document("one", controlCounts), document("two", controlCounts)]),
+    report([document("one", treatmentCounts), document("two", treatmentCounts)])];
 }
 
 describe("paired document decisions", () => {
@@ -83,10 +84,23 @@ describe("paired document decisions", () => {
     const result = decide(entry([metric("precision", "up", 0.3, ["redfm"]), metric("precision"), metric("precision", "up", 0, [])]), control, treatment);
     expect(result.signature[0].point_estimate).toBeCloseTo(0.4, 12);
     expect(result.signature[0].n_documents).toBe(1);
-    expect(result.signature[0].passed).toBe(true);
+    expect(result.signature[0].ci95).toBeNull();
+    expect(result.signature[0].passed).toBe(false);
     expect(result.signature[1].point_estimate).toBeCloseTo(-0.2, 12);
     expect(result.signature[2]).toEqual(result.signature[1]);
     expect(() => decide(entry([metric("precision", "up", 0, ["missing"])]), control, treatment)).toThrow("No overlapping documents");
+  });
+
+  test("repeated exposure to one canonical document cannot pass a signature or clear a guardrail", () => {
+    const early = document("one", { tp: 1, fp: 9 });
+    const revised = document("one", { tp: 7, fp: 3 });
+    const single = decide(entry([metric("precision")], [{ metric: "recall", direction: "not_down", tolerance: 0 }]),
+      report([early, early]), report([revised, revised]));
+    expect(single.n_documents).toBe(1);
+    expect(single.signature[0].point_estimate).toBeCloseTo(0.6, 12);
+    expect(single.signature[0].ci95).toBeNull();
+    expect(single.guardrails[0].ci95).toBeNull();
+    expect(single.verdict).toBe("INCONCLUSIVE");
   });
 
   test("requires predicted direction, strict exclusion of zero and minimum effect", () => {
