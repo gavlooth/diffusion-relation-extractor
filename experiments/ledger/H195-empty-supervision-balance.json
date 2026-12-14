@@ -1,0 +1,57 @@
+{
+  "id": "H195-empty-supervision-balance",
+  "created": "2026-12-14T04:40:00.000Z",
+  "status": "registered",
+  "claim": "Restoring unbiased Horvitz-Thompson weighting on conditional EMPTY supervision for fully-labelled documents should reduce false-positive hallucinations from excess slots and improve precision without hurting recall or breaking circuit normalization.",
+  "mechanism": "On 75438668, 91.77% of training documents are partial-label (supplying zero EMPTY targets), leaving EMPTY at 3.18% of target variables (2.81% of slots) and causing 94.5% of extraction slots to emit non-empty facts. Derive the exact complete-document inclusion probability p_complete from Loader shard document counts and TrustedFacts per-source counts (no hand-set constant, constant within each update, microbatch-split invariant) and set empty_extra_weight = 1 / p_complete - 1. In dre/train/targets.py:216-248, dre/train/loss.py:65-102, and dre/train/objective.py:656-690, compute the exact conditional empty NLL -log P(E | T+ and A and C) = log Z(T+ and A and C) - log Z(T+ and E and A and C) on fully-labelled rows with empty_slots > 0 (reusing conditioned banks and numerator, skipping when empty_extra_weight <= 0 or empty_slots == 0) and add empty_extra_weight * empty_cond_nll to LossTerms. Positive gold slots remain pinned to T+, Eq. (9) positive/negative circuit flows remain nonnegative and balanced, unknown partial slots remain Hidden (D4/D8), and count/clock_error denominators stay unchanged to avoid confounding.",
+  "cost_first": "Test 0 replays the scanned hardest training batches (tokens, spans, facts, 185-doc slow workload, and complete-inventory batch) with forward+backward on GPU, measuring seconds and peak memory against 75438668 (0 OOM, 0 dropped documents) before any training probe.",
+  "design": "Paired Tier 3 training probe from the same py-ghc checkpoint and exact loader state/data order: control continues 75438668 unchanged; treatment enables conditional EMPTY Horvitz-Thompson weighting. Evaluate both arms on the 15-document full validation cohort across matched checkpoints and report D9 first-call vs last-call F1, fixed_target_gold_log_p, rematched_gold_log_p, paired_settled_terminal, non-empty slot rate, trusted_mean_absolute_count_error, and runtime/peak memory.",
+  "interpretation": "Judge first on the targeted signal (fp down and non-empty slot rate / outputs_per_gold moving toward gold) with tp and span_recall guardrails. Check whether EMPTY calibration improves precision without collapsing recall or degrading fixed/rematched gold log-p.",
+  "confounders": [
+    "Single-checkpoint F1 swings on 15 validation documents can mask or exaggerate small training effects; summarize across matched checkpoints.",
+    "Circuit Eq. (9) reach is unscaled while conditional EMPTY flows carry 1/p_complete weight; monitor circuit_steps and finite Eq. (9) updates.",
+    "At step ~14420 network LR is 2.67e-5 (near 2.0e-5 floor) and clip_scale is ~0.011, which may slow adaptation over a short probe."
+  ],
+  "signature": [
+    {
+      "metric": "fp",
+      "direction": "down",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "tp",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 18,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h195/control.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h195/treatment.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification-critic (a314d000-5581-4518-ac3f-7ec0f0bfe2a9) required 5 changes, all incorporated: (1) replaced 1/N_full with data-derived constant Horvitz-Thompson 1/p_complete from Loader+TrustedFacts; (2) isolated EMPTY reweighting without changing count/clock_error denominators; (3) replaced marginal -log P(E|C) with conditional -log P(E|T+ and A and C); (4) added Cost-before-build hardest-batch replay before training probe; (5) used validate-entry.mjs-compatible fp signature + tp/span_recall guardrails with full D9 reporting."
+  },
+  "decision": null
+}
