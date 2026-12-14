@@ -1,0 +1,62 @@
+{
+  "id": "H196-per-variable-loss-normalization",
+  "created": "2026-12-14T04:55:00.000Z",
+  "status": "registered",
+  "claim": "Normalizing per-document circuit event losses (content, forward_extra, empty_extra) and reach by max(1, target_variables) and role_argument by max(1, role_targets_per_doc) should eliminate 90x-1480x batch-size and fact-count gradient spikes against gradient_clip_norm=1.0, balance shared-encoder gradients across sparse and dense documents, and improve validation F1 without hurting precision or recall.",
+  "mechanism": "On b77d40ed, count (dre/train/objective.py:625), linker (objective.py:536), keep (dre/train/keep.py:188-200), revision (dre/head/revision.py:180-182), and clock (dre/train/labels_clock.py:116-124) are already per-label document means, whereas content, forward_extra, empty_extra, and role_argument (dre/train/loss.py:33-40, dre/train/objective.py:671-698) are unnormalized sums over 1..1280 target variables / 0..256 role targets per document, causing median gradient_norm=90.1 (max 1479.6, clip_scale=0.011, Corr(grad_norm, documents)=-0.579, Corr(grad_norm, fwd/doc)=+0.833). As a necessary task adaptation for variable document fact/target counts (vs S1/S2 fixed block length N), scale content[d], forward_hidden[d], forward_extra[d], and empty_extra[d] in objective.py:671-698 by 1 / max(1, variables[d]) (preserving S2 forward_extra_weight and H195 empty_extra/content ratio), scale reach weights in flow_update (loss.py:120-129) by 1 / max(1, target_variables[d]) so Eq. (9) positive/negative/reach remain dimensionally consistent and balanced, and divide role_pointer_loss per-document totals (loss.py:132-202) by max(1, role_counts[d]) preserving D11 role-pair coupling. Zero hand-set constants, zero new parameters, microbatch-split invariant.",
+  "cost_first": "Test 0 replays the scanned hardest training batches (tokens, spans, facts, 185-doc slow workload) plus representative --next-batches with forward+backward on GPU, logging gradient_norm, clip_scale, Corr(grad_norm, fwd/doc), Corr(grad_norm, documents), FlowUpdate.check(), positive[0].sum()==negative[0].sum(), seconds, peak memory, 0 OOM, and 0 dropped documents before any training probe.",
+  "design": "Paired Tier 3 training probe from the same py-ghc checkpoint and exact loader state/data order (<=20 min total): control runs H195 (b77d40ed); treatment adds H196 per-variable/per-role-target normalization. Evaluate both arms on the 15-document full validation cohort and report D9 paired_first_last F1, fixed_target_gold_log_p, rematched_gold_log_p, paired_settled_terminal, gradient_norm/clip_scale distributions, and runtime/peak memory.",
+  "interpretation": "Verify first that gradient_norm decorrelates from document count and forward_extra spikes without collapsing clip_scale well below 1.0 on sparse batches. Judge F1 alongside D9 fixed/rematched gold log-p and growth-free refinement, accounting for AdamW exp_avg_sq and CircuitOptimizer momentum resume transients and 15-doc checkpoint swing.",
+  "confounders": [
+    "Trainer.restore retains pre-H196 CircuitOptimizer.momentum (beta=0.9) and AdamW exp_avg_sq (beta_2=0.999) calibrated to unnormalized flows and norm-1.0 clipped gradients; dividing by V_d may cause a transient where grad_norm < 1.0 on sparse batches.",
+    "Short Tier 3 probes on 15 validation documents have ~+-3 pp checkpoint F1 swing (experiments/README.md Rules 1, 2, 6).",
+    "Partial KLUE/WebRED documents with 0 positive facts and many absent sets still have variables[d]=1."
+  ],
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "precision",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "recall",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 18,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h196/control.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h196/treatment.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification-critic (40db6463-f15c-4bf4-a989-26dc9d9e11b7) verified all code facts and Eq. (9)/D11 math, requiring 4 changes all incorporated: (1) corrected line citations and marked per-variable/per-role normalization as a necessary task adaptation; (2) updated test_objective.py:175-194 and added multi-target role/batch tests; (3) expanded Cost-before-build replay to include representative --next-batches and grad_norm/clip_scale checks; (4) pinned f1 signature + precision/recall/span_recall guardrails and documented AdamW/CircuitOptimizer resume transients."
+  },
+  "decision": null
+}
