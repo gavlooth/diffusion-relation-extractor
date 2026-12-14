@@ -25,7 +25,30 @@ export function parseMetric(metric) {
   throw new Error(`Unknown metric: ${String(metric)}`);
 }
 
-import { guardResumeErrors, snapshotErrors } from "./probe-resume.mjs";
+// Historical train_probe actions of the retired Rust build may carry a guard-resume policy or registered
+// intermediate saves; their schema is still checked so every ledger entry keeps parsing.
+export function guardResumeErrors(action) {
+  const policy = action.guard_resumes;
+  if (policy === undefined) return [];
+  if (action.kind !== 'train_probe' || !policy || typeof policy !== 'object' || Array.isArray(policy)
+    || !Number.isSafeInteger(policy.max_restarts) || policy.max_restarts < 1 || policy.max_restarts > 15
+    || Object.keys(policy).some(key => !['max_restarts', 'continuation'].includes(key))) return ['guard_resumes requires a train_probe policy with max_restarts in1..15'];
+  const prior = policy.continuation;
+  if (prior === undefined) return [];
+  if (!prior || typeof prior !== 'object' || Array.isArray(prior)
+    || Object.keys(prior).some(key => !['directory', 'manifest_sha256', 'previous_action_sha256', 'finish_sha256', 'timing', 'timing_sha256'].includes(key))
+    || !['directory', 'timing'].every(key => typeof prior[key] === 'string' && isAbsolute(prior[key]))
+    || !['manifest_sha256', 'previous_action_sha256', 'finish_sha256', 'timing_sha256'].every(key => /^[a-f0-9]{64}$/.test(prior[key] ?? ''))) return ['guard_resumes.continuation requires absolute directory/timing and pinned manifest, prior action, finish and timing SHA256s'];
+  return [];
+}
+
+export function snapshotErrors(action) {
+  const steps = action.snapshot_steps;
+  if (steps === undefined) return [];
+  if (action.kind !== 'train_probe' || action.guard_resumes !== undefined || !Array.isArray(steps) || !steps.length
+    || steps.some((step, i) => !Number.isSafeInteger(step) || step < 1 || (i && step <= steps[i - 1]))) return ['snapshot_steps requires a train_probe without guard_resumes and increasing positive steps'];
+  return [];
+}
 
 function validateAction(action, path, errors) {
   if (!object(action)) {

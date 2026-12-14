@@ -8,12 +8,12 @@ The previous Rust build, service, exporter and binary-specific execution instruc
 
 1. **Register** an entry in `ledger/<id>.json` and commit it before any result exists. It states the claim, the mechanism, the predicted **signature** (metric, sources, direction, minimum effect), **guardrails**, known confounders and tiered tests. `tools/validate-entry.mjs` checks the schema and refuses entries that are uncommitted or edited after commit.
 2. **Review**: an independent critic, using a different model from the author, checks that the signature follows from the mechanism, looks for measurement artifacts and confounders, and proposes a cheaper or stronger falsifier. The entry runs only with `review.status = approved`. A critic may reject an idea outright when existing data already falsifies it.
-3. **Run the cheapest tier first** with `tools/runner.mjs` on the training host:
-   - tier 1: offline analysis of existing reports, no GPU;
-   - tier 2: fixed-checkpoint inference variants, batched into one training pause;
-   - tier 3: paired training probes, where both arms resume from the same checkpoint with the same data order and run a few updates;
+3. **Run the cheapest tier first.** The tiers are kinds of evidence, each ending in saved reports:
+   - tier 1: offline analysis of existing reports and saved outputs, no GPU;
+   - tier 2: fixed-checkpoint variants: `python -m dre.extract.run` on one saved checkpoint, one report per arm;
+   - tier 3: paired training probes: both arms resume `python -m dre.train.run` from the same checkpoint with the same data order for a few updates, then each arm's extraction report;
    - tier 4: full build and 216-document comparison.
-   Each tier runs only if the previous one survived. GPU pauses are capped by a daily budget recorded in `budget.jsonl`.
+   Each tier runs only if the previous one survived. Training and extraction for tiers 2–4 run by hand under the cost and launch rules of `AGENTS.md`. Their saved reports enter the ledger as report actions; `tools/runner.mjs` copies each pair beside its decision and scores it with `decide.mjs`, or runs a dedicated offline test's registered CPU command. The runner starts no training or evaluation, never stops or starts a service and keeps no pause budget. The `fixed_checkpoint` and `train_probe` actions of the retired Rust build still parse and are refused by the runner; their GPU settings, commands and pause budget are kept in [history](../docs/references/soft_diffusion.md#history-experiments-readme-md).
 4. **Measure** with `tools/decide.mjs` using a paired document bootstrap of treatment minus control. A signature is real when its 95% interval excludes zero in the predicted direction. A guardrail fails on a clear move the wrong way. A comparison on one canonical document supplies a point estimate alone and leaves any decision that depends on its interval inconclusive. Keep `min_effect` at 0 unless the project owner sets a required effect. Results go to `results/<id>.json`.
 5. **Decide by gain versus cost.** A real effect with no guardrail failure is kept when its gain is worth its incremental cost (compute, memory, latency, parameters, engineering, risk), and dropped when it is not; an effect indistinguishable from noise is dropped. Self-chosen effect thresholds are not a reason to keep or drop an idea. Record the measured effect, its uncertainty and the cost in the entry decision and in the ledger and the current model plan. Dropped ideas stay dropped unless a new mechanism is registered as a new entry.
 
@@ -49,7 +49,7 @@ Report measured latency, throughput and peak-memory boundaries for each tested K
 ## Current tools
 
 - `tools/validate-entry.mjs`, `tools/runner.mjs` and `tools/decide.mjs` enforce committed registration, reviewed criteria and paired comparisons.
-- Offline/report actions consume saved Python reports without a build or production pause. Review a batch first with `bun experiments/tools/runner.mjs --batch BATCH.json --dry-run`.
+- Report actions consume saved Python reports without a build or production pause. Review a batch first with `bun experiments/tools/runner.mjs --batch BATCH.json --dry-run`, which lists each report copy and decision command.
 - `tools/prepare-diffusion-cohort.mjs` freezes exact prepared-record identities without inspecting predictions.
 - `tools/kept-fields.mjs`, `tools/held-fit.mjs`, `tools/last-call-facts.mjs` and `tools/trace-reference.mjs` score the Python extractor's reveal traces and tuple sidecars.
 - `tools/subset-report.mjs`, the retained experiment-specific report readers, and numerical references analyse saved evidence; their historical source pins are not live Rust dependencies.
@@ -57,15 +57,13 @@ Report measured latency, throughput and peak-memory boundaries for each tested K
 
 Training and extraction entrypoints are `python -m dre.train.run` and `python -m dre.extract.run`. A model run still follows the repository's cost, resource and training-health rules; this protocol does not select or control a running service.
 
-## Comparability and diffusion measurements
-
 ## Comparability
 
-`decide.mjs` refuses a comparison unless both arms evaluated the same document multiset, with the same evaluator, model and recorded settings. A test may declare intended differences with `"differs": ["model", "evaluator", "settings"]`; training probes may differ in model automatically. Nothing else is exempted implicitly.
+`decide.mjs` refuses a comparison unless both arms evaluated the same document multiset, with the same evaluator, model and recorded settings. A test may declare intended differences with `"differs": ["model", "evaluator", "settings"]`; a test of kind `train_probe` (tier-3 evidence) may differ in model automatically. Nothing else is exempted implicitly.
 
 Tests may pre-register their own `signature` and `guardrails`; omitted fields inherit the entry criteria. A guardrail-only comparison uses `signature: []` and at least one guardrail. This supports an additional paired baseline without applying a different comparison's signature. `model_policy_fields` may name only `candidate_selection_policy` and `posterior_policy_sha256`, with `differs: ["model"]`: those declared model-policy fields may differ while every other recorded setting is still checked. Record both policy identities and evaluator hashes.
 
-Report model/evaluator identities must be nonempty even when their difference is declared. `tests[].report_identities` pins the admitted control/treatment evaluator, model, cohort and policy values where known; declared policy differences still require nonempty values. A report action may pin its file `sha256`. A training action may pin `prod_train_sha256` and `bundle_manifest_sha256`. These checks do not exempt other settings.
+Report model/evaluator identities must be nonempty even when their difference is declared. `tests[].report_identities` pins the admitted control/treatment evaluator, model, cohort and policy values where known; declared policy differences still require nonempty values. A report action may pin its file `sha256`, which the runner checks before copying and scoring the report. Historical Rust training actions pinned `prod_train_sha256` and `bundle_manifest_sha256`; `validate-entry.mjs` still checks those pins so old entries parse. These checks do not exempt other settings.
 
 Every validation pairs first-call and last-call F1 and fixed-target gold log probability on the same records, with rematched and growth-free measurements beside them (D9). Keep unavailable likelihoods explicit, unknown partial labels unknown, and measured cost/memory scopes visible (D10). Report absent or harmful refinement benefit with uncertainty rather than redefining diffusion from one checkpoint.
 
