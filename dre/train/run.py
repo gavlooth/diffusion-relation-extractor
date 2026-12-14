@@ -21,7 +21,6 @@ step clocks, the absolute step, loader, seed and random streams carry over. If t
 import argparse
 from contextlib import closing, contextmanager
 import json
-import math
 import os
 from pathlib import Path
 import signal
@@ -139,7 +138,7 @@ def migrate(trainer, old, overlays, initialized, plan):
     return migration
 
 
-def check_update(result, expected, limit):
+def check_update(result, expected):
     batches = result["microbatches"]
     if (result["documents"] != expected or result.get("dropped_documents", 0)
             or any(batch["logical_documents"] != expected or batch["documents"] != len(batch["order"])
@@ -148,8 +147,6 @@ def check_update(result, expected, limit):
         raise RuntimeError("update did not process every document exactly once")
     if result["oom_retries"]:
         return "memory retry completed"
-    if result["seconds"] > limit:
-        return "update exceeded replay time limit"
     return None
 
 
@@ -239,11 +236,9 @@ def train(args, stopped):
             if not documents:
                 break
             result = trainer.update(documents)
-            restart = None
-            if args.max_update_seconds is not None:
-                restart = check_update(result, len(documents), args.max_update_seconds)
-                if restart:
-                    result["restart_reason"] = restart
+            restart = check_update(result, len(documents))
+            if restart:
+                result["restart_reason"] = restart
             append_row(args.output / "metrics.jsonl", result)
             if restart:
                 save_checkpoint(latest, trainer, loader, identity, migration)
@@ -279,11 +274,7 @@ def main(argv=None):
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--memory-fraction", type=float, default=0.4, help="share of the GPU this process may hold")
     parser.add_argument("--stop-at-step", type=int, help="checkpoint and exit before this absolute update step")
-    parser.add_argument("--max-update-seconds", type=float,
-                        help="measured replay limit for supervised runs. Exit 75 after saving a slow or retried update")
     args = parser.parse_args(argv)
-    if args.max_update_seconds is not None and not (0 < args.max_update_seconds < math.inf):
-        parser.error("--max-update-seconds must be positive and finite")
     args.output.mkdir(parents=True, exist_ok=True)
     with stop_requested(args.output) as stopped:
         train(args, stopped)

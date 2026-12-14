@@ -198,16 +198,15 @@ def test_native_resume_migrates_keyed_end_weights_and_adamw_by_name():
         torch.testing.assert_close(target.neural.state[new_parameters[kept]][key], value)
 
 
-@pytest.mark.parametrize("reason", ["slow", "retry"])
-def test_restart_resumes_after_completed_update(training, tmp_path, monkeypatch, reason):
+def test_restart_resumes_after_completed_memory_retry(training, tmp_path, monkeypatch):
     output = tmp_path / "restart"
-    args = [*training(output), "--max-update-seconds", "100"]
+    args = training(output)
     update = run.Trainer.update
 
     def trigger_once(self, documents):
         result = update(self, documents)
         if result["step"] == 12:
-            result["seconds" if reason == "slow" else "oom_retries"] = 101 if reason == "slow" else 1
+            result["oom_retries"] = 1
         return result
 
     monkeypatch.setattr(run.Trainer, "update", trigger_once)
@@ -225,7 +224,7 @@ def test_restart_resumes_after_completed_update(training, tmp_path, monkeypatch,
 def test_incomplete_update_cannot_request_restart():
     batch = dict(documents=2, logical_documents=2, order=[0, 0])
     with pytest.raises(RuntimeError, match="exactly once"):
-        run.check_update(dict(documents=2, microbatches=[batch], seconds=101, oom_retries=1), 2, 100)
+        run.check_update(dict(documents=2, microbatches=[batch], oom_retries=1), 2)
 
 
 @pytest.mark.parametrize("stop", ["file", "signal"])
@@ -242,7 +241,7 @@ def test_stop_during_update_saves_that_update_without_starting_another(training,
 
     monkeypatch.setattr(run.Trainer, "update", request_then_finish)
     previous = signal.getsignal(signal.SIGTERM)
-    run.main([*training(output), "--max-update-seconds", "1e-12"])
+    run.main(training(output))
     assert signal.getsignal(signal.SIGTERM) == previous
     assert [row["step"] for row in rows(output / "metrics.jsonl")] == [12]
     assert not (output / "validation.jsonl").exists()

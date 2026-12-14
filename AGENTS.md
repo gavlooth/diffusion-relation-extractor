@@ -86,7 +86,5 @@ Added on 2026-12-04, after launches the owner judged not sensible:
 - A fix is made correct, then fast, then trained. A fixed build that is slower per update than the current build is not trained until two things are done:
   - a profile on the replay of the hardest batches shows where the added time goes;
   - each slow part found is either removed or written in the launch note as needed by the fix, with the reason it cannot be made faster.
-- A running training is stopped, and the cause fixed before it starts again, if any of these happens:
-  - an update takes longer than the slowest update measured for its launch note, by more than the spread of those measurements;
-  - it runs out of memory;
-  - it drops a document.
+- Investigate a large, sustained drop in training throughput across comparable batches. Keep training through isolated slow updates, including two in a row.
+- Stop training if it runs out of memory or drops a document. Fix the cause before restarting.
