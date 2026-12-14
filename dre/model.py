@@ -393,7 +393,7 @@ class RelationExtractor(nn.Module):
                              endpoint_cache=encoded.revealed_endpoints)
         token, byte, source, values, _ = self.pointer(core.slot_vectors, encoded.h_final, encoded.layout,
             slots.slot_document, core.start_embeddings, tuple(x.to(core.slot_vectors.dtype) for x in core.start_revealed),
-            core.start_token_revealed, encoded.byte_outside, encoded.span_prior.token_priors,
+            encoded.byte_outside, encoded.span_prior.token_priors,
             start_byte_outside=encoded.start_byte_outside)
         end_priors = encoded.span_prior.token_priors[1::2]
         band = encoded.span_prior.band[..., :encoded.layout.tokens]

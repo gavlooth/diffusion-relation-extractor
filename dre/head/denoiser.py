@@ -34,7 +34,6 @@ class DenoiserCall:
     soft_mask_strength: torch.Tensor
     start_embeddings: tuple[torch.Tensor, torch.Tensor]
     start_revealed: tuple[torch.Tensor, torch.Tensor]
-    start_token_revealed: tuple[torch.Tensor, torch.Tensor]
 
 
 class Denoiser(nn.Module):
@@ -94,8 +93,7 @@ class Denoiser(nn.Module):
             slot_vectors=hidden, field_input=field_input, field_query=field, query=query, slot_contrast=contrast,
             text_read_1=text_1, graph_mixer_1=graph_1, text_read_2=text_2, graph_mixer_2=graph_2,
             revealed=revealed, soft_mask_strength=strength, start_embeddings=start_embeddings,
-            start_revealed=(revealed[..., 1:2], revealed[..., 3:4]),
-            start_token_revealed=(token_values[:, :, 0], token_values[:, :, 2]))
+            start_revealed=(revealed[..., 1:2], revealed[..., 3:4]))
 
     def read_slots(self, query, slots, banks):
         """Both decoder blocks and head norm, with padding cleared between blocks."""

@@ -46,8 +46,7 @@ def test_pointer_scores_never_assign_mass_to_other_documents_or_padding():
                                  [True, True, True], [False, True, True]]])
     starts = (torch.zeros(1, 2, 4, dtype=torch.float64),) * 2
     revealed = (torch.zeros(1, 2, 1, dtype=torch.float64),) * 2
-    token_revealed = (torch.zeros(1, 2, 5, dtype=torch.float64),) * 2
-    token, _, _, _, outside = head(hidden, source, layout, slot_document, starts, revealed, token_revealed, byte_outside)
+    token, _, _, _, outside = head(hidden, source, layout, slot_document, starts, revealed, byte_outside)
     for score in token:
         probability = score.softmax(-1)
         assert probability[0, 0, 2:4].sum() == 0
@@ -64,11 +63,10 @@ def test_pointer_score_gradients():
     slots = torch.tensor([[0]])
     starts = (torch.zeros(1, 1, 2, dtype=torch.float64),) * 2
     revealed = (torch.zeros(1, 1, 1, dtype=torch.float64),) * 2
-    token_revealed = (torch.zeros(1, 1, 3, dtype=torch.float64),) * 2
     byte_outside = torch.tensor([[[False, False], [False, False], [False, True]]])
 
     def score(hidden, source):
-        potentials, queries, byte_source, *_ = head(hidden, source, layout, slots, starts, revealed, token_revealed, byte_outside)
+        potentials, queries, byte_source, *_ = head(hidden, source, layout, slots, starts, revealed, byte_outside)
         return torch.cat([value.flatten() for value in potentials] + [queries.flatten(), byte_source.flatten()])
 
     assert_gradients(score, torch.randn(1, 1, 2, dtype=torch.float64), torch.randn(1, 2, 2, dtype=torch.float64))

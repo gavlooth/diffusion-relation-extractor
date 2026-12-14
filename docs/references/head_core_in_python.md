@@ -17,7 +17,7 @@ A document can share a row with other documents. Slot document IDs are **row-loc
 
 `state.soft` is optional `SoftMask` feedback. `SoftMask.from_marginals` accepts relation log laws `[B,Q,R]`, endpoint alias log laws `[B,Q,4,T+1,C]` (or without the NONE token), and full canonical log laws `[B,Q,4,M]`, including inactive. It detaches previous-call feedback, computes entropy and token/byte interaction moments, and normalizes positive canonical evidence. `present` is `[B,Q,5]`, independently per field; new fields have no feedback.
 
-`DenoiserCall.slot_vectors` is `[B,Q,H]`, zero at padding. The call also returns the field input, query, both text reads and slot mixers for inspection. Pointer scoring consumes `start_embeddings`, `start_revealed`, and `start_token_revealed` (subject and object start, in that order). Decision networks consume `slot_vectors` together with their own document/state inputs; this core makes no extraction decisions.
+`DenoiserCall.slot_vectors` is `[B,Q,H]`, zero at padding. The call also returns the field input, query, both text reads and slot mixers for inspection. Pointer scoring consumes `start_embeddings` and `start_revealed` (subject and object start, in that order). Decision networks consume `slot_vectors` together with their own document/state inputs. This core makes no extraction decisions.
 
 Training calls the same interface. Rebuild source banks for each differentiable forward graph; an extraction cache may be reused across calls under `no_grad`. Empty slot sets are accepted. The constructor is `Denoiser(hidden, heads, head_dim, graph_hidden)`.
 

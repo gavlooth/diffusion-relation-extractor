@@ -116,7 +116,7 @@ class PointerHead(nn.Module):
 
     def forward(self, hidden: torch.Tensor, h_final: torch.Tensor, layout: BatchLayout, slot_document: torch.Tensor,
                 start_embeddings: tuple[torch.Tensor, torch.Tensor], start_revealed: tuple[torch.Tensor, torch.Tensor],
-                start_token_revealed: tuple[torch.Tensor, torch.Tensor], byte_outside: torch.Tensor,
+                byte_outside: torch.Tensor,
                 token_priors: list[torch.Tensor] | None = None, *, start_byte_outside: torch.Tensor | None = None):
         """Return token potentials `[4,B,Q,T+1]`, byte queries `[4,B,Q,C]`, and source logits `[B,T+1,C]`."""
         batch, queries, hidden_width = hidden.shape

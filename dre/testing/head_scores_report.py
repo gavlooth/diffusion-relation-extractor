@@ -73,14 +73,13 @@ def report() -> list[str]:
         priors = [inputs[f"input.token_prior.{field}"].double() for field in range(4)]
         start_embeddings = tuple(inputs[f"input.pointer.start_embedding.{role}"].double() for role in range(2))
         start_revealed = tuple(inputs[f"input.pointer.start_revealed.{role}"].double() for role in range(2))
-        token_revealed = tuple(inputs[f"input.pointer.start_token_revealed.{role}"].double() for role in range(2))
         pointer = PointerHead(hidden)
         pointer.load_rust(weights("denoiser.pointer_head."))
         pointer = pointer.double().eval()
         with torch.no_grad():
             token, byte_query, byte_source, _, _ = pointer(
                 inputs["output.head_norm"].double(), inputs["input.context.h_final"].double(), layout, slot_document,
-                start_embeddings, start_revealed, token_revealed, byte_outside, priors)
+                start_embeddings, start_revealed, byte_outside, priors)
             for field in range(4):
                 lines.append(_line(call, f"base pointer token {field}", token[field],
                                    inputs[f"output.pointer_token_before_band.{field}"].double()))
