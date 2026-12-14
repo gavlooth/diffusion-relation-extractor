@@ -14,17 +14,20 @@ from dre.train.update import encode_relation_chunk, relation_chunks
 from tests.dre.train.test_batch import Tokenizer, config, document, optimizer_settings, options
 
 
-def _run_batch(docs, *, empty_extra_weight, step=12, placement=None):
+def _run_batch(docs, *, empty_extra_weight, step=12, placement=None, own=0.0, init_count_readout=False):
     torch.manual_seed(7)
     cfg = config()
     model = RelationExtractor(cfg)
+    if init_count_readout:
+        with torch.no_grad():
+            torch.nn.init.normal_(model.count.count_readout_output.weight, std=0.05)
     tok = Tokenizer()
     chunks = relation_chunks(model, tok, 64)
     relations = torch.cat([encode_relation_chunk(model, ch) for ch in chunks]).detach().requires_grad_(True)
     if placement is None:
         placement = tuple((i,) for i in range(len(docs)))
     physical = Microbatch(tokens=8, placement=placement, slots_per_row=6, oversized_document=False)
-    opts = options()
+    opts = options(own=own)
     opts["max_slots"] = 6
     return model, batch_objective(
         model, docs, physical, relations, opts, step=step, seed=19, pad_id=0,
@@ -131,6 +134,78 @@ def test_count_and_prepass_detach_encoder_and_denoiser_while_training_count_and_
     assert model.count.count_readout_output.weight.grad is not None
     assert all(p.grad is None for p in model.encoder.parameters())
     assert all(p.grad is None for p in model.denoiser.parameters())
+
+
+@pytest.mark.parametrize("own", [0.0, 1.0])
+def test_clock_loss_does_not_update_count_network_while_preserving_count_and_clock_gradients(monkeypatch, own):
+    from dre.train import objective
+
+    docs = [
+        document("abcdef", complete=True, facts=((0, 1, 1),)),
+        document("ghijkl", complete=True, facts=((0, 1, 1), (1, 0, 2))),
+    ]
+    captured = []
+    real_clock_loss = objective.clock_loss
+
+    def spy_clock_loss(next_levels, levels, labels):
+        out = real_clock_loss(next_levels, levels, labels)
+        captured.append(out.sum())
+        return out
+
+    monkeypatch.setattr(objective, "clock_loss", spy_clock_loss)
+    if own == 1.0:
+        # Ensure at least one historical own-rollout step so count.replay runs on non-empty history.
+        monkeypatch.setattr(objective, "_own_call_index", lambda key, cap: min(1, cap - 1))
+
+    model, obj = _run_batch(docs, empty_extra_weight=0.0, own=own, init_count_readout=True)
+    assert len(captured) == 1
+    clock_error = captured[0]
+    assert clock_error.requires_grad and float(clock_error.detach()) > 0.0
+
+    # 1) Differentiate ONLY clock_error: only level_clock.* may receive gradients; every other module gets None.
+    model.zero_grad(set_to_none=True)
+    clock_error.backward(retain_graph=True)
+    clock_grads = {name: p.grad.detach().clone() for name, p in model.named_parameters()
+                   if name.startswith("level_clock.") and p.grad is not None}
+    assert clock_grads, "expected non-zero gradients on level_clock.*"
+    assert any(float(g.abs().sum()) > 0.0 for g in clock_grads.values())
+    leaked = [name for name, p in model.named_parameters()
+              if not name.startswith("level_clock.") and p.grad is not None]
+    assert leaked == [], f"clock_error leaked gradients outside level_clock.*: {leaked}"
+
+    # 2) Differentiate ONLY count loss: count pooling, memory, and readout get strictly non-zero gradients;
+    #    level_clock, encoder, and denoiser get None.
+    model.zero_grad(set_to_none=True)
+    (obj.terms.count.sum() / len(docs)).backward()
+    count_grads = {name: p.grad.detach().clone() for name, p in model.named_parameters()
+                   if name.startswith("count.") and p.grad is not None}
+    for required in (
+        "count.count_doc_pool.weight",
+        "count.count_document.weight",
+        "count.document_memory.initial_state",
+        "count.count_readout_output.weight",
+    ):
+        assert required in count_grads and float(count_grads[required].abs().sum()) > 0.0, required
+    assert all(p.grad is None for p in model.level_clock.parameters())
+    assert all(p.grad is None for p in model.encoder.parameters())
+    assert all(p.grad is None for p in model.denoiser.parameters())
+
+    # 3) Full obj.loss.backward() must leave count.* gradients identical to count-only gradients
+    #    and level_clock.* gradients identical to (clock_error / len(docs)).backward().
+    model2, obj2 = _run_batch(docs, empty_extra_weight=0.0, own=own, init_count_readout=True)
+    model2.zero_grad(set_to_none=True)
+    obj2.loss.backward()
+    for name, p in model2.named_parameters():
+        if name.startswith("count."):
+            if name in count_grads:
+                assert p.grad is not None, name
+                torch.testing.assert_close(p.grad, count_grads[name], rtol=1e-6, atol=1e-7, msg=name)
+            else:
+                assert p.grad is None, name
+        elif name.startswith("level_clock."):
+            if name in clock_grads:
+                assert p.grad is not None, name
+                torch.testing.assert_close(p.grad, clock_grads[name] / len(docs), rtol=1e-6, atol=1e-7, msg=name)
 
 
 def test_auxiliary_per_module_clipping_isolates_count_and_network_spikes():

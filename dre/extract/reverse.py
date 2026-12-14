@@ -164,7 +164,8 @@ class ReverseProcess:
             self.calls, logs, self.previous_actions, self.max_slots, self.model.no_relation)
         scalars = refinement_progress(scalars.to(memory.dtype), self.previous_progress, self.calls)
         remaining_calls = torch.tensor([self.max_calls - call for call in self.calls], device=memory.device)
-        next_levels, _ = self.model.level_clock(memory, current, self.levels, scalars, law, remaining_calls)
+        # Detach count.read outputs so level_clock loss cannot update CountNetwork parameters (H197/H198).
+        next_levels, _ = self.model.level_clock(memory.detach(), current.detach(), self.levels, scalars, law, remaining_calls)
         readouts = torch.stack((next_levels, expected, law.argmax(-1)), -1).detach().tolist()
         births, decisions = [], []
         for row, (next_level, mean, count) in enumerate(readouts):
