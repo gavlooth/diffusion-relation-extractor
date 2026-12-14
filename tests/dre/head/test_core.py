@@ -1,6 +1,7 @@
 import json
 import math
 
+import pytest
 import torch
 
 from dre.head.denoiser import Denoiser
@@ -87,6 +88,7 @@ def test_text_read_and_slot_mixer_gradients():
     assert_gradients(lambda x: mixer(x, adjacency).sum(), state)
 
 
+@pytest.mark.reference(archive=True)
 def test_snapshot_weights_load_into_every_core_part_with_shapes_checked():
     config = json.loads((reference_dir() / "config.json").read_text())
     settings = config["denoiser"]

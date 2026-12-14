@@ -158,7 +158,7 @@ def test_physical_evidence_moves_to_each_documents_own_axis():
     assert first.fields[0][2] == Points((Point(1, 0),)) and second.fields[0][2] == Points((Point(0, 1),))
 
 
-@pytest.mark.reference
+@pytest.mark.reference(archive=True)
 def test_snapshot_12400_loads_by_name_with_every_shape_checked():
     from dre.testing.reference import weights
 

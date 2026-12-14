@@ -143,7 +143,7 @@ def snapshot_mixers():
     return mixers
 
 
-@pytest.mark.reference
+@pytest.mark.reference(archive=True)
 def test_the_three_wavelet_stages_of_the_snapshot_load_trained_gates(snapshot_mixers):
     start = WaveletDyn(**SNAPSHOT_SETTINGS).gate.bias.double()
     for mixer in snapshot_mixers.values():

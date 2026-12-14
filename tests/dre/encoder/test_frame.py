@@ -332,7 +332,7 @@ def snapshot_frame(tensors: dict[str, torch.Tensor]) -> tuple[Encoder, EncoderBa
     return encoder, projection
 
 
-@pytest.mark.reference
+@pytest.mark.reference(archive=True)
 def test_snapshot_weights_fill_every_frame_parameter_and_use_every_frame_tensor():
     config = json.loads((reference_dir() / "config.json").read_text())
     assert tuple(kind for kind, _ in EncoderSettings.from_rust(config).blocks) == A5_SCHEDULE

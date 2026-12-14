@@ -1,6 +1,8 @@
 """Pointer, relation and span scores: document legality, gradients and snapshot loading."""
 
 import json
+
+import pytest
 import torch
 
 from dre.head.pointer import PointerHead, pointer_masks
@@ -132,6 +134,7 @@ def test_span_prior_gradients_with_document_and_padding_edges():
     assert_gradients(scores, torch.randn(1, 4, 2, dtype=torch.float64))
 
 
+@pytest.mark.reference(archive=True)
 def test_snapshot_12400_weights_load_into_every_score_part():
     config = json.loads((reference_dir() / "config.json").read_text())
     pointer = PointerHead(config["denoiser"]["hidden"])

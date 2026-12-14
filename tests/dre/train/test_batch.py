@@ -837,6 +837,7 @@ def test_retained_parameters_keep_the_rust_optimizer_group_sizes():
     assert python == rust
 
 
+@pytest.mark.reference(archive=True)
 @pytest.mark.skipif(not (RUN / "run/metrics.jsonl").exists(), reason="the Rust run's records are on the remote machine")
 def test_rates_equal_the_rust_runs_logged_rates():
     config = json.loads((REFERENCE / "config.json").read_text())["train"]

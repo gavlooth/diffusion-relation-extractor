@@ -16,7 +16,7 @@ dev = ["pytest>=9"]
 [tool.pytest.ini_options]
 testpaths = ["tests/dre"]
 markers = [
-    "reference: compares a part with outputs recorded from the Rust build (needs DRE_REFERENCE)",
+    "reference(archive=False): compares a part with recorded Rust outputs; archive=True requires DRE_REFERENCE",
     "gpu: needs the CUDA device",
 ]
 

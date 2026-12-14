@@ -52,7 +52,7 @@ def _report(name, actual, recorded):
     return absolute, relative
 
 
-@pytest.mark.reference
+@pytest.mark.reference(archive=True)
 @pytest.mark.parametrize("name", ["call0", "call12", "call25"])
 def test_recorded_call_is_not_plainly_different(name):
     from dre.testing.reference import case

@@ -282,7 +282,7 @@ def test_zero_slots_single_byte_and_all_empty_draws_equal_scalar(shape, device):
         assert [vars(x) for x in sample(pass_, [row])] == [vars(x) for x in draw_oracle.sample(pass_, [row])]
 
 
-@pytest.mark.reference
+@pytest.mark.reference(archive=True)
 @pytest.mark.parametrize('name', ['call0', 'call12', 'call25'])
 @pytest.mark.parametrize('dtype', [torch.float64, torch.float32])
 def test_recorded_draw_indices_equal_scalar(name, dtype):

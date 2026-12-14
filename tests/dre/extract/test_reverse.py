@@ -570,7 +570,7 @@ def test_disabling_soft_feedback_hides_its_entropy_as_well_as_its_values():
     torch.testing.assert_close(content.hidden, without.hidden)
 
 
-@pytest.mark.reference
+@pytest.mark.reference(archive=True)
 def test_snapshot_load_retains_the_trained_blocks_and_initializes_only_the_added_parameters():
     root = reference_dir()
     config = json.loads((root / 'config.json').read_text())

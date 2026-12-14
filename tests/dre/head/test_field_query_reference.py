@@ -14,7 +14,7 @@ from dre.testing.field_query_report import replay
 from dre.testing.reference import case
 
 
-@pytest.mark.reference
+@pytest.mark.reference(archive=True)
 @pytest.mark.parametrize("name", ["call0", "call12", "call25"])
 def test_snapshot_queries_keep_the_python_output_and_match_the_recorded_rust_output(name):
     root = reference_dir()
@@ -34,7 +34,7 @@ def test_snapshot_queries_keep_the_python_output_and_match_the_recorded_rust_out
         assert torch.equal(converted, earlier_read(tensors, small))
 
 
-@pytest.mark.reference
+@pytest.mark.reference(archive=True)
 def test_snapshot_small_denoiser_replay_is_float64_exact():
     root = reference_dir()
     settings = json.loads((root / "config.json").read_text())["denoiser"]
