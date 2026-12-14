@@ -618,7 +618,7 @@ def fresh_encoder_compilation():
     torch.compiler.reset()
 
 
-@pytest.mark.reference
+@pytest.mark.reference(archive=True)
 @pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
 @torch.no_grad()
 def test_growing_the_warm_start_preserves_both_banks_on_three_real_documents(dtype, fresh_encoder_compilation):
