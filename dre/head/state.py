@@ -200,22 +200,30 @@ class SoftMask:
                        *, end_key=None, end_estimated=None, positive_log=None):
         """Create revisable input marginals from row-shaped endpoint alias laws."""
         relation_log, alias_log, canonical_log = (value.detach() for value in (relation_log, alias_log, canonical_log))
+        if positive_log is not None:
+            positive_log = positive_log.detach()
         offset_features, source_values = offset_features.detach(), source_values.detach()
         batch, queries, labels = relation_log.shape
         tokens, classes = support.tokens, support.byte_classes
         if alias_log.shape not in ((batch, queries, 4, tokens, classes),
                                    (batch, queries, 4, tokens + 1, classes)):
             raise ValueError("alias marginals must have shape [B,Q,4,T,C] or [B,Q,4,T+1,C]")
+        valid = layout.slot_valid.unsqueeze(-1)
         probability = alias_log.exp()
         if positive_log is not None:
             probability[..., 1::2, :, :] *= positive_log.exp()[..., None, None, None]
+        probability.masked_fill_(~valid[..., None, None], 0.)
         token = probability.sum(-1)
-        valid = layout.slot_valid.unsqueeze(-1)
         counts = support.boundary_counts[layout.document_index.clamp_min(0)][:, :, None, None].expand(-1, -1, 4, 1)
         if token.shape[-1] == tokens:
-            none_mass = canonical_log.gather(-1, counts).exp().masked_fill(~valid.unsqueeze(-1), 0.)
+            none_mass = canonical_log.gather(-1, counts).exp()
+            if positive_log is not None:
+                none_mass[..., 1::2, :] *= positive_log.exp()[..., None, None]
+            none_mass.masked_fill_(~valid.unsqueeze(-1), 0.)
             token = torch.cat((token, none_mass), -1)
+        # Positive NONE sits at (token=tokens, byte=0), matching FieldState.revealed_inputs (S1/D3, H200).
         byte = probability[..., :tokens, :].sum(-2)
+        byte[..., 0] += token[..., tokens]
         rank = int(source_values.shape[-1] ** 0.5 + 0.999999)
         token_values = source_values[:, :tokens, :rank][:, None, :, None, :]
         offsets = offset_features[:classes, :rank]

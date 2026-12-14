@@ -136,6 +136,115 @@ def test_exact_alias_moments_and_none_differ_from_inactive():
     assert moments[0, 0, 1:].count_nonzero() == 0
 
 
+def test_soft_mask_none_byte_matches_revealed_none_across_t_and_t_plus_1_and_keyed_ends():
+    from dre.head.field_query import FieldQuery
+
+    dtype = torch.double
+    layout = BatchLayout.one_document_per_row([2], 2)
+    # Slot 0 is valid; slot 1 is padding (~valid) to verify padding-slot zeroing and T == T+1 parity.
+    slots = SlotLayout.from_rows([[(0, 0)]], layout, slots_per_row=2)
+    support = SourceSupport.from_layout(layout, [[(0, 1), (1, 2)]], byte_classes=2)
+    values = torch.tensor([[[1., 2., 3., 4.], [5., 6., 7., 8.], [9., 10., 11., 12.]]], dtype=dtype)
+    offsets = torch.tensor([[10., 20., 30., 40.], [1., 2., 3., 4.]], dtype=dtype)
+
+    # 1) 100% soft NONE vs exact revealed NONE (T+1 and T paths, positive_log=None).
+    rev_state = FieldState(torch.tensor([[[1, 3, 3, 3, 3], [-1] * 5]]),
+                           torch.zeros(1, 2, 5, dtype=torch.bool)).bind_layout(slots)
+    _, rev_tok, rev_byte, rev_inact, rev_inter = rev_state.revealed_inputs(support, 3, 0, values, offsets)
+    rel_log = torch.tensor([[[0., 1., 0.], [0., 1., 0.]]], dtype=dtype).log()
+    canon_none = torch.full((1, 2, 4, 5), -torch.inf, dtype=dtype)
+    canon_none[..., 3] = 0.0
+    alias_t1 = torch.full((1, 2, 4, 3, 2), -torch.inf, dtype=dtype)
+    alias_t1[..., 2, 0] = 0.0  # intentionally nonzero on padding slot 1 too
+    alias_t = alias_t1[..., :2, :]
+
+    soft_t1 = SoftMask.from_marginals(rel_log, alias_t1, canon_none, support, slots, offsets, values)
+    soft_t = SoftMask.from_marginals(rel_log, alias_t, canon_none, support, slots, offsets, values)
+    for soft in (soft_t1, soft_t):
+        torch.testing.assert_close(soft.token[0, 0], rev_tok[0, 0], rtol=0, atol=0)
+        torch.testing.assert_close(soft.byte[0, 0], rev_byte[0, 0], rtol=0, atol=0)
+        assert soft.endpoint_interactions[0, 0].count_nonzero() == 0
+        # Padding slot 1 must be exact zero on both T and T+1 paths.
+        assert soft.token[0, 1].count_nonzero() == 0
+        assert soft.byte[0, 1].count_nonzero() == 0
+        assert soft.endpoint_interactions[0, 1].count_nonzero() == 0
+        assert soft.inactive[0, 1].count_nonzero() == 0
+    torch.testing.assert_close(soft_t.token, soft_t1.token, rtol=0, atol=0)
+    torch.testing.assert_close(soft_t.byte, soft_t1.byte, rtol=0, atol=0)
+
+    # FieldQuery.field_embeddings: D3 mixture equals (1 - lam) * mask + lam * (source[:, T] + offsets[0]),
+    # matching revealed NONE identically at lam = 1.
+    fq = FieldQuery(4).double()
+    masks = torch.tensor([[.2, .3, .4, .5], [.6, .7, .8, .9], [1.1, 1.2, 1.3, 1.4], [1.5, 1.6, 1.7, 1.8]], dtype=dtype)
+    fq.bind_pointer_embeddings(masks)
+    rels = torch.zeros(3, 4, dtype=dtype)
+    closed = torch.zeros(1, 2, dtype=torch.bool)
+    _, rev_ep, _ = fq.field_embeddings(
+        torch.tensor([[[0., 1., 0.], [0., 0., 0.]]], dtype=dtype), rev_tok, rev_byte, rev_inact, rev_inter,
+        rels, torch.tensor([[[True] * 5, [False] * 5]]), None, values, offsets, closed,
+    )
+    for lam_val in (0.35, 1.0):
+        fq.soft_strength = lambda e, r, p, c=None, lv=lam_val: torch.full_like(e, lv) * p
+        _, soft_ep, _ = fq.field_embeddings(
+            torch.zeros(1, 2, 3, dtype=dtype), torch.zeros_like(rev_tok), torch.zeros_like(rev_byte),
+            torch.zeros_like(rev_inact), torch.zeros_like(rev_inter),
+            rels, torch.zeros(1, 2, 5, dtype=torch.bool), soft_t1, values, offsets, closed,
+        )
+        for field in range(4):
+            expected = (1.0 - lam_val) * masks[field] + lam_val * rev_ep[field][0, 0]
+            torch.testing.assert_close(soft_ep[field][0, 0], expected, rtol=1e-12, atol=1e-12)
+
+    # 2) Keyed-end positive_log scaling across T+1 and T paths (including positive_log = -inf and grad tensor).
+    rel_pos = torch.tensor([[[0.6, 0.4, 0.0], [1.0, 0.0, 0.0]]], dtype=dtype).log()
+    pos_log = torch.tensor([[math.log(0.4), -torch.inf]], dtype=dtype, requires_grad=True)
+    canon_keyed = torch.full((1, 2, 4, 5), -torch.inf, dtype=dtype)
+    canon_keyed[0, 0, 0::2, 0] = math.log(0.12)
+    canon_keyed[0, 0, 0::2, 3] = math.log(0.28)
+    canon_keyed[0, 0, 0::2, 4] = math.log(0.6)
+    canon_keyed[0, 0, 1::2, 0] = math.log(0.3)
+    canon_keyed[0, 0, 1::2, 3] = math.log(0.7)
+    canon_keyed[0, 0, 1::2, 4] = math.log(0.6)
+    canon_keyed[0, 1, :, 4] = 0.0
+    alias_k_t1 = torch.full((1, 2, 4, 3, 2), -torch.inf, dtype=dtype)
+    alias_k_t1[0, 0, 0::2, 0, 0] = math.log(0.12)
+    alias_k_t1[0, 0, 0::2, 2, 0] = math.log(0.28)
+    alias_k_t1[0, 0, 1::2, 0, 0] = math.log(0.3)
+    alias_k_t1[0, 0, 1::2, 2, 0] = math.log(0.7)
+    alias_k_t = alias_k_t1[..., :2, :]
+    end_key = torch.tensor([[[0, 0], [-1, -1]]], dtype=torch.long)
+
+    sk_t1 = SoftMask.from_marginals(rel_pos, alias_k_t1, canon_keyed, support, slots, offsets, values,
+                                    end_key=end_key, positive_log=pos_log)
+    sk_t = SoftMask.from_marginals(rel_pos, alias_k_t, canon_keyed, support, slots, offsets, values,
+                                   end_key=end_key, positive_log=pos_log)
+    torch.testing.assert_close(sk_t.token, sk_t1.token, rtol=1e-12, atol=1e-12)
+    torch.testing.assert_close(sk_t.byte, sk_t1.byte, rtol=1e-12, atol=1e-12)
+    torch.testing.assert_close(sk_t.endpoint_interactions, sk_t1.endpoint_interactions, rtol=1e-12, atol=1e-12)
+    for sk in (sk_t1, sk_t):
+        # Slot 0 (valid): starts and keyed ends both have [0.12, 0.0, 0.28], byte=[0.4, 0.0], sum+inactive=1.0.
+        torch.testing.assert_close(sk.token[0, 0], torch.tensor([0.12, 0.0, 0.28], dtype=dtype).expand(4, 3))
+        torch.testing.assert_close(sk.byte[0, 0], torch.tensor([0.40, 0.0], dtype=dtype).expand(4, 2))
+        torch.testing.assert_close(sk.byte.sum(-1), sk.token.sum(-1), rtol=1e-12, atol=1e-12)
+        torch.testing.assert_close(sk.token[0, 0].sum(-1) + sk.inactive[0, 0], torch.ones(4, dtype=dtype))
+        assert torch.isfinite(sk.token).all() and torch.isfinite(sk.byte).all()
+
+    # 3) Valid slot with positive_log = -inf (100% EMPTY): finite zero token/byte/interactions on both paths.
+    slots_all = SlotLayout.from_rows([[(0, 0), (0, 1)]], layout)
+    canon_empty = torch.full((1, 2, 4, 5), -torch.inf, dtype=dtype)
+    canon_empty[..., 3] = 0.0  # finite conditional NONE on end before scaling by exp(-inf) = 0
+    canon_empty[..., 4] = 0.0
+    alias_empty_t1 = torch.full((1, 2, 4, 3, 2), -torch.inf, dtype=dtype)
+    alias_empty_t1[:, :, 1::2, 2, 0] = 0.0
+    pos_empty = torch.full((1, 2), -torch.inf, dtype=dtype)
+    for al in (alias_empty_t1, alias_empty_t1[..., :2, :]):
+        se = SoftMask.from_marginals(torch.tensor([[[1.0, 0.0, 0.0]]] * 2, dtype=dtype).transpose(0, 1).log(),
+                                     al, canon_empty, support, slots_all, offsets, values,
+                                     end_key=torch.full((1, 2, 2), -1, dtype=torch.long), positive_log=pos_empty)
+        assert torch.isfinite(se.token).all() and torch.isfinite(se.byte).all()
+        assert se.token[:, :, 1::2].count_nonzero() == 0
+        assert se.byte[:, :, 1::2].count_nonzero() == 0
+
+
 def test_revealed_endpoints_follow_document_ownership_in_interleaved_slots():
     layout = BatchLayout.packed([[2, 2]], 4)
     slots = SlotLayout.from_rows([[(1, 0), (0, 0), (1, 1)]], layout, slots_per_row=4)
