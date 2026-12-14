@@ -50,8 +50,11 @@ export function prerequisiteTests(entry, index) {
   return [...new Set([...entry.tests.flatMap((test, prior) => prior < index && test.tier < entry.tests[index].tier ? [prior] : []),
     ...(entry.tests[index].requires_survival ?? [])])].sort((a, b) => a - b);
 }
-export function shouldSkipTest(test, killed) {
-  return [...(killed.get(test.id) ?? [])].some(index => !test.runs_regardless_of.includes(index));
+export function skipReason(test, stopped) {
+  for (const [index, verdict] of stopped.get(test.id) ?? []) {
+    if (!test.runs_regardless_of.includes(index)) return `Earlier test ${index} returned ${verdict}`;
+  }
+  return null;
 }
 async function survivingDecision(test, index) {
   if (!test.prerequisites.includes(index)) fail(`Model reference test ${index} must be a registered prerequisite`);
@@ -680,24 +683,25 @@ async function decideTest(test, context) {
 export async function execute(plan) {
   const context = executionContext();
   context.reports = new Map();
-  const killed = new Map();
+  const stopped = new Map();
   let cursor = 0;
-  const skip = async test => {
-    const reason = 'An earlier test of this entry returned KILLED';
+  const skip = async (test, reason) => {
     await writeJSON(join(test.directory, 'skip.json'), { entry: test.id, test: test.index, reason });
     console.log(`${test.id} test ${test.index}: SKIPPED (${reason})`);
   };
   const finish = async test => {
-    if (await decideTest(test, context) === 'KILLED') {
-      if (!killed.has(test.id)) killed.set(test.id, new Set());
-      killed.get(test.id).add(test.index);
+    const verdict = await decideTest(test, context);
+    if (verdict === 'KILLED' || verdict === 'INCONCLUSIVE') {
+      if (!stopped.has(test.id)) stopped.set(test.id, new Map());
+      stopped.get(test.id).set(test.index, verdict);
     }
   };
   try {
     // Complete the cheap prefix, including fully cached tests, before any pause.
     for (; cursor < plan.tests.length; cursor++) {
       const test = plan.tests[cursor];
-      if (shouldSkipTest(test, killed)) { await skip(test); continue; }
+      const reason = skipReason(test, stopped);
+      if (reason) { await skip(test, reason); continue; }
       if (test.arms.some(arm => arm.gpu)) break;
       await requirePrerequisiteSurvival(test);
       for (const arm of test.arms) await runArm(arm, context, test);
@@ -722,7 +726,8 @@ export async function execute(plan) {
     await withProductionService(context.status, plan.serviceOwnedByCaller, async () => {
       for (; cursor < plan.tests.length; cursor++) {
         const test = plan.tests[cursor];
-        if (shouldSkipTest(test, killed)) { await skip(test); continue; }
+        const reason = skipReason(test, stopped);
+        if (reason) { await skip(test, reason); continue; }
         await requirePrerequisiteSurvival(test);
         for (const arm of test.arms) await runArm(arm, context, test);
         await finish(test);

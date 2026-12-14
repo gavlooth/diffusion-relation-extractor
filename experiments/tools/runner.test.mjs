@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import {
-  ROOT, GPU_ENV, SERVICE, actionHash, budgetArithmetic, buildPlan, evaluationCommand, execute, shouldSkipTest, parseArgs, withProductionService,
+  ROOT, GPU_ENV, SERVICE, actionHash, budgetArithmetic, buildPlan, evaluationCommand, execute, skipReason, parseArgs, withProductionService,
   assertPairedResume, assertPairedUpdates, pairedUpdateEvidence, preflight, publishPairedResume, readPairedResume, runArm, assertFreshPair, evaluationEnvironment, trainingEnvironment, prerequisiteTests, requirePrerequisiteSurvival, requireReferencedModel, requireReportModel, resolveRegistration, probeOptions, probeTarget, refusalReasons, reuseReport,
 } from './runner.mjs';
 import { validateEntry } from './validate-entry.mjs';
@@ -494,13 +494,13 @@ describe('registered tests that run after earlier kills', () => {
   });
   test('requires an exemption for every killed test of this entry only', () => {
     const chosen = { id: 'H001-test-claim', runs_regardless_of: [1, 2] };
-    const killed = new Map([['H999-other', new Set([0])]]);
-    expect(shouldSkipTest(chosen, killed)).toBe(false);
-    killed.set(chosen.id, new Set([1, 2]));
-    expect(shouldSkipTest(chosen, killed)).toBe(false);
-    expect(shouldSkipTest({ ...chosen, runs_regardless_of: [1] }, killed)).toBe(true);
-    killed.get(chosen.id).add(0);
-    expect(shouldSkipTest(chosen, killed)).toBe(true);
+    const stopped = new Map([['H999-other', new Map([[0, 'KILLED']])]]);
+    expect(skipReason(chosen, stopped)).toBeNull();
+    stopped.set(chosen.id, new Map([[1, 'KILLED'], [2, 'INCONCLUSIVE']]));
+    expect(skipReason(chosen, stopped)).toBeNull();
+    expect(skipReason({ ...chosen, runs_regardless_of: [1] }, stopped)).toBe('Earlier test 2 returned INCONCLUSIVE');
+    stopped.get(chosen.id).set(0, 'KILLED');
+    expect(skipReason(chosen, stopped)).toBe('Earlier test 0 returned KILLED');
   });
   test('orders selected exempted comparisons after their registered earlier tests without adding survival prerequisites', () => {
     const tests = [offline(), { ...offline(), runs_regardless_of: [0] }, { ...offline(), runs_regardless_of: [0, 1] }];
@@ -508,7 +508,7 @@ describe('registered tests that run after earlier kills', () => {
     expect(result.tests.map(test => test.index)).toEqual([0, 1, 2]);
     expect(result.tests.every(test => test.prerequisites.length === 0)).toBe(true);
   });
-  test('executes mandatory comparisons after a kill while preserving default skips', async () => {
+  test.each(['KILLED', 'INCONCLUSIVE'])('honors mandatory comparisons after %s while preserving default skips', async verdict => {
     const root = await mkdtemp(join(tmpdir(), 'experiment-kill-')); directories.push(root);
     const source = join(root, 'source.json'); await Bun.write(source, '{}');
     const tests = [
@@ -521,12 +521,14 @@ describe('registered tests that run after earlier kills', () => {
     const selected = plan(entry(tests), { root }, batch(tests.map((_, test) => ({ entry: ledger, test }))));
     expect(selected.tests.map(test => test.runs_regardless_of)).toEqual([[], [0], [], [0, 1], [0]]);
     for (const test of selected.tests) test.decisionCommand = [process.execPath, '-e',
-      `console.log(JSON.stringify({verdict:${JSON.stringify(test.index < 2 ? 'KILLED' : 'SURVIVES')}}))`];
+      `console.log(JSON.stringify({verdict:${JSON.stringify(test.index < 2 ? verdict : 'SURVIVES')}}))`];
     await execute(selected);
     for (const index of [0, 1, 3]) expect(await Bun.file(selected.tests[index].decision).exists()).toBe(true);
     for (const index of [2, 4]) {
       expect(await Bun.file(selected.tests[index].decision).exists()).toBe(false);
-      expect(await Bun.file(join(selected.tests[index].directory, 'skip.json')).json()).toMatchObject({ test: index });
+      expect(await Bun.file(join(selected.tests[index].directory, 'skip.json')).json()).toMatchObject({
+        test: index, reason: expect.stringContaining(verdict),
+      });
     }
   });
 });
