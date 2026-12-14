@@ -105,7 +105,9 @@ The learned report has 23 attempted groups and 13 acceptances across all traject
 
 ## Report repair implemented
 
-`dre/train/diagnostics.py:47–53` now filters current placements to the facts that had a first-frame slot **after** computing the full training placement. Later-born facts still participate in that placement, but do not enter the rematched mean or moved count. `dre/extract/run.py:550–553` states the corrected meaning.
+The current diagnostic selects the gold facts that had a slot at the first or settled anchor before computing each paired placement (`dre/train/diagnostics.py`, `a82f7ba3`). A later fact outside that anchor set does not compete for slots in the rematch. The report counts missing placements, zero-probability events and moves, and computes each paired mean over the events scored at both calls.
+
+The original repair placed the full gold set before filtering to the first-frame targets. The results below describe that earlier implementation.
 
 The fixed-target log P, circuit normalization, alias events, F1 and all extraction decisions are unchanged. Expected original-report moved counts become 0, 1 and 2 for the Python baseline, identity and learned-choice rows, rather than 83, 84 and 85. The terminal rematched denominator becomes three, not 86; its corrected numeric means cannot be recovered from the original reports alone.
 
