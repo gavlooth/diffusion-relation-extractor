@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class DiffusionContractAndHygieneGuardsTest(unittest.TestCase):
     def test_soft_diffusion_contract_keeps_all_properties_and_sources(self):
         text = (ROOT / "docs/references/soft_diffusion.md").read_text()
-        for prop in [f"**D{i} " for i in range(1, 11)]:
+        for prop in [f"**D{i} " for i in range(1, 12)]:
             self.assertIn(prop, text, f"missing diffusion contract property {prop} in soft_diffusion.md")
         for citation in (
             "arXiv:2510.17206v2",

@@ -186,8 +186,8 @@ class Loader:
         with ExitStack() as opened:
             self.files = []
             for index, (shard, position, stamp) in enumerate(zip(current, state["positions"], stamps, strict=True)):
-                if position["shard_index"] != index or position["byte_offset"] > shard["bytes"] \
-                        or position["line_offset"] > shard["records"]:
+                if position["shard_index"] != index or not (0 <= position["byte_offset"] <= shard["bytes"]) \
+                        or not (0 <= position["line_offset"] <= shard["records"]):
                     raise ValueError("invalid committed shard position")
                 file = opened.enter_context(open(shard["path"], "rb"))
                 if _file_stamp(os.fstat(file.fileno())) != stamp:

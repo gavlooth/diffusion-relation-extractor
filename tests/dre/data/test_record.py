@@ -55,6 +55,10 @@ def test_spans_that_do_not_slice_their_text_are_refused():
         {"id": 0, "mentions": [{"start": 1, "end": 2, "text": "\x85"}], "entity_type": "PER"}], relations=[])
     with pytest.raises(ValueError, match="span mismatch"):
         validate(inside_character, inside_character["text"].encode())
+    past_end = _record(entities=[
+        {"id": 0, "mentions": [{"start": 14, "end": 99, "text": "Bilbo."}], "entity_type": "LOC"}], relations=[])
+    with pytest.raises(ValueError, match="span mismatch"):
+        validate(past_end, past_end["text"].encode())
 
 
 def test_unnamespaced_labels_and_outside_entities_are_refused():
@@ -63,4 +67,10 @@ def test_unnamespaced_labels_and_outside_entities_are_refused():
                  _record()["text"].encode())
     with pytest.raises(ValueError, match="outside entity list"):
         validate(_record(relations=[{"subject": 0, "object": 2, "label": "redfm:x", "evidence": []}]),
+                 _record()["text"].encode())
+    with pytest.raises(ValueError, match="outside entity list"):
+        validate(_record(relations=[{"subject": -1, "object": 1, "label": "redfm:x", "evidence": []}]),
+                 _record()["text"].encode())
+    with pytest.raises(ValueError, match="outside entity list"):
+        validate(_record(relations=[{"subject": 0, "object": -1, "label": "redfm:x", "evidence": []}]),
                  _record()["text"].encode())

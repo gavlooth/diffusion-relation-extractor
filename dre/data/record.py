@@ -144,7 +144,7 @@ def text_sha256(text: str) -> str:
 def _check_span(text: bytes, span: dict) -> None:
     start, end, expected = span["start"], span["end"], span["text"]
     # A slice equal to complete UTF-8 bytes starts and ends on character boundaries.
-    if not (0 <= start < end) or text[start:end] != expected.encode("utf-8"):
+    if not (0 <= start < end <= len(text)) or text[start:end] != expected.encode("utf-8"):
         raise ValueError(f"span mismatch [{start},{end}) expected {expected!r}")
 
 
@@ -164,7 +164,7 @@ def validate(record: dict, text: bytes) -> None:
         for field in _RELATION_FIELDS:
             if field not in relation and field not in _OPTIONAL:
                 raise ValueError(f"invalid prepared record: missing field `{field}` in relation")
-        if relation["subject"] >= len(entities) or relation["object"] >= len(entities):
+        if not (0 <= relation["subject"] < len(entities)) or not (0 <= relation["object"] < len(entities)):
             raise ValueError("relation entity outside entity list")
         label = relation["label"]
         if label != "NO_RELATION" and not label.startswith(prefix):

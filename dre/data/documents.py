@@ -203,7 +203,8 @@ class TrustedFacts:
             raise ValueError("trusted inventory record metadata differs from its hash")
         if row["split"] != split:
             return
-        if any(fact[0] >= len(document.entities) or fact[1] >= len(document.entities) for fact in row["facts"]):
+        if any(not (0 <= fact[0] < len(document.entities)) or not (0 <= fact[1] < len(document.entities))
+               for fact in row["facts"]):
             raise ValueError(f"{record['id']}: trusted fact entity outside native inventory")
         document.trusted_facts = list(row["facts"])
 
@@ -227,6 +228,8 @@ class DocumentPreparer:
         if record["source"] not in dict(SOURCES):
             raise ValueError(f"unsupported annotation semantics: {record['source']}")
         tokens = self.tokenizer.encode(text)
+        if not tokens:
+            raise ValueError(f"{record['id']}: document has 0 tokens")
         if len(tokens) > self.max_tokens:
             return None
 
