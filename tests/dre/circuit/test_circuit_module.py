@@ -4,11 +4,20 @@ documents in separate rows, padding changes nothing, and gradients reach every h
 import pytest
 import torch
 
-from dre.circuit.circuit import ChainCircuit, ChainDocument, HeadOutputs, compact_evidence
+from dre.circuit.circuit import ChainCircuit, ChainDocument, HeadOutputs, compact_evidence, endpoints_to_rows
 from dre.circuit.evidence import ChainEvidence, Point, Points, Values
 from dre.testing.gradients import assert_gradients
 
 HIDDEN, STATES, GROUPS, RELATIONS, BYTES = 6, 4, 2, 3, 2
+
+
+def test_endpoint_rows_expand_the_packed_slot_axis_at_physical_token_width():
+    values = torch.arange(16).reshape(2, 1, 4, 2)
+    documents = [ChainDocument(0, 0, 2, (0,)), ChainDocument(1, 0, 0, (0,))]
+    expected = values.new_full((2, 3, 4, 2), -1)
+    expected[0, 0] = values[0, 0]
+    expected[1, 0, [0, 3]] = values[1, 0, [0, 3]]
+    torch.testing.assert_close(endpoints_to_rows(values, documents, 2, 3, 4, -1), expected)
 
 
 def circuit(seed=0) -> ChainCircuit:

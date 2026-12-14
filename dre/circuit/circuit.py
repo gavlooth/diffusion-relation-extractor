@@ -293,7 +293,7 @@ def endpoints_to_rows(values: torch.Tensor, documents: list[ChainDocument], batc
     width = values.shape[2]
     rest = values.shape[3:]
     # Reverse calls have one prefix of slots per row and already use physical token width.
-    if width == physical and len(documents) == batch and all(
+    if width == physical and values.shape[:2] == (batch, queries) and len(documents) == batch and all(
             d == doc.row and doc.first == 0 and doc.slots == tuple(range(len(doc.slots)))
             for d, doc in enumerate(documents)):
         live = torch.arange(queries, device=values.device) < torch.tensor(
