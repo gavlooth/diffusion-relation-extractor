@@ -18,13 +18,13 @@ def _max_with_nan(x, y):
     return tl.maximum(x, y, propagate_nan=tl.PropagateNan.ALL)
 
 
-@tr.jit
+@tr.jit(do_not_specialize=["values"])
 def _shift_mass(X, TOP, MASS, rows, sx0, sx1, sx2, sm0, sm1, sm2,
-                VALUES: tl.constexpr, R: tl.constexpr, V: tl.constexpr):
+                values, R: tl.constexpr, V: tl.constexpr):
     batch = tl.program_id(1)
     row = tl.program_id(0) * R + tl.arange(0, R)
     v = tl.arange(0, V)
-    valid = (row[:, None] < rows) & (v[None, :] < VALUES)
+    valid = (row[:, None] < rows) & (v[None, :] < values)
     x = tl.load(X + batch * sx0 + row[:, None] * sx1 + v[None, :] * sx2, valid, other=-float('inf'))
     top = tl.reduce(x, 1, _max_with_nan)
     shift = tl.where(tl.abs(top) == float('inf'), 0., top)
