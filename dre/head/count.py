@@ -137,14 +137,17 @@ def count_target(missing: int, fully_labelled: bool, support: int):
     return missing if fully_labelled and missing < support else None
 
 
-def missing_count_prior_logits(prior, filled, level, support, counts):
-    """NegBin(m; k + n, t * mu/(k+mu)), exact zeros outside legal counts."""
-    before = counts[:, :-1].to(prior.dtype)
-    mean, dispersion = prior[:, :1], prior[:, 1:]
-    log_ratio = F.logsigmoid(mean.log() - dispersion.log())
+def missing_count_prior_logits(log_prior, filled, level, support, counts):
+    """NegBin(m; k + n, t * mu/(k+mu)) in pure log-space, exact zeros outside legal counts."""
+    before = counts[:, :-1].to(log_prior.dtype)
+    log_mean, log_dispersion = log_prior[:, :1], log_prior[:, 1:]
+    log_ratio = F.logsigmoid(log_mean - log_dispersion)
     log_level = torch.where(level > 0, level, torch.ones_like(level)).log().unsqueeze(-1)
-    increments = (dispersion + filled.unsqueeze(-1) + before).log() - (before + 1).log() + log_ratio + log_level
-    logits = torch.cat((prior.new_zeros((len(prior), 1)), increments.cumsum(-1)), -1)
+    c = filled.unsqueeze(-1).to(log_prior.dtype) + before
+    safe_c = torch.where(c > 0, c, torch.ones_like(c))
+    log_alpha = torch.where(c > 0, torch.logaddexp(log_dispersion, safe_c.log()), log_dispersion)
+    increments = log_alpha - (before + 1).log() + log_ratio + log_level
+    logits = torch.cat((log_prior.new_zeros((len(log_prior), 1)), increments.cumsum(-1)), -1)
     outside = (counts >= support.unsqueeze(-1)) | ((level == 0).unsqueeze(-1) & (counts != 0))
     return logits.masked_fill(outside, -torch.inf)
 
@@ -182,13 +185,17 @@ class CountNetwork(nn.Module):
         weights = scores.masked_fill(~any_valid, 0).softmax(-1).masked_fill(~valid.unsqueeze(1), 0)
         return (weights @ values).flatten(1)
 
-    def document_count_prior(self, keys):
+    def document_count_prior_logs(self, keys):
         source = torch.stack([self.count_prior_sources[k.source] if k.source is not None else self.count_prior_sources.mean(0) for k in keys])
         language = torch.stack([self.count_prior_languages[k.language] if k.language is not None else self.count_prior_languages.mean() for k in keys])
         length = self.count_prior_length
+        scale = length[1].clamp_min(torch.finfo(length.dtype).eps)
         log_bytes = source.new_tensor([k.log_bytes for k in keys])
-        log_mean = source[:, 0] + language + (log_bytes - length[0]) / length[1] * length[2] + source[:, 2]
-        return torch.stack((log_mean.exp(), source[:, 1].exp()), -1)
+        log_mean = source[:, 0] + language + (log_bytes - length[0]) / scale * length[2] + source[:, 2]
+        return torch.stack((log_mean, source[:, 1]), -1)
+
+    def document_count_prior(self, keys):
+        return self.document_count_prior_logs(keys).exp()
 
     def memory_inputs(self, inputs):
         pooled = torch.cat([x.pooled for x in inputs])
@@ -216,8 +223,8 @@ class CountNetwork(nn.Module):
         angle = counts.transpose(0, 1).double() / frequency
         fourier = torch.where(channel % 2 == 0, angle.sin(), angle.cos()).to(pooled.dtype)
         values = self.count_value_out(F.gelu(self.count_value_in(fourier)))
-        prior = self.document_count_prior([x.key for x in inputs])
-        logits = missing_count_prior_logits(prior, filled, level, support, counts) + state @ values.t()
+        log_prior = self.document_count_prior_logs([x.key for x in inputs])
+        logits = missing_count_prior_logits(log_prior, filled, level, support, counts) + state @ values.t()
         return logits.log_softmax(-1), memory, current
 
     def forward(self, inputs: list[CountLawInput], previous=None):

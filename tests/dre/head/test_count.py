@@ -156,3 +156,29 @@ def test_covered_label_fits_count_readout_without_changing_shared_document_memor
     assert report["after"]["mean_nll"] < report["before"]["mean_nll"]
     for name, value in model.document_memory.state_dict().items():
         torch.testing.assert_close(value, before[name], rtol=0, atol=0)
+
+
+def test_count_prior_stays_finite_at_extreme_log_parameters_and_nonpositive_divisor():
+    for log_mean, log_disp in ((-120.0, 0.0), (120.0, 0.0), (0.0, -120.0), (0.0, 120.0), (-120.0, -120.0), (120.0, 120.0)):
+        for filled in (0.0, 0.3, 2.0):
+            model = network()
+            with torch.no_grad():
+                model.count_prior_sources[:, 0].fill_(log_mean)
+                model.count_prior_sources[:, 1].fill_(log_disp)
+                model.count_prior_sources[:, 2].zero_()
+                model.count_prior_languages.zero_()
+                model.count_prior_length.copy_(torch.tensor([0.0, 1.0, 0.0]))
+            example = inputs(model, slots=1, level=0.5)
+            example = replace(example, filled=filled)
+            logs = model([example])
+            assert torch.isfinite(logs).all()
+            (-logs[0, 1]).backward()
+            for parameter in (model.count_prior_sources, model.count_prior_languages, model.count_prior_length):
+                assert parameter.grad is not None and torch.isfinite(parameter.grad).all()
+    model = network()
+    with torch.no_grad():
+        model.count_prior_length[1].fill_(0.0)
+    logs = model([inputs(model, slots=1, level=0.5)])
+    assert torch.isfinite(logs).all()
+    (-logs[0, 1]).backward()
+    assert torch.isfinite(model.count_prior_length.grad).all()
