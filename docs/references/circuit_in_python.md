@@ -56,6 +56,8 @@ Eq. (10) with the event's values: `L_f(q, z) = lse_{v ∈ event} (log ψ_f(q, v)
 - Exact points (`Points`, raw (token, byte) aliases of a canonical boundary): `L_f(q, z) = lse_{(t, c)} (log ψ_f(q, t) + soft_f(q, t) + log p_f(c | q, t) + log π_f(t, z)) − log n_f(q, z)` (`sparse_endpoint_leaves`, `chain_partial.rs:60`; `endpoint_value_rows`, `chain_kernels.rs:581`).
 - EMPTY (`empty_leaves`, `chain_circuit.rs:1524`): `E(q, z) = log ψ_R(q, ∅) + soft_R(q, ∅) + log π_R(∅, z) − log n_R(q, z)`; −∞ when the slot is padded, has per-slot pair lists, or any evidence excludes EMPTY.
 
+The current Python end leaf uses the canonical start boundary as a key for its conditional end law. It scores intervals inside the span band and uses a learned tail offset beyond it. Each key has its own normalizer, with soft evidence entering the numerator. The circuit requests only the end rows it needs and uses suffix sums for the tail. See the [H135 keyed-end law](soft_diffusion.md#h135--the-end-law-given-the-start).
+
 ### 5. Transitions (`transfer.py`; `chain_kernels.rs:91-180`, `chain_gated.rs:58-130`)
 
 Eq. (11): `K_e(q; z, z') = W_e(z, z') e^{g[q, e, a(z), h(z')]} / n_e(q, z)`, `n_e(q, z) = Σ_{z'} W_e(z, z') e^{g[q, e, a(z), h(z')]} = Σ_h e^{g[q, e, a(z), h]} Σ_{z' ∈ h} W_e(z, z')`.

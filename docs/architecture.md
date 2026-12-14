@@ -14,7 +14,7 @@ The model is **soft-masked diffusion (S1, Hersche et al. arXiv:2510.17206) over 
 | 1, 2 subject start, end | canonical source boundaries of the document, then NONE, then inactive |
 | 3, 4 object start, end | same |
 
-The number of facts is unknown, so slots are born during decoding (count law), fields are revealed and revised over a variable number of calls (cap 320), and the last call's circuit draw is the answer.
+The number of facts is unknown, so the count law opens slots during decoding. Fields are revealed and revised during the shared nine-call schedule (H194). The terminal call's circuit draws feed readout.
 
 ```mermaid
 flowchart LR
@@ -134,8 +134,7 @@ None of these feeds the denoiser's field query or the circuit's factors (D3, D8)
 | network | file | reads | decides | replaces |
 |---|---|---|---|---|
 | `CountNetwork` + `DocumentMemory` (GRU 512 per document×trajectory) | `head/count.py`, `head/memory.py` | document and slot pools (2×256), 18 state scalars | law over the number of missing facts: NegBin forward-thinning prior × learned residual. Its legal integer mode = slots to open | expected-F1 tail cut, +1 cap ([note](references/document_memory.md)) |
-| `LevelClock` | `head/clock.py` | document memory + 12 scalars | next noise level `t' = t·σ(−r)`, FP64, strictly decreasing, with room kept for every remaining call | fixed halving ([note](references/level_clock_and_stop.md)) |
-| `TrajectoryStop` | `head/stop.py` | same | whether the next call is the last (predicted F1 change ≤ 0 → stop) | "nothing added" rule |
+| `LevelClock` | `head/clock.py` | detached count memory, current count read, progress and count law | next noise level `t' = t·σ(−r)`, FP64, strictly decreasing, with room kept for every remaining call | fixed halving ([note](references/level_clock_and_stop.md)) |
 | `KeepNetwork` (GRU 512 per slot) | `head/keep.py` | slot vector, drawn relation vector, drawn span means, 57 scalars (flags, drawn log-probs, marginal summaries, lengths/level, joint evidence) | for each offered unit (relation, subject pair, object pair): keep or defer. A set check on ranked prefixes keeps the longest positive prefix | S2 Alg. 3 fixed dependence threshold 0.05 (H165, H168, H170, H171) |
 | `RevisionNetwork` | `head/revision.py` | held relation/span text, boundary tokens, slot vector, keep memory, document memory, scalars | one scope per document and call to retry: leave, subject pair, object pair or whole fact | fixed surprisal ranking (H163) and H172 reopen output ([note](references/held_value_choice.md)) |
 | `SameEntityLinker` | `head/linker.py` | mention blocks and lexical features | mention groups after the circuit; never facts or scores | ([note](references/linker_inputs.md)) |
@@ -150,7 +149,7 @@ sequenceDiagram
   participant A as apply_openings
   participant F as refine
   P->>P: denoise(state) → prepass condition_pass
-  P->>P: count law, clock, stop from document memory
+  P->>P: count law, clock, call limit
   P->>A: births, next level, last?
   A->>A: RevisionNetwork picks a scope → circuit redraws it, accepted only if the joint improves
   A->>A: soft feedback = circuit laws at keyed starts (SoftMask)
@@ -167,7 +166,7 @@ Rules that hold on every call:
 - **Offered fields.** Unsupplied, hidden, not endpoints of an EMPTY slot. An end is offered only if its start is held or offered. After an accepted revision changes a start, the hidden end waits one ordinary call. Nothing waits for a stored reveal level (H167).
 - **Revision (D2, D5).** Held predictions remain revisable. The selected scope is released under a temporary condition. The circuit draws a replacement by FFBS. The replacement is kept only if its joint event beats the old one by more than the FP32 partition resolution (`rules.accepts_retry`). Supplied values never move.
 - **Soft feedback (D3, H135).** The end's previous guess carries the start key at which it was formed. The circuit uses it only while the same start is conditioned. The network always sees it.
-- **Last call.** A fresh joint draw from the current state that commits every remaining eligible field and opens no slot. Exits: `natural_stop`, `call_cap` (320), `capacity` (256 slots).
+- **Last call.** The count mode may open slots on the terminal call, and a fresh joint draw completes every eligible field. `scheduled` means the trajectory reached its ninth call with slots, `call_cap` marks a lower operational limit, and `natural_stop` occurs when the canvas remains empty. Slot capacity is reported separately.
 
 ## 10. Readout (`extract/engine.py`, `extract/readout.py`, `extract/ontology.py`)
 
@@ -212,7 +211,7 @@ Rules that hold on every call:
 | D2 soft state, revisable | `FieldState` + `SoftMask`; `RevisionNetwork` + circuit acceptance; supplied fields fixed |
 | D3 state is the input | `FieldQuery` mixture; `evidence_factors` into the current call's circuit |
 | D4 corrupted-state training | `draw_corruption`, own rollouts, detached first pass, clean-event NLL |
-| D5 reverse process | `ReverseProcess`, learned clock and stop, cap 320 |
+| D5 reverse process | `ReverseProcess`, learned clock and the shared nine-call schedule |
 | D6 same interface | one `ReverseProcess` for extraction, rollouts and the attached pass |
 | D7 slots see each other | two document-local slot mixers |
 | D8 circuit decides output | last-call draws, circuit probabilities, expected-F1 readout |

@@ -34,7 +34,7 @@ These rules bind every entry, critic and agent. They exist because single-checkp
 
 ## Metrics
 
-Computed from `eval_modes` reports (`--modes proposed`) per document and summed before taking ratios: `f1`, `precision` (among scored outputs), `recall`, `tp`, `fp`, `span_recall`, `pair_coverage`, loss stages as `stage:<field>` (rate per gold triple), and endpoint width shares `width_ge64:pool|chosen`.
+The judge reads per-document values from `python -m dre.extract.run --modes proposed` and sums counts before taking ratios. Metrics include `f1`, `precision` (among scored outputs), `recall`, `tp`, `fp`, `span_recall`, `pair_coverage`, loss stages as `stage:<field>` (rate per gold triple), and endpoint width shares `width_ge64:pool|chosen`.
 
 Output diagnostics: `outputs_per_gold`, `endpoint_exact_share`, `endpoint_unannotated_share`, and `endpoint_cuts_word_share`. These are ratios of summed counts, not scored precision; inspect word cuts separately in `by_language` for `zh`/`ja`/`ko`.
 
