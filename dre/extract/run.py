@@ -12,6 +12,13 @@ slots (`settled_steps`, `paired_settled_terminal`).
         --trusted-inventory-sha256 HASH --modes proposed --max-slots 256 --max-calls 9 \
         --max-padded-tokens 8192 --threads 1 --gold-likelihood on
 
+The report and its `*.proposed-tuples.json` sidecar keep these names. Both are written completely
+under hidden temporary names; the report of an unfinished earlier pair is removed, then the sidecar
+and last the report are renamed in. A report and sidecar that both parse and record the same model,
+evaluator, overlays and cohort are a fully published pair and are never overwritten. A run
+interrupted while writing leaves at most an incomplete pair, which the next run with the same
+`--output` replaces.
+
 `--recorded-input DIR` reads a recorded run instead of running the model: `DIR/events.jsonl` (each
 trajectory's draws per call) and `DIR/final-facts.json` (the answer). No model and no tokenizer are
 loaded. The report then says under `recorded_replay` which numbers come from the recording.
@@ -24,11 +31,15 @@ every field left empty and why.
 from __future__ import annotations
 
 import argparse
+import fcntl
+from glob import escape
 import hashlib
 import json
 import math
+import os
 import random
 import resource
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -1068,18 +1079,81 @@ def _json_value(value):
     return value
 
 
+def _published_pair(report_path: Path, sidecar_path: Path) -> bool:
+    """Whether both files parse and describe the same run, which only a finished publication leaves.
+
+    The run is identified by the model, evaluator, overlay and cohort hashes that the report and
+    the sidecar manifest both record. A field missing from either file does not count against
+    the pair, so a complete pair is replaced only when its own files contradict each other.
+    """
+    try:
+        report, sidecar = (json.loads(path.read_text(encoding="utf-8")) for path in (report_path, sidecar_path))
+    except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(report, dict) or not isinstance(sidecar, dict):
+        return False
+    manifest = sidecar.get("manifest") or {}
+    if not isinstance(manifest, dict):
+        return False
+    report_cohort = report.get("cohort") or {}
+    sidecar_cohort = manifest.get("cohort") or {}
+    if not isinstance(report_cohort, dict) or not isinstance(sidecar_cohort, dict):
+        return False
+    identities = [(report.get(name), manifest.get(name)) for name in ("model_sha256", "evaluator_sha256", "overlays")]
+    identities.append((report_cohort.get("sha256"), sidecar_cohort.get("sha256")))
+    return all(ours is None or theirs is None or ours == theirs for ours, theirs in identities)
+
+
+def _publish_report_and_sidecar(report_path: Path, sidecar_path: Path, report: dict, sidecar: dict) -> None:
+    """Publish the sidecar and then the report under their stable names, refusing a published pair.
+
+    Publication holds an exclusive flock on the output directory, so two runs never interleave
+    their files, and under it the hidden files of interrupted runs are deleted. Both files are
+    first written and synced under hidden ".<name>.*.partial" names. The report of the
+    unfinished or contradictory pair found there is then removed and the removal synced, before
+    the new sidecar and then the new report are renamed over their stable names. A kill at any
+    point therefore leaves either the new pair or a pair without a report, which the next run
+    replaces; an old report never sits beside a new sidecar.
+    """
+    directory = report_path.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    directory_fd = os.open(directory, os.O_RDONLY)
+    staged: list[Path] = []
+    try:
+        fcntl.flock(directory_fd, fcntl.LOCK_EX)
+        if _published_pair(report_path, sidecar_path):
+            raise FileExistsError(report_path)
+        for path in (sidecar_path, report_path):
+            for unfinished in directory.glob(f".{escape(path.name)}.*.partial"):
+                unfinished.unlink()
+        for path, value in ((sidecar_path, sidecar), (report_path, report)):
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=directory, prefix=f".{path.name}.",
+                                             suffix=".partial", delete=False) as stream:
+                staged.append(Path(stream.name))
+                json.dump(_json_value(value), stream, ensure_ascii=False, allow_nan=False, indent=2)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+        if os.path.lexists(report_path):
+            os.unlink(report_path)
+            os.fsync(directory_fd)
+        for complete, path in zip(staged, (sidecar_path, report_path), strict=True):
+            os.replace(complete, path)
+            os.fsync(directory_fd)
+        staged.clear()
+    finally:
+        for leftover in staged:
+            leftover.unlink(missing_ok=True)
+        os.close(directory_fd)
+
+
 def main(argv=None) -> None:
     options = parser().parse_args(argv)
     sidecar_path = options.output.with_name(options.output.stem + ".proposed-tuples.json")
-    for path in (options.output, sidecar_path):
-        if path.exists():
-            raise FileExistsError(path)
+    if _published_pair(options.output, sidecar_path):
+        raise FileExistsError(options.output)
     report, sidecar = run(options)
-    options.output.parent.mkdir(parents=True, exist_ok=True)
-    for path, value in ((options.output, report), (sidecar_path, sidecar)):
-        with path.open("x") as stream:
-            json.dump(_json_value(value), stream, ensure_ascii=False, allow_nan=False, indent=2)
-            stream.write("\n")
+    _publish_report_and_sidecar(options.output, sidecar_path, report, sidecar)
     print(options.output)
 
 
