@@ -2,11 +2,9 @@
 
 from dataclasses import replace
 
-import numpy as np
 import pytest
-import torch
 
-from dre.data.packing import Microbatch, PackingLimits, plan_microbatches
+from dre.data.packing import PackingLimits, plan_microbatches
 
 LIMITS = PackingLimits(row_tokens=512, row_slots=2048, max_padded_tokens=4096, max_padded_slots=8192,
                        length_bucket=32, max_document_tokens=4096)
@@ -100,34 +98,3 @@ def test_two_long_rows_that_fit_a_larger_token_budget_are_kept_apart_by_the_quer
     together = plan_microbatches([3072, 3072], [2048, 2048], larger)
     assert len(together) == 1
     assert len(together[0].placement) * together[0].tokens * together[0].slots_per_row == 4 * (8 * 768 * 512)
-
-
-class _Tokens:
-    def __init__(self, ids):
-        self.ids = np.array(ids, dtype=np.int64)
-
-    def __len__(self):
-        return len(self.ids)
-
-
-class _Document:
-    def __init__(self, ids):
-        self.tokens = _Tokens(ids)
-        self.token_count = len(ids)
-
-
-def test_a_microbatch_gives_the_layout_and_ids_of_its_packed_rows():
-    documents = [_Document([5, 6, 7]), _Document([8, 9]), _Document([10, 11, 12, 13])]
-    microbatch = Microbatch(placement=((2, 0), (1,), ()), tokens=8, slots_per_row=256, oversized_document=False)
-    pad = 3
-    ids = microbatch.input_ids(documents, pad)
-    assert ids.tolist() == [
-        [10, 11, 12, 13, 5, 6, 7, pad],
-        [8, 9, pad, pad, pad, pad, pad, pad],
-        [pad] * 8,
-    ]
-    layout = microbatch.layout(documents)
-    assert layout.documents_per_row == ((4, 3), (2,), ())
-    assert layout.document_id.tolist()[0] == [0, 0, 0, 0, 1, 1, 1, -1]
-    assert layout.position_ids.tolist()[0] == [0, 1, 2, 3, 0, 1, 2, 0]
-    assert torch.equal(layout.valid.squeeze(-1) == 1, ids != pad)

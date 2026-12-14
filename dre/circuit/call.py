@@ -613,30 +613,6 @@ class ChainCall:
         numerator = self.log_evidence_conditioned(joint, conditioned, programs=jp)
         return (denominator - numerator).to(self.dtype)
 
-    def training_event_nll(self, target, condition, forward=None):
-        """Training's two conditional objectives under one law (`training_event_nll`).
-
-        `forward = (forward_target, rows)` adds the forward-hidden score on the listed documents;
-        it is zero elsewhere.
-        """
-        conditioned = self.conditioned(condition, fixed_without_gradient=True)
-        rows = () if forward is None else forward[1]
-        joint = [conjunction(t, c) for t, c in zip(target, condition)]
-        events = [condition, joint]
-        if rows:
-            events.append([conjunction(t, c) for t, c in zip(forward[0], condition)])
-        partitions = self.prepare_partitions(events, conditioned)
-        denominator = self.log_evidence_conditioned(condition, conditioned, programs=partitions[0])
-        primary = (denominator - self.log_evidence_conditioned(joint, conditioned, programs=partitions[1])).to(self.dtype)
-        if forward is None:
-            return primary, None
-        extra = torch.zeros_like(primary)
-        if rows:
-            score = denominator - self.log_evidence_conditioned(events[2], conditioned, programs=partitions[2])
-            listed = torch.tensor(rows, device=self.device)
-            extra = extra.index_copy(0, listed, score[listed].to(self.dtype))
-        return primary, extra
-
     def flow_leaves(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Zero log-ω perturbations whose gradients are the Eq. (9) flows."""
         states = self.states

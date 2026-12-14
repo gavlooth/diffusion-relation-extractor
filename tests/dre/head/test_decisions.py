@@ -14,8 +14,7 @@ from torch.func import functional_call
 from dre.head.count import (CountContext, CountLawInput, CountNetwork, DocumentCountKey,
                             count_scalars, state_measures)
 from dre.head.keep import (KeepNetwork, KeepStep, keep_input_hidden, keep_input_width, keep_level_column,
-                           keep_loss, keep_loss_term, keep_slot_scalars, law_summaries,
-                           migrate_keep_tensors, set_loss)
+                           keep_loss, keep_slot_scalars, law_summaries, migrate_keep_tensors)
 from dre.head.rules import OpeningDecision, accepts_retry, slot_birth_plan
 from dre.testing.gradients import assert_gradients
 
@@ -150,17 +149,13 @@ def test_keep_attention_selects_previous_states_in_the_same_document():
     torch.testing.assert_close(selected, expected)
 
 
-def test_keep_loss_derivative_at_zero_and_weighted_set_loss():
+def test_keep_loss_derivative_at_zero_and_large_wrong_logits():
     logits = torch.zeros(2, requires_grad=True)
     labels, weights = torch.tensor([1., 0.]), torch.tensor([2., 3.])
     keep_loss(logits, labels, weights).backward()
     torch.testing.assert_close(logits.grad, torch.tensor([-1., 1.5]))
-    assert keep_loss_term(1000, False) == 1000
-    assert keep_loss_term(-1000, True) == 1000
-    model = KeepNetwork(2, width=3, digest=4, scalar_width=2)
-    read = model.read_call(model(torch.randn(1, keep_input_width(2)), model.initial[None], torch.tensor([0])), torch.ones(1, 3, dtype=torch.bool))
-    loss = set_loss(read, torch.ones(1, 8, dtype=torch.bool))
-    assert float(loss.detach()) == pytest.approx(3 * math.log(2))
+    wrong_logits = torch.tensor([-1000., 1000.])
+    assert keep_loss(wrong_logits, labels, torch.ones_like(weights)) == 2000.
 
 
 def test_keep_tensor_migration_preserves_relation_and_start_logits_and_full_pair_set_checks():

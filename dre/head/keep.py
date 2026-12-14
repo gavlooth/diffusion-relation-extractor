@@ -227,21 +227,6 @@ def keep_loss(logits, labels, weights):
     return (-F.logsigmoid(logits * (2 * labels - 1)) * weights).sum()
 
 
-def keep_loss_term(logit: float, right: bool) -> float:
-    wrong = -logit if right else logit
-    return max(wrong, 0.0) + math.log1p(math.exp(-abs(wrong)))
-
-
-def set_loss(read: KeepRead, right: torch.Tensor) -> torch.Tensor:
-    """`right[N,8]` labels unit masks; train only the ranked prefixes."""
-    bits = 1 << torch.arange(KEEP_UNITS, device=read.prefixes.device)
-    masks = (read.prefixes * bits).sum(-1)
-    labels = right.gather(-1, masks).to(read.set_logits.dtype)
-    offered = read.prefixes[:, -1].sum(-1)
-    weights = read.checked * (offered / read.checked.sum(-1).clamp_min(1)).unsqueeze(-1)
-    return keep_loss(read.set_logits, labels, weights)
-
-
 @dataclass(frozen=True)
 class GoldFact:
     """One labelled identity with legal canonical endpoint-pair aliases for each role."""

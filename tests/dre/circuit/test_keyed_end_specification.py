@@ -13,6 +13,7 @@ from dre.circuit.draws import per_document, sample
 from dre.circuit.evidence import ChainEvidence, Hidden, Point, Points, TupleSet, Values, conjunction
 from dre.circuit.oracle import INACTIVE, Toy
 from dre.circuit.queries import condition_pass, keyed_posterior, posterior, relation_posterior
+from dre.train.loss import event_loss
 
 from test_gradients import batch
 
@@ -177,10 +178,10 @@ def test_training_selects_end_evidence_from_condition_not_the_target(remembered)
     for condition in (c, held):
         expected = -(mass(m, t, condition) / mass(m, condition, condition)).log()
         torch.testing.assert_close(call.event_nll([t], [condition])[0], expected, atol=1e-10, rtol=0)
-        primary, forward = call.training_event_nll([t], [condition], ([b], [0]))
+        training = event_loss(call, [t], [condition], [b], [1])
         expected_forward = -(mass(m, b, condition) / mass(m, condition, condition)).log()
-        torch.testing.assert_close(primary[0], expected, atol=1e-10, rtol=0)
-        torch.testing.assert_close(forward[0], expected_forward, atol=1e-10, rtol=0)
+        torch.testing.assert_close(training.content[0], expected, atol=1e-10, rtol=0)
+        torch.testing.assert_close(training.forward_hidden[0], expected_forward, atol=1e-10, rtol=0)
     assert float(mass(m, t, held) / mass(m, held, held)) == pytest.approx(6 / 7 if remembered == 0 else 2 / 3)
     # The tilt belongs in the numerator alone. Renormalising it would give a ratio of one.
     base = mass(m, held, c)

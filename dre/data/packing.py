@@ -13,10 +13,7 @@ further split of a batch named in the Rust allocation-recovery journal (`constra
 
 from dataclasses import dataclass
 
-import torch
-
 from dre.data.documents import Document
-from dre.layout import BatchLayout
 
 
 @dataclass(frozen=True)
@@ -42,22 +39,6 @@ class Microbatch:
     tokens: int
     slots_per_row: int
     oversized_document: bool
-
-    def layout(self, documents: list[Document], device=None) -> BatchLayout:
-        return BatchLayout.packed(
-            [[documents[index].token_count for index in row] for row in self.placement], self.tokens, device
-        )
-
-    def input_ids(self, documents: list[Document], pad_id: int, device=None) -> torch.Tensor:
-        """`[B, T]` token ids, `pad_id` after each row's documents."""
-        ids = torch.full((len(self.placement), self.tokens), pad_id, dtype=torch.long)
-        for row, indices in enumerate(self.placement):
-            offset = 0
-            for index in indices:
-                document_ids = torch.from_numpy(documents[index].tokens.ids)
-                ids[row, offset:offset + len(document_ids)] = document_ids
-                offset += len(document_ids)
-        return ids.to(device)
 
 
 def shape_bucket(value: int) -> int:
