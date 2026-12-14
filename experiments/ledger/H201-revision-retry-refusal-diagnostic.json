@@ -1,0 +1,49 @@
+{
+  "id": "H201-revision-retry-refusal-diagnostic",
+  "created": "2026-12-14T18:06:43Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "claim": "Every circuit retry of a held scope is refused (0 of 480 at py-ghc step 14681: one attempt per trajectory call) because the retry scores its draw under the call's prepass circuit, whose denoiser read the old held value: hiding the scope only in the circuit evidence leaves nearly all released-condition mass on the old value, so draws repeat it and no different draw strictly beats it. One extra denoiser call on the state with the scope released moves candidate mass off the old value. The revision policy's label (releasing the scope lets the document cover one more distinct labelled fact) is a coverage criterion that the strict acceptance test does not measure.",
+  "mechanism": "Diagnostic only; no production change. Fixed checkpoint py-ghc step-14900 (code 3cbaf2b4, hard-linked into an isolated scratch folder), CPU on cores the live trainers do not use, quick validation cohort document 0, extraction stopped after the first three calls on which the policy chose a scope. At each chosen scope the production retry runs unchanged and decides the trajectory. Beside it, without changing state: (stale) the production circuit; (rerun) the circuit of one extra model.denoise call on the state with the chosen fields released, with the old held values mapped into its evidence. For each circuit: the old event's log probability under the released condition from the production retry, and over 32 extra draws with fixed seeds the share of draws that differ from the old value, the share the strict H163 rule would accept, the share whose replacement agrees with a reachable labelled fact, and the best and median gain over the old event. True release through the normal reverse path is not run: refine does not offer a released field again on the same call, so its next value is drawn on a later call from that call's own denoised state and kept only if the keep network keeps it; its cost is at least one call with the fields empty. Each refused extra draw is classified as repeating the old value (raw-value proxy of the retry's same-event test), non-finite, lower or equal, or a gain within the rounding resolution. The probe is evidence, not production code: it is kept with the results on the training host with its SHA-256, not in the repository. Recorded per scope: the policy's revision_targets label, labelled fact count, production retry seconds and extra denoise seconds beside the mean seconds per call. D1-D11 are untouched: nothing in extraction, training or the circuit changes.",
+  "confounders": [
+    "One document and one checkpoint: the scopes are a few dozen at most and come from the first calls only; later calls may differ.",
+    "The rerun changes the denoiser's potentials for every slot of the document, not only the released scope, so the old event's probability can move for reasons beyond the released fields.",
+    "CPU arithmetic differs from the GPU used in validation; the strict rule's resolution term scales with the partition, so tiny gains near zero may flip.",
+    "The quick cohort's labels come from the trusted inventory; a scope labelled not right may still be wrong for an unlabelled reason.",
+    "The live trainer keeps training; the checkpoint is frozen by a hard link, but its step-14681 refusal count is from a different checkpoint.",
+    "True release defers the released scope to a later call (same-call offering exclusion in refine), where the keep network applies its own learned test; the rerun measures candidate mass at the current call, which the release path only reaches one call later.",
+    "The probe's 'differs from old' test compares raw canonical values; the retry's same-event test compares circuit events, so two values that map to one alias are counted as different here."
+  ],
+  "signature": [
+    {
+      "metric": "stage:rerun_minus_stale_draw_differ_share",
+      "direction": "up",
+      "min_effect": 0
+    },
+    {
+      "metric": "stage:rerun_minus_stale_strict_accept_share",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "decision_rule": {
+    "command": "python revision_retry_probe.py --checkpoint STEP.pt --tokenizer TOKENIZER.json --trusted-inventory FACTS.json --trusted-inventory-sha256 HASH --document 0 --calls 3 --draws 32 --output PROBE.json (probe kept beside the results on dgx-christos, pinned by SHA-256)",
+    "rule": "Paired over scopes. The stale-condition explanation is supported when stale draws almost always repeat the old value (differ share near zero) and the rerun's differ share is higher on the same scopes; it is not supported when stale draws already differ often but lose the strict comparison, which would point at the acceptance rule itself. A production change is recommended only if the rerun (or true release, which shares its candidate mass) also puts draws on labelled facts at scopes labelled right, and the extra denoise seconds per call are worth that gain against the current per-call cost; otherwise the hold is recorded with these measurements."
+  },
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 20,
+      "cost_basis": "One document on 8 CPU threads: checkpoint load, encoder once, at most three reverse calls with one extra denoise and 64 extra retries each. Stopped at the 20-minute cap.",
+      "command": "python revision_retry_probe.py (arguments in decision_rule.command)",
+      "purpose": "Find what forces every retry to be refused: the stale conditional or the acceptance rule; compare candidate mass and cost of the rerun."
+    }
+  ],
+  "review": {
+    "status": "revise",
+    "notes": "Independent critic (different model) returned revise with four exact changes, applied: refusal reasons per extra draw (repeats old, non-finite, lower or equal, gain within rounding); a note that the differ test is a raw-value proxy for the circuit same-event test; the true-release claim corrected (refine blocks same-call re-offering, then the keep network decides) and true release left unmeasured; two confounders added. Awaiting the critic's verdict on the revision."
+  },
+  "decision": null
+}
