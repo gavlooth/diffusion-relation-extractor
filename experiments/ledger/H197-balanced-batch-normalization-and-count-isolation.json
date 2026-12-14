@@ -1,0 +1,57 @@
+{
+  "id": "H197-balanced-batch-normalization-and-count-isolation",
+  "created": "2026-12-14T12:15:00.000Z",
+  "status": "registered",
+  "claim": "Replacing H196 per-document 1/V_d normalization with batch-level labelled-field normalization, aligning Horvitz-Thompson EMPTY weighting to Loader token share, detaching denoiser_prepass and count_pool from encoder/denoiser, and clipping each auxiliary head independently at gradient_clip_norm should recover dense-document positive likelihood and recall while retaining balanced EMPTY precision, damp the 25-step count/emission oscillation, and reduce peak VRAM and backward time on counted batches.",
+  "mechanism": "On 8631fdbe/2fdb724c (224 updates, steps 14463..14686), four interacting defects were measured: (1) H196 per-document 1/V_d (dre/train/objective.py:684-687) and per-doc role counts (dre/train/loss.py:208-209) starved dense complete Re-DocRED documents (7.6% of docs, median V_d=118.0) down to 18.2% weighted variable share (0.26x per-var vs partial docs, median V_d=6.0) while partial 1-fact docs took 65.2%; (2) Loader.complete_document_probability (dre/data/loader.py:276-307) weighted by document count (p=0.0805, w=11.43) rather than Loader's token-share sampling measure (p=0.2005, w=3.99), making complete-doc EMPTY 12.8x heavier per variable than positive facts on the same 100%-complete Re-DocRED documents and degrading 15-doc rematched_gold_log_p from -6.87 to -8.77; (3) count loss backpropagated through denoiser_prepass and count_pool into encoder/denoiser (dre/model.py:369, dre/extract/reverse.py:155-156) at 16.1% mean / 50-70% complete-batch share while unclipped count gradients hit norm 47-50 (Corr(ugn, count)=+0.907), driving a 25-step limit-cycle oscillation in slots/doc and emitted facts (82..378, SD 76.4); (4) flow_update divided reach by per-doc V_d (dre/train/loss.py:130) shrinking momentum[reach] 3.8x. Fix (necessary task adaptations, zero hand-set constants, zero new parameters, microbatch-split invariant): (a) in dre/train/objective.py:549-564, 681-693, and 711-739, count positive facts per document matching gold_facts (trusted_facts when fully_labelled else labelled_fact_count(no_relation)) and compute logical_fact_fields = max(1, sum_d max(1, 5 * min(facts_d, max_slots))) and logical_role_targets = max(1, sum_d max(1, 2 * min(facts_d, max_slots))) across the full logical batch documents; scale content, forward_hidden, forward_extra, empty_extra by event_scale = len(documents) / logical_fact_fields and raw per-document role_pointer_loss (removing / counts in dre/train/loss.py:208-209) by role_scale = len(documents) / logical_role_targets; (b) in dre/train/objective.py:549-555 and dre/train/loss.py:120-132, pass event_scale (alongside target_variables for FlowUpdate.targets accumulation) to flow_update so reach_weights = [event_scale if flag else 0.0] matches positive/negative flow scaling in Eq. (9); (c) in dre/data/loader.py:276-307, weight complete_document_probability by position.get('tokens', 0) (Loader's token-share sampling measure, fallback to SOURCES weights), giving p_complete_tokens=0.2005 and empty_extra_weight=3.99 (restoring 29.3% complete_pos and 13.5% complete_EMPTY shares); (d) detach h_final in dre/model.py:369 for count_pool and wrap prepass model.denoise + condition_pass in dre/extract/reverse.py:155-156 under torch.no_grad() so count/level_clock train all their own parameters without hijacking encoder/denoiser or building a second 40M-param denoiser graph; (e) in dre/train/optimizer.py:248-252,275,295-316 and dre/train/update.py:188,264,325-326, mark auxiliary with clipped='per_module', check group['clipped'] is True for the global network clip so auxiliary is never double-clipped, clip each AUXILIARY_NETWORKS prefix independently at gradient_clip_norm (1.0), log per-module auxiliary pre-clip norms, and let migrate_adamw reset auxiliary moments cleanly on restore. Preserves D1-D11 unchanged.",
+  "cost_first": "Test 0 replays the scanned hardest training batches (tokens, spans, facts, 185-doc slow workload) plus representative live --next-batches from latest.pt with forward+backward on GPU, measuring seconds, peak memory (expecting lower VRAM and faster backward on counted batches), gradient_norm, per-module auxiliary grad norms (count, same_entity_linker, level_clock, revision), auxiliary moment reset on H196->H197 checkpoint restore, zero count/level_clock gradient on encoder/denoiser, microbatch-split invariance, FlowUpdate.check(), positive[0].sum()==negative[0].sum(), 0 OOM, and 0 dropped documents against 8631fdbe before any training run.",
+  "design": "Paired Tier 3 training probe from the same py-ghc checkpoint and exact loader state/data order (<=20 min total): control runs 2fdb724c/8631fdbe; treatment runs H197. Evaluate on the 15-document full validation cohort reporting D9 paired_first_last F1, fixed_target_gold_log_p, rematched_gold_log_p, paired_settled_terminal, precision, recall, single-trajectory precision/recall, non-empty slot fraction, slots/doc SD, and runtime/peak memory.",
+  "interpretation": "Judge first on recovering rematched_gold_log_p, recall, and F1 without reintroducing gradient spikes or losing balanced EMPTY behavior, while checking that count/emission oscillation damps over matched windows. Reducing empty_extra_weight from 11.43 to 3.99 intentionally relaxes H195/H196 dense-doc EMPTY suppression to recover recall/likelihood, so precision is reported in full rather than gated at tolerance 0 against H196's recall-suppressed baseline (accounting for auxiliary AdamW moment reset and 15-doc checkpoint swing).",
+  "confounders": [
+    "Resetting auxiliary AdamW moments (clipped: False -> 'per_module') causes a short adaptation transient on count/linker/level_clock/revision over the first ~10-20 updates.",
+    "CircuitOptimizer.momentum retains prior H196 1/V_d scale and decays geometrically with beta=0.9 over ~10 circuit steps.",
+    "15-document validation has ~+-3 pp single-checkpoint F1 swing (experiments/README.md Rules 1, 2, 6)."
+  ],
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "recall",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 18,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h197/control.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h197/treatment.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification-critic (08bcb4c2-746c-4ef9-9af7-cb2b72da8103) verified D1-D11, Eq. (9) flow balance, microbatch-split invariance, and all code facts, requiring 5 exact changes all incorporated: (1) added missing line citations for BatchObjective.flows(), metrics, migrate_adamw, update.py logging/reset_reason, and fixed loader.py:276-307; (2) specified group['clipped'] is True guard to prevent double-clipping 'per_module', passing model/named auxiliary buckets to clip_gradients, and logging per-module auxiliary norms; (3) aligned batch fact count with gold_facts (trusted_facts when fully_labelled), used len(documents) in event_scale/role_scale, and position.get('tokens', 0); (4) enumerated all 4 unit tests to update plus new isolation/clipping coverage; (5) expanded cost_first checks and relaxed precision tolerance-0 guardrail to avoid rejecting the intended recall/likelihood recovery against H196."
+  },
+  "decision": null
+}
