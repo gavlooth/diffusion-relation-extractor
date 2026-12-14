@@ -216,6 +216,7 @@ class ReverseProcess:
             scopes = chosen_scopes(logits, examples.masks, examples.slots, self.rows)
         else:
             scopes = [None] * self.rows
+        revised = []
         if any(scopes):
             streams = [None if scope is None else torch.rand(per_document(count),
                 generator=torch.Generator().manual_seed(random_key(seed, 'revision', call)), dtype=torch.float64).tolist()
@@ -237,6 +238,8 @@ class ReverseProcess:
                 next_values = next_values.clone()
                 next_values[rows, slots] = torch.where(selected & accepted[:, None].bool(),
                     drawn.masked_fill(~returned, -1), next_values[rows, slots])
+                revised = [(row, result.scope.slot) for row, result in enumerate(retried)
+                           if result is not None and result.accepted]
         self.accepted_revisions = revisions
         soft = None
         feedback_rows = [not done and (soft_feedback if isinstance(soft_feedback, bool) else soft_feedback[row])
@@ -256,6 +259,13 @@ class ReverseProcess:
                     value = getattr(soft, item.name)
                     mask = enabled.reshape(-1, *([1] * (value.ndim - 1)))
                     setattr(soft, item.name, value.masked_fill(~mask, SoftMask.fill(item.name)))
+            if revised:
+                rev_rows = torch.tensor([row for row, _ in revised], dtype=torch.long, device=self.model.device)
+                rev_slots = torch.tensor([slot for _, slot in revised], dtype=torch.long, device=self.model.device)
+                for item in fields(soft):
+                    value = getattr(soft, item.name).clone()
+                    value[rev_rows, rev_slots] = SoftMask.fill(item.name)
+                    setattr(soft, item.name, value)
         for row, (context, birth) in enumerate(zip(self.contexts, prepared.births, strict=True)):
             if not self.done[row] and not birth.last:
                 context.newborn = (birth.first_newborn_id, birth.first_newborn_id + birth.newborn_count)

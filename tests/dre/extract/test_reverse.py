@@ -659,3 +659,41 @@ def test_populated_document_completes_on_ninth_call():
         process.step()
         assert process.done == [call == 9]
     assert process.exits == ["scheduled"]
+
+
+@torch.no_grad()
+def test_accepted_revision_clears_stale_soft_mask_on_revised_slot_only(monkeypatch):
+    from dataclasses import fields
+
+    from dre.head.rules import HeldScope, RetryResult
+    from dre.head.state import SoftMask
+    from dre.train.objective import _resized
+
+    _, process = small_process(29)
+    process.max_calls = 4
+    _resized(process, [2])
+    process._grow_decision_memory(2)
+    # Slot 0 is EMPTY (poisoned inactive_endpoint=1 in prepass soft mask); slot 1 is unrevised.
+    process.state.values[0] = torch.tensor([[0, -1, -1, -1, -1], [1, 0, -1, -1, -1]])
+    scope = HeldScope(0, (True, False, False, False, False))
+    monkeypatch.setattr("dre.extract.reverse.chosen_scopes", lambda logits, masks, slots, rows: [scope])
+    monkeypatch.setattr(
+        "dre.extract.reverse.retry_held_values",
+        lambda call, evidence, scopes, streams, source: [
+            RetryResult(scope, [1, -1, -1, -1, -1], (True, False, False, False, False), -2.0, -0.5, True)
+        ],
+    )
+    prepared = process.prepare_call()
+    process.apply_openings(prepared)
+    assert process.accepted_revisions == [1]
+    assert process.state.values[0, 0, 0].item() == 1
+    soft = process.state.soft
+    assert soft is not None
+    for item in fields(soft):
+        value = getattr(soft, item.name)
+        expected = torch.full_like(value[0, 0], SoftMask.fill(item.name))
+        assert torch.equal(value[0, 0], expected), item.name
+    assert soft.present[0, 1].all()
+    frame = process.content_frame()
+    assert torch.isfinite(frame.hidden).all()
+    assert frame.core.soft_mask_strength[0, 0].eq(0).all()
