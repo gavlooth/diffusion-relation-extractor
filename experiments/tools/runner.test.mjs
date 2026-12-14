@@ -54,6 +54,16 @@ describe('batch plans and refusal rules', () => {
     expect(() => plan({ ...entry(), id: '../escape' })).toThrow('invalid entry id');
     for (const index of [-1, 1, 0.5, '0']) expect(() => plan(entry(), {}, batch([{ entry: ledger, test: index }]))).toThrow('test index');
   });
+  test('admits exactly the entry ids the schema admits and refuses path syntax', () => {
+    const admitted = ['H005b-subject-conditioned-object-relation-slot', 'H20261128-r01-a3-end-boundaries', 'H199-empty-weight-per-drawn-document'];
+    const refused = ['../escape', 'H05-short', 'H005B-capital-suffix', 'H005bc-two-letters', 'H005b_underscore', 'H005-trailing-', 'H005--double', 'H005-a/b', ''];
+    for (const id of [...admitted, ...refused]) {
+      const runnerAdmits = !refusalReasons({ ...entry(), id }, 0).includes('invalid entry id');
+      const schemaAdmits = !validateEntry({ ...entry(), id }).some(error => error.startsWith('id must'));
+      expect([id, runnerAdmits]).toEqual([id, schemaAdmits]);
+      expect([id, runnerAdmits]).toEqual([id, admitted.includes(id)]);
+    }
+  });
   test('refuses empty and duplicate selections and relative paths', () => {
     expect(() => plan(entry(), {}, batch([]))).toThrow('nonempty');
     expect(() => plan(entry(), {}, batch([{ entry: ledger, test: 0 }, { entry: ledger, test: 0 }]))).toThrow('Duplicate');

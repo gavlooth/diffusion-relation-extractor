@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { reportIdentity } from './decide.mjs';
+import { ENTRY_ID, validateEntry, validateEntryFile } from './validate-entry.mjs';
 
 // DRE_EXPERIMENTS_ROOT moves the directory that receives decisions, copied reports and the runner lock.
 export const ROOT = process.env.DRE_EXPERIMENTS_ROOT || '/home/christos/dre-scratch/experiments';
@@ -72,7 +73,6 @@ export async function requirePrerequisiteSurvival(test, pending = new Set()) {
 }
 
 export async function resolveRegistration(path, { dryRun = false } = {}) {
-  const { validateEntry, validateEntryFile } = await import('./validate-entry.mjs');
   try {
     const registered = await validateEntryFile(path);
     return { entry: registered.entry, entry_commit: registered.commit, entry_sha256: await fileHash(path) };
@@ -88,7 +88,7 @@ export function refusalReasons(entry, index) {
   const reasons = [];
   if (entry?.review?.status !== 'approved') reasons.push('review.status must be approved');
   if (['killed', 'deployed', 'withdrawn'].includes(entry?.status)) reasons.push(`status is ${entry.status}`);
-  if (!/^H\d{3,}-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry?.id ?? '')) reasons.push('invalid entry id');
+  if (!ENTRY_ID.test(entry?.id ?? '')) reasons.push('invalid entry id');
   if (!Number.isSafeInteger(index) || index < 0 || !entry?.tests?.[index]) reasons.push('test index is out of range');
   return reasons;
 }

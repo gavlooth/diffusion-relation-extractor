@@ -9,6 +9,10 @@ const text = (value) => typeof value === "string" && value.trim().length > 0;
 const nonnegative = (value) => Number.isFinite(value) && value >= 0;
 const strings = (value) => Array.isArray(value) && value.every(text);
 
+// An entry id: H, at least three digits (a date-shaped number included), an optional lower-case letter,
+// then lower-case words joined by single hyphens. It also names the entry's directory, so no path syntax.
+export const ENTRY_ID = /^H\d{3,}[a-z]?-[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
 export function parseMetric(metric) {
   if (METRICS.has(metric)) return { kind: metric };
   if (["completion:direct_bound", "completion:gold_ce", "completion:latent_surprisal", "completion:latent_disagreement",
@@ -125,7 +129,7 @@ function validateCriteria(criteria, dedicated, errors, prefix = "", allowEmptySi
 export function validateEntry(entry) {
   const errors = [];
   if (!object(entry)) return ["entry must be an object"];
-  if (!/^H\d{3,}[a-z]?-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.id ?? "")) errors.push("id must have the form H001-hypothesis-name or H001b-hypothesis-name");
+  if (!ENTRY_ID.test(entry.id ?? "")) errors.push("id must have the form H001-hypothesis-name or H001b-hypothesis-name");
   if (entry.pipeline !== undefined && entry.pipeline !== "dedicated") errors.push("pipeline must be dedicated when supplied");
   const dedicated = entry.pipeline === "dedicated";
   if (dedicated && !text(entry.decision_rule?.command)) errors.push("dedicated pipeline needs decision_rule.command");
