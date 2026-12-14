@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import signal
@@ -526,3 +527,123 @@ def test_checkpoint_pruning_keeps_two_latest_and_preserves_best_across_prunes(tm
     assert sorted(p.name for p in output.glob("step-*.pt")) == ["step-40.pt", "step-50.pt"]
     assert torch.load(output / "best.pt", weights_only=False)["next_step"] == 50
     assert json.loads((output / "best.json").read_text())["f1"] == pytest.approx(0.41)
+
+
+SAVED_LOADER = SimpleNamespace(snapshot=lambda: {"emitted": 1})
+
+
+def saving_trainer(step, line="first line"):
+    return SimpleNamespace(step=step, snapshot=lambda loader: {"next_step": step, "line": line, "loader": loader})
+
+
+def step_files(output):
+    return sorted(int(path.name.removeprefix("step-").removesuffix(".pt")) for path in output.glob("step-*.pt"))
+
+
+def saved(path):
+    snapshot = torch.load(path, weights_only=False)
+    return snapshot["next_step"], snapshot["line"]
+
+
+def promoted_row(step, f1):
+    return {"step": step, "cohort": "full", "validation_series": "s1", "paired_first_last": {"terminal": {"f1": f1}}}
+
+
+def test_rollback_below_both_retained_steps_keeps_the_resumed_save_and_the_new_save(tmp_path):
+    output = tmp_path / "run"
+    output.mkdir()
+    for step, f1 in ((10, 0.1), (20, 0.5), (30, 0.2), (40, 0.3), (50, 0.4)):
+        run.save_retained_checkpoint(output, saving_trainer(step), SAVED_LOADER, {}, None)
+        run.update_best_checkpoint(output, output / "latest.pt", promoted_row(step, f1))
+    assert step_files(output) == [40, 50]
+    # Training resumes from best.pt, step 20, below both retained steps; its own step file was removed.
+    run._link_replace(output / "best.pt", output / "latest.pt")
+    run.save_retained_checkpoint(output, saving_trainer(21, "after rollback"), SAVED_LOADER, {}, None)
+    assert step_files(output) == [20, 21]
+    assert (output / "step-20.pt").samefile(output / "best.pt")
+    assert (output / "latest.pt").samefile(output / "step-21.pt")
+    assert saved(output / "latest.pt") == (21, "after rollback")
+    run.save_retained_checkpoint(output, saving_trainer(22, "after rollback"), SAVED_LOADER, {}, None)
+    assert step_files(output) == [21, 22]
+    assert saved(output / "latest.pt") == (22, "after rollback")
+    assert saved(output / "best.pt") == (20, "first line")
+    # Training state goes back to step 80 while latest.pt still names step 100; then step 80 is saved again.
+    run.save_retained_checkpoint(output, saving_trainer(100, "before second rollback"), SAVED_LOADER, {}, None)
+    run.save_retained_checkpoint(output, saving_trainer(80, "second rollback"), SAVED_LOADER, {}, None)
+    assert step_files(output) == [80, 100]
+    run.save_retained_checkpoint(output, saving_trainer(80, "repeat"), SAVED_LOADER, {}, None)
+    assert step_files(output) == [80, 100]
+    assert saved(output / "step-100.pt") == (100, "before second rollback")
+    assert saved(output / "latest.pt") == (80, "repeat")
+    assert (output / "latest.pt").samefile(output / "step-80.pt")
+
+
+def test_previous_latest_save_is_kept_when_it_is_not_the_highest_step(tmp_path):
+    output = tmp_path / "run"
+    output.mkdir()
+    for step in (40, 50):
+        run.save_retained_checkpoint(output, saving_trainer(step), SAVED_LOADER, {}, None)
+    run._link_replace(output / "step-40.pt", output / "latest.pt")
+    run.save_retained_checkpoint(output, saving_trainer(41, "after rollback"), SAVED_LOADER, {}, None)
+    assert step_files(output) == [40, 41]
+    assert saved(output / "step-40.pt") == (40, "first line")
+    assert (output / "latest.pt").samefile(output / "step-41.pt")
+
+
+def test_same_step_replacement_keeps_the_earlier_retained_save_and_removes_leftovers(tmp_path):
+    output = tmp_path / "run"
+    output.mkdir()
+    for step in (20, 30):
+        run.save_retained_checkpoint(output, saving_trainer(step), SAVED_LOADER, {}, None)
+    # Leftover step files from an older run and from before a rollback, written before the retained saves.
+    for step in (10, 50):
+        torch.save({"next_step": step, "line": "leftover"}, output / f"step-{step}.pt")
+        os.utime(output / f"step-{step}.pt", ns=(step, step))
+    run.save_retained_checkpoint(output, saving_trainer(30, "replacement"), SAVED_LOADER, {}, None)
+    assert step_files(output) == [20, 30]
+    assert saved(output / "step-20.pt") == (20, "first line")
+    assert saved(output / "step-30.pt") == (30, "replacement")
+    assert (output / "latest.pt").samefile(output / "step-30.pt")
+
+
+def test_latest_without_a_step_file_is_kept_under_its_step(tmp_path):
+    output = tmp_path / "run"
+    output.mkdir()
+    torch.save({"next_step": 12, "line": "before step files"}, output / "latest.pt")
+    run.save_retained_checkpoint(output, saving_trainer(13), SAVED_LOADER, {}, None)
+    assert step_files(output) == [12, 13]
+    assert saved(output / "step-12.pt") == (12, "before step files")
+    assert (output / "latest.pt").samefile(output / "step-13.pt")
+
+
+def test_latest_without_a_step_file_saved_again_at_its_step_keeps_the_newest_leftover(tmp_path):
+    output = tmp_path / "run"
+    output.mkdir()
+    torch.save({"next_step": 12, "line": "before step files"}, output / "latest.pt")
+    # Leftovers: step 50 written long ago, step 11 written later; save time decides, not step.
+    for step, written in ((50, 1_000), (11, 2_000)):
+        torch.save({"next_step": step, "line": "leftover"}, output / f"step-{step}.pt")
+        os.utime(output / f"step-{step}.pt", ns=(written, written))
+    run.save_retained_checkpoint(output, saving_trainer(12, "replacement"), SAVED_LOADER, {}, None)
+    assert step_files(output) == [11, 12]
+    assert saved(output / "step-12.pt") == (12, "replacement")
+    assert saved(output / "latest.pt") == (12, "replacement")
+    assert (output / "latest.pt").samefile(output / "step-12.pt")
+
+
+def test_training_resumes_through_latest_after_a_rollback_and_keeps_both_saves(training, tmp_path):
+    output = tmp_path / "rollback"
+    args = [*training(output), "--stop-at-step", "13"]
+    # The fixture copies the start snapshot in as latest.pt without a step file.
+    run.main(args)
+    assert step_files(output) == [12, 13]
+    assert torch.load(output / "step-12.pt", weights_only=False)["next_step"] == 12
+    run._link_replace(output / "step-12.pt", output / "latest.pt")
+    run.main(args)
+    assert step_files(output) == [12, 13]
+    assert torch.load(output / "step-12.pt", weights_only=False)["next_step"] == 12
+    assert (output / "latest.pt").samefile(output / "step-13.pt")
+    assert torch.load(output / "latest.pt", weights_only=False)["next_step"] == 13
+    first, again = rows(output / "metrics.jsonl")
+    assert first["step"] == again["step"] == 12
+    assert first["objective"] == again["objective"] and first["tokens"] == again["tokens"]

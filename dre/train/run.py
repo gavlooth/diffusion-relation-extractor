@@ -48,8 +48,8 @@ def append_row(path, row):
         stream.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
 
 
-#: Owner retention policy (2026-12-14): keep the 2 newest step checkpoints plus best.pt.
-KEEP_LATEST_CHECKPOINTS = 2
+#: Owner retention policy (2026-12-14): keep the 2 newest step checkpoints plus best.pt; the two
+#: are the newest save and the save `latest.pt` named before it (`save_retained_checkpoint`).
 _STEP_CHECKPOINT = re.compile(r"^step-(\d+)\.pt$")
 
 
@@ -92,28 +92,46 @@ def _write_json_atomic(path: Path, payload: dict) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def prune_checkpoints(output: Path, *, keep_latest: int = KEEP_LATEST_CHECKPOINTS) -> list[Path]:
-    """Remove older `step-*.pt` snapshots beyond the `keep_latest` highest steps; `best.pt` stays untouched."""
-    numbered = []
+def _step_file_linked_to(output: Path, checkpoint: Path) -> Path | None:
+    """The `step-*.pt` file that is the same file (hardlink) as `checkpoint`, if any."""
+    if not checkpoint.is_file():
+        return None
+    identity = checkpoint.stat()
     for entry in output.iterdir():
-        match = _STEP_CHECKPOINT.match(entry.name)
-        if match and entry.is_file():
-            numbered.append((int(match.group(1)), entry))
-    numbered.sort(key=lambda item: item[0])
-    removed = []
-    for _, stale in numbered[:-keep_latest] if keep_latest > 0 else numbered:
-        stale.unlink(missing_ok=True)
-        removed.append(stale)
-    return removed
+        if _STEP_CHECKPOINT.match(entry.name) and entry.is_file() and os.path.samestat(entry.stat(), identity):
+            return entry
+    return None
 
 
-def save_retained_checkpoint(output: Path, trainer, loader, identity, migration, *,
-                             keep_latest: int = KEEP_LATEST_CHECKPOINTS) -> Path:
-    """Save `step-<next_step>.pt`, atomically link `latest.pt` to it, and prune older step checkpoints."""
+def save_retained_checkpoint(output: Path, trainer, loader, identity, migration) -> Path:
+    """Save `step-<next_step>.pt`, point `latest.pt` at it, keep the save before it, remove other step files.
+
+    The save before is the one `latest.pt` named, found by file identity rather than step number, so it
+    survives when training resumed from a lower step (a rollback). When `latest.pt` has no `step-*.pt`
+    hardlink (a directory written before step checkpoints, or `latest.pt` copied in by hand), it is first
+    linked as `step-<its next_step>.pt`. When the new save replaced that save's own step file (same step),
+    the save before is the most recently written other step file, whatever its step; after an earlier
+    retained save that is the one other file kept then. Each write and link replaces its target
+    atomically, in the order new save, previous save's step name, `latest.pt`, removals, so `latest.pt`
+    names a complete save at every point of a failure. `best.pt` stays untouched.
+    """
+    latest = output / "latest.pt"
     step_path = output / f"step-{trainer.step}.pt"
+    previous = _step_file_linked_to(output, latest)
     save_checkpoint(step_path, trainer, loader, identity, migration)
-    _link_replace(step_path, output / "latest.pt")
-    prune_checkpoints(output, keep_latest=keep_latest)
+    if previous is None and latest.is_file():
+        saved_step = torch.load(latest, weights_only=False, mmap=True, map_location="cpu")["next_step"]
+        previous = output / f"step-{saved_step}.pt"
+        if previous != step_path:
+            _link_replace(latest, previous)
+    _link_replace(step_path, latest)
+    others = [entry for entry in output.iterdir()
+              if _STEP_CHECKPOINT.match(entry.name) and entry.is_file() and entry != step_path]
+    if previous == step_path:
+        previous = max(others, key=lambda entry: entry.stat().st_mtime_ns, default=None)
+    for entry in others:
+        if entry != previous:
+            entry.unlink(missing_ok=True)
     return step_path
 
 
