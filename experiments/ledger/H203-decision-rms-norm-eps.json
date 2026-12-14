@@ -1,0 +1,57 @@
+{
+  "id": "H203-decision-rms-norm-eps",
+  "created": "2026-12-14T19:30:00.000Z",
+  "status": "registered",
+  "claim": "Passing `eps=1e-5` to `F.rms_norm` in `DocumentMemory.inputs` (`dre/head/memory.py:58-59`) and `unit_scale` (`dre/head/trajectory.py:68`) matches every other RMSNorm in `dre/head/`, reduces zero-input FP32 RMSNorm gradient gain ~9.16x (from ~2,896 to ~316), and removes the 65,536x FP32/BF16 `eps` divergence.",
+  "mechanism": "Code facts: every other RMSNorm in `dre/head/` (`denoiser.py:50`, `field_query.py:52`, `keep.py:99`, `revision.py:107`, `slot_mixer.py:21,28`, `text_read.py:30,34-36`, `span.py:40,68,70`, `relation.py:37,62`) passes `eps=1e-5` (consistent with Zhang & Sennrich 2019 RMSNorm). Only `DocumentMemory.inputs` (`dre/head/memory.py:58-59`: `F.rms_norm(pooled_document, (self.pooled_width,))` and `F.rms_norm(pooled_slots, (self.pooled_width,))`) and `unit_scale` (`dre/head/trajectory.py:68`: `F.rms_norm(block, (block.shape[-1],))`, used in `DecisionInputs.project` at `trajectory.py:98-101` for `memory`, `law`, `scalar_groups`, and `law_lift`) omit `eps`. When `eps=None`, PyTorch defaults to `torch.finfo(x.dtype).eps` (`1.192e-7` in FP32, `7.8125e-3` in BF16; live runs currently execute in FP32). Note on exact input paths: on call 0, `CountNetwork.pool(..., slots=True)` zeros (`count.py:179`) pass through `self.count_slot` (with bias, `count.py:161, 196`) before `DocumentMemory.inputs`, and `DocumentMemory.initial_state` (`memory.py:48`) passes through `nn.GRUCell` (`memory.py:51, 64-65`, `count.py:202`) before `unit_scale(memory)` (`trajectory.py:100`); actual near-zero `F.rms_norm` inputs occur on negative-saturated GELU lifts (`unit_scale(group(kind))`, `unit_scale(F.gelu(self.law_lift(law)))` at `trajectory.py:98, 101`), 257-padded `law` (`trajectory.py:96, 99`, where one-hot `rms = 1/sqrt(257) = 0.0624` and spread laws reach `rms ~ 0.01`), near-zero `count_slot.bias`, or direct zero calls to `DocumentMemory.inputs`. At zero input, `d rms_norm(x)_i / dx_j = delta_ij / sqrt(eps)`, so `eps=1e-5` reduces zero-input FP32 gradient gain ~9.16x (from ~2,896 to ~316.2) and removes the 65,536x FP32/BF16 `eps` mismatch. Fix (zero new parameters, zero extra memory or compute; uses the repository's existing RMSNorm floor `1e-5` across `dre/head/`, preserves D1-D11 and D11 pointer coupling unchanged): pass `eps=1e-5` in `dre/head/memory.py:58-59` and `dre/head/trajectory.py:68`. Update existing reference assertions in `tests/dre/head/test_memory.py:24-25` (pass `eps=1e-5`) and `tests/dre/head/test_clock_inputs.py:33-43` (test scale invariance in the `rms >> sqrt(eps)` regime where `eps=1e-5` does not violate `rtol=1e-9` on 257-padded `law`), and add unit tests verifying bounded zero-input gradient (`1 / sqrt(1e-5)`) and `eps=1e-5` numerical behavior.",
+  "cost_first": "Zero new parameters and identical FLOPs/memory (passes scalar `eps=1e-5` to the same `F.rms_norm` kernel). Unit tests in `tests/dre/head/test_memory.py` and `tests/dre/head/test_clock_inputs.py` check exact gradient magnitude at zero input (`1 / sqrt(1e-5)`), `eps=1e-5` reference parity, and scale invariance for `rms >> sqrt(eps)`. Tier 1 / Test 0 before any Tier 3 probe: replay `batch_objective` (forward + backward) on `latest.pt` + real loader batches and scanned hardest batches (`AGENTS.md` Cost before build) comparing `eps=None` vs `eps=1e-5` to measure (1) live `rms` distributions of `pooled_document`, `pooled_slots` (call 0 and `>=1`), `memory`, `law`, `scalar_groups(kind)`, and `gelu(law_lift(law))`, (2) exact pre-clip `aux_norms['count']`, `aux_norms['level_clock']`, and per-parameter gradient norms, and (3) hardest-batch timing/VRAM parity.",
+  "design": "Start with Tier 1 / Test 0 offline replay on `latest.pt` and scanned hardest batches to measure live `rms` distributions, pre-clip `count`/`level_clock` gradient norms, and output deltas between `eps=None` and `eps=1e-5`. Per `experiments/README.md` Rules 5 and 9, `CountNetwork` and `LevelClock` are already per-module gradient-clipped at norm 1.0 (`dre/train/optimizer.py:341-351`): if Test 0 shows `< 1e-3` live gradient/output changes, a 10-minute Tier 3 15-doc `f1` probe cannot overcome ~+-2.8 pp single-checkpoint swing and should not be used as an underpowered F1 kill test; otherwise run Tier 3 and judge on gradient stability plus D9 paired_first_last and paired_settled_terminal metrics.",
+  "interpretation": "Aligns `DocumentMemory` and `DecisionInputs` with every other RMSNorm in `dre/head/` (`eps=1e-5`), reducing zero-input FP32 gradient gain ~9.16x (from ~2,896 to ~316.2) and removing the 65,536x FP32/BF16 `eps` discrepancy. Relative forward shift stays `< 1e-4` for blocks with `rms > 0.224`; for 257-padded `law` (`rms ~ 0.01-0.0624`), forward magnitude shifts by ~0.13%-4%. Per `experiments/README.md` Rules 5 and 9, if Test 0 shows `< 1e-3` live activation/gradient impact, treat it as a numerical hygiene / safety alignment rather than expecting an observable 10-minute F1 delta.",
+  "confounders": [
+    "Existing `DocumentMemory` and `LevelClock` weights were trained with `eps=torch.finfo(float32).eps`; 257-padded `law` (`rms ~ 0.01-0.0624`) and near-zero GELU lifts shift by ~0.13%-4% immediately before weights adapt.",
+    "`CountNetwork` and `LevelClock` already have independent per-module gradient clipping at norm 1.0 (`dre/train/optimizer.py:341-351`), which may mask small gradient-scale differences on healthy batches.",
+    "15-document full validation has ~+-2.8 pp single-checkpoint F1 swing (experiments/README.md Rules 1, 2, 9)."
+  ],
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "recall",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 10,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h203/control.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h203/treatment.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification critic (3a13ba6e-26ee-4c8e-b958-9410d629ea1c, separate model) verified D1-D11 unchanged (D3/D5/D8/D11 untouched) and required 4 exact edits before commit, all incorporated: (1) fixed dre/head/denoiser.py:51 -> 50; (2) corrected call-0 CountNetwork.pool -> count_slot (with bias) and initial_state -> GRUCell paths, changed gradient-gain statement to ~9.16x zero-input FP32 reduction (~2,896 -> ~316.2) plus 65,536x FP32/BF16 eps divergence (noting FP32 execution), and fixed relative shift bound (rms > 0.224 for <1e-4, ~0.13%-4% on 257-padded law); (3) explicitly included required test updates in tests/dre/head/test_memory.py:24-25 and tests/dre/head/test_clock_inputs.py:33-43; (4) added Tier 1 / Test 0 live-checkpoint rms and pre-clip gradient replay before Tier 3 with explicit Rules 5 and 9 power note."
+  },
+  "decision": null
+}
