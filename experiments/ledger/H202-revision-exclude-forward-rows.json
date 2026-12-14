@@ -1,0 +1,57 @@
+{
+  "id": "H202-revision-exclude-forward-rows",
+  "created": "2026-12-14T19:30:00.000Z",
+  "status": "registered",
+  "claim": "Excluding forward-corrupted training rows (`not draw.own`) from `revision_inputs()` and `_record_revision()` removes D6-violating synthetic states (`call=0`, `keep_fresh=True`, `keep_decisions=0` with held unsupplied clean gold fields that are identically 100% `can_leave=True`) from `RevisionNetwork` training and avoids wasted `model.revision()` forward work on forward rows.",
+  "mechanism": "Code facts: in `dre/train/objective.py:649-652`, training calls `process.apply_openings(pre, soft_feedback=[draw.soft for draw in draws], retry_rows=[draw.own for draw in draws])` and then calls `_record_revision(process.revision_examples, selected, facts, revision_records, model.no_relation, rows)` over all `rows`. Inside `ReverseProcess.apply_openings` (`dre/extract/reverse.py:211-217`), `revision_inputs(self, frame, prepared.document_memory, spans)` (`dre/head/revision.py:198-236`) selects every active row with held unsupplied fields regardless of `retry_rows`, runs `self.model.revision(examples.inputs, examples.masks)` on all of them, and stores all of them in `self.revision_examples`; `retry_rows` only masks `scopes` afterwards at `reverse.py:216-217`. Defect: on every complete forward-corrupted row (`not draw.own`) with at least one revealed surviving field, (1) every held field is an exact clean gold field of a distinct surviving fact `0..len(survivors)-1`, so `maximum_matching` in `revision_targets` (`dre/head/revision.py:37-45`) always covers all held slots and yields identically all-`False` revision targets (`can_leave=True`); (2) the recorded feature vector (`dre/head/revision.py:223-229`) has `call=0`, `level < 1`, `keep_fresh=True`, and `keep_decisions=0` while holding unsupplied fields — states unreachable in extraction (D6), where `call=0` has `counts==0` and any held unsupplied field has `call >= 1`, `keep_fresh=False`, and non-zero `keep_decisions`; (3) during own-exposure warmup (`exposure_own_probability == 0`), `RevisionNetwork` receives 100% `leave` labels and 0 positive revision labels, biasing logits against revising while wasting forward passes. Fix (zero new parameters, zero new constants, repairs D6 exposure skew while preserving D1-D11 and D11 pointer coupling): (a) add optional `eligible_rows=None` to `revision_inputs` (`dre/head/revision.py:198-204`), validating `len(eligible_rows) == process.rows` via `zip(process.done, eligible_rows, strict=True)` and returning `None` immediately when no active row is eligible; (b) pass `eligible_rows=retry_rows` in `ReverseProcess.apply_openings` (`dre/extract/reverse.py:211`); (c) add optional `eligible=None` to `_record_revision` (`dre/train/objective.py:450-459`), validating `len(eligible) == len(owners)` when provided and skipping rows where `not eligible[row]`, and pass `eligible=[draw.own for draw in draws]` at `dre/train/objective.py:652` while keeping `eligible=None` in `own_rollout` (`dre/train/objective.py:417-418`, where every row is an own-trajectory row). `_clock_targets` (`dre/train/objective.py:291-308`) runs a cloned extraction call with `retry_rows=None` without recording revision examples and remains untouched. Extraction passes `retry_rows=None`, so extraction behavior is unchanged on a fixed checkpoint. D11 pointer coupling is unchanged: role-pair masks and alias matching in `revision_inputs` and `revision_targets` remain coupled pairs.",
+  "cost_first": "Zero new parameters and strictly lower per-update work (skips `revision_inputs` feature gathering and `model.revision()` forward pass on forward rows, and removes forward-row records from `revision_loss`). Unit tests in `tests/dre/head/test_revision.py` and `tests/dre/train/test_batch.py` verify that `eligible_rows`/`eligible` enforce length checks, forward rows (`own=0`) produce zero `revision_records`, own rows (`own=1`) retain full revision supervision, and extraction (`retry_rows=None`) is bit-identical on a fixed checkpoint. Tier 1 / Test 0 before any Tier 3 probe: replay `batch_objective` on `latest.pt` + real loader batches and scanned hardest batches (`AGENTS.md` Cost before build) to measure directly (1) forward vs own share of `RevisionRecord`s and `can_leave` rates (verifying 100% `can_leave=True` on forward rows), (2) exact `revision_loss` / `revision.*` gradient shift and `apply_openings` time reduction, (3) held-out own-trajectory `RevisionNetwork` loss and scope precision-recall (targeted component signal per `experiments/README.md` Rule 5), and (4) hardest-batch timing/VRAM parity.",
+  "design": "Start with Tier 1 / Test 0 offline replay on `latest.pt` and scanned hardest batches measuring the targeted `RevisionNetwork` signal (forward vs own record shares, `can_leave` rates, `revision_loss`/gradient shift, held-out own-trajectory scope precision-recall, fixed-checkpoint extraction bit-identity, and hardest-batch cost). Follow with a Tier 3 paired training probe on `dgx` from the same checkpoint and loader state over an adaptation window, noting per `experiments/README.md` Rules 5, 6, and 9 that downstream 15-document F1 in `tests[0]` is gated by `retry_held_values` acceptance (H201) and ~+-2.8 pp single-checkpoint swing, so `RevisionNetwork` own-trajectory loss and scope calibration are evaluated first alongside D9 paired_first_last and paired_settled_terminal metrics.",
+  "interpretation": "Removes synthetic unreachable 100%-leave examples from `RevisionNetwork` training (D6) without changing extraction code paths or adding compute. Per `experiments/README.md` Rules 5, 6, and 9 and H201 (which measured 0/480 accepted circuit retries at step 14681 and 0/3 production / 0/96 extra accepted retries at step 14900), judge this change first on Tier 1 / Test 0 `RevisionNetwork` own-trajectory calibration and loss; downstream 15-doc F1 requires retry acceptance and a multi-checkpoint adaptation window.",
+  "confounders": [
+    "Existing `RevisionNetwork` weights were trained on a mixture of own and 100%-leave forward rows; removing forward rows shifts the positive-to-leave class balance upward and requires an adaptation window before judging F1.",
+    "During H201, circuit retries on step-14900 refused sampled draws even when a scope was chosen; improved `RevisionNetwork` scope calibration may not immediately move end-to-end F1 until retry acceptance or adaptation is also addressed.",
+    "15-document full validation has ~+-2.8 pp single-checkpoint F1 swing (experiments/README.md Rules 1, 2, 9)."
+  ],
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "recall",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 10,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h202/control.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/port/h202/treatment.json"
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification critic (3a13ba6e-26ee-4c8e-b958-9410d629ea1c, separate model) verified all code facts, 100% can_leave=True on forward rows, D6 unreachability, and D1-D11 compliance (D6 repaired, D11 pointer coupling unchanged). Required 3 exact edits before commit, all incorporated: (1) corrected dre/train/objective.py:412 -> 417-418; (2) specified strict=True length checks on eligible_rows/eligible, early None return when no active row is eligible, and explicitly noted _clock_targets (objective.py:291-308) remains untouched; (3) aligned batch_objective test placement with tests/dre/train/test_batch.py and tests/dre/head/test_revision.py, added a Tier 1 / Test 0 latest.pt + hardest-batch replay measuring the targeted RevisionNetwork signal before Tier 3, and explicitly noted H201 retry gating and +-2.8 pp checkpoint swing per experiments/README.md Rules 5, 6, and 9."
+  },
+  "decision": null
+}
