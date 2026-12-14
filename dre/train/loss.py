@@ -118,14 +118,17 @@ def event_loss(call, targets, conditions, forward_targets, scored, positive_targ
 
 
 def flow_update(event: EventLoss, call, scored, target_variables, documents) -> FlowUpdate:
-    """Σ_d w(t_d)·F_d of this microbatch, read after the loss's backward pass.
+    """Σ_d (w(t_d) / V_d)·F_d of this microbatch, read after the loss's backward pass.
 
-    The loss carries 1/`documents`; the flows do not (`UpdateFlows::new`). Reach is the model's own:
-    the flows of the all-hidden call over the scored documents.
+    Necessary task adaptation (H196): documents have variable target-variable counts V_d (1..1280)
+    unlike S1/S2 fixed block length N. The neural loss divides each document's circuit event terms
+    by `documents * max(1, V_d)`; `flow_update` multiplies out `documents` and scales `reach` by
+    `1 / max(1, V_d)` so positive, negative, and reach stay dimensionally consistent in Eq. (9).
     """
     positive = tuple(-documents * leaf.grad for leaf in event.positive)
     negative = tuple(documents * leaf.grad for leaf in event.negative)
-    reach = call.reach([ChainEvidence.hidden(count) for count in call.counts], [float(flag) for flag in scored])
+    reach_weights = [float(flag) / max(1, count) for flag, count in zip(scored, target_variables, strict=True)]
+    reach = call.reach([ChainEvidence.hidden(count) for count in call.counts], reach_weights)
     return FlowUpdate(positive, negative, reach, sum(scored), sum(target_variables))
 
 
@@ -199,4 +202,8 @@ def role_pointer_loss(frame, targets, conditions, placements, conditioned=None):
             scores = keyed.head_point_scores(*at, row, t, b)
             terms = terms.index_copy(0, term, terms[term] + scores)
     roles = scatter_log_sum(terms.unsqueeze(-1), torch.tensor(term_role, device=device), len(role_document)).squeeze(-1)
-    return sum_rows(-roles.clamp_max(0), torch.tensor(role_document, device=device), call.documents), len(role_document)
+    owners = torch.tensor(role_document, device=device)
+    # Necessary task adaptation (H196): average per coupled role-pair target (D11) so dense
+    # documents do not outweigh sparse ones inside the global gradient clip.
+    counts = torch.bincount(owners, minlength=call.documents).clamp_min(1).to(roles.dtype)
+    return sum_rows(-roles.clamp_max(0), owners, call.documents) / counts, len(role_document)

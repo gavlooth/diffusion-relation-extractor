@@ -678,6 +678,13 @@ def batch_objective(model, documents, physical, relations, options, *, step, see
     content, hidden = (zero, zero) if event is None else (event.content, event.forward_hidden)
     empty_extra = (zero if event is None or empty_extra_weight <= 0.0 or event.empty_conditional is None
                    else event.empty_conditional * empty_extra_weight)
+    # Necessary task adaptation (H196): normalize circuit event losses per document target variable
+    # (vs S1/S2 fixed block length N), keeping S2 forward_extra_weight, H195 EMPTY Horvitz-Thompson
+    # ratio, and flow_update's 1/max(1, variables[d]) reach scaling exact.
+    var_scale = content.new_tensor([1.0 / max(1, count) for count in variables])
+    content = content * var_scale
+    hidden = hidden * var_scale
+    empty_extra = empty_extra * var_scale
     role, role_targets = zero, 0
     if any(scoring):
         with profile("role_arguments"):

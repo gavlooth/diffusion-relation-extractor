@@ -81,3 +81,22 @@ def test_loader_complete_document_probability_and_weight():
     expected = (100 * 1.0 + 800 * (100 / 100000) + 100 * 0.0) / 1000
     assert prob == pytest.approx(expected)
     assert fake.empty_extra_weight() == pytest.approx(1.0 / expected - 1.0)
+
+
+def test_per_variable_normalization_keeps_role_and_event_scales_bounded():
+    # Two documents: one with 1 fact, one with 2 facts; per-variable normalization keeps
+    # event terms and role_argument at per-variable / per-role-target scale.
+    docs = [
+        document("abcdef", complete=True, facts=((0, 1, 1),)),
+        document("ghijkl", complete=True, facts=((0, 1, 1), (1, 0, 2))),
+    ]
+    model, obj = _run_batch(docs, empty_extra_weight=4.0)
+    assert obj.metrics["role_targets"] >= 1
+    assert torch.isfinite(obj.terms.role_argument).all()
+    assert torch.isfinite(obj.terms.content).all()
+    obj.loss.backward()
+    flows = obj.flows()
+    assert flows is not None
+    flows.check()
+    assert torch.allclose(flows.positive[0].sum(), flows.negative[0].sum(), rtol=1e-4, atol=1e-4)
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
