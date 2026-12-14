@@ -57,9 +57,9 @@ class ShiftedMass(torch.autograd.Function):
 
 @tr.jit
 def _repair_scores(A, B, batch, table, row, column, repair, sa0, sa1, sa2, sb0, sb1, sb2,
-                   VALUES: tl.constexpr, V: tl.constexpr):
+                   values, V: tl.constexpr):
     v = tl.arange(0, V)
-    valid = repair[:, None] & (v[None, :] < VALUES)
+    valid = repair[:, None] & (v[None, :] < values)
     a = tl.load(A + batch * sa0 + row * sa1 + v[None, :] * sa2, valid, other=-float('inf'))
     b = tl.load(B + table * sb0 + v[None, :] * sb1 + column * sb2, valid, other=-float('inf'))
     score = a + b
@@ -69,9 +69,9 @@ def _repair_scores(A, B, batch, table, row, column, repair, sa0, sa1, sa2, sb0, 
     return weights, tl.sum(weights, 1), shift
 
 
-@tr.jit
+@tr.jit(do_not_specialize=["values"])
 def _finish(A, B, ATOP, BTOP, MASS, OUT, rows, columns, sa0, sa1, sa2, sb0, sb1, sb2,
-            VALUES: tl.constexpr, LIMIT: tl.constexpr, SHARED: tl.constexpr,
+            values, LIMIT_PER_VALUE: tl.constexpr, SHARED: tl.constexpr,
             T: tl.constexpr, R: tl.constexpr, V: tl.constexpr):
     batch = tl.program_id(2)
     table = 0 if SHARED else batch
@@ -84,7 +84,7 @@ def _finish(A, B, ATOP, BTOP, MASS, OUT, rows, columns, sa0, sa1, sa2, sb0, sb1,
     b_top = tl.load(BTOP + table * columns + column, in_range, other=-float('inf'))
     mass = tl.load(MASS + output, in_range, other=0.)
     present = (a_top != -float('inf')) & (b_top != -float('inf'))
-    unsafe = mass <= tl.full((), LIMIT, mass.dtype)
+    unsafe = mass <= tl.full((), LIMIT_PER_VALUE, mass.dtype) * values
     invalid = (a_top != a_top) | (b_top != b_top) | (mass != mass)
     value = (libdevice.log(mass) + a_top) + b_top
     tl.store(OUT + output, tl.where(invalid, float('nan'), tl.where(present & ~unsafe, value, -float('inf'))),
@@ -98,14 +98,15 @@ def _finish(A, B, ATOP, BTOP, MASS, OUT, rows, columns, sa0, sa1, sa2, sb0, sb1,
             if tl.sum(repair.to(tl.int32), 0) > 0:
                 c = column0 + i
                 _, total, top = _repair_scores(A, B, batch, table, row, c[:, None], repair,
-                                              sa0, sa1, sa2, sb0, sb1, sb2, VALUES, V)
+                                              sa0, sa1, sa2, sb0, sb1, sb2, values, V)
                 index = (batch * rows + row) * columns + c
                 tl.store(OUT + index, libdevice.log(total) + top, repair)
 
 
-@tr.jit
+@tr.jit(do_not_specialize=["values"])
 def _mass_adjoint(ATOP, BTOP, MASS, DY, DMASS, REPAIR, count, rows, columns, sy0, sy1, sy2,
-                  LIMIT: tl.constexpr, CEILING: tl.constexpr, SHARED: tl.constexpr, T: tl.constexpr):
+                  values, LIMIT_PER_VALUE: tl.constexpr, CEILING: tl.constexpr,
+                  SHARED: tl.constexpr, T: tl.constexpr):
     i = tl.program_id(0) * T + tl.arange(0, T)
     batch = i // (rows * columns)
     row, column = i // columns % rows, i % columns
@@ -116,17 +117,18 @@ def _mass_adjoint(ATOP, BTOP, MASS, DY, DMASS, REPAIR, count, rows, columns, sy0
     mass = tl.load(MASS + i, valid, other=0.)
     dy = tl.load(DY + batch * sy0 + row * sy1 + column * sy2, valid, other=0.)
     present = (a_top != -float('inf')) & (b_top != -float('inf'))
-    unsafe = (mass <= tl.full((), LIMIT, mass.dtype)) | (tl.abs(dy) > tl.full((), CEILING, mass.dtype) * mass)
+    limit = tl.full((), LIMIT_PER_VALUE, mass.dtype) * values
+    unsafe = (mass <= limit) | (tl.abs(dy) > tl.full((), CEILING, mass.dtype) * mass)
     safe = present & ~unsafe
     adjoint = libdevice.div_rn(dy, tl.where(safe, mass, 1.))
     tl.store(DMASS + i, tl.where(safe, adjoint, 0.), valid)
     tl.store(REPAIR + i, present & unsafe, valid)
 
 
-@tr.jit
+@tr.jit(do_not_specialize=["values"])
 def _repair_adjoint(A, B, DY, REPAIR, OUT, rows, columns, contributors,
                     sa0, sa1, sa2, sb0, sb1, sb2, sy0, sy1, sy2,
-                    VALUES: tl.constexpr, LEFT: tl.constexpr, SHARED: tl.constexpr,
+                    values, LEFT: tl.constexpr, SHARED: tl.constexpr,
                     T: tl.constexpr, R: tl.constexpr, V: tl.constexpr):
     # A block owns one left row or one right column across all its contributing outputs.
     # In a shared table, the right reduction traverses batches then rows.
@@ -157,12 +159,12 @@ def _repair_adjoint(A, B, DY, REPAIR, OUT, rows, columns, contributors,
                     weights, total, _ = _repair_scores(
                         A, B, batch[:, None] if not LEFT and SHARED else batch, table,
                         row if LEFT else row[:, None], column[:, None] if LEFT else column,
-                        repair, sa0, sa1, sa2, sb0, sb1, sb2, VALUES, V)
+                        repair, sa0, sa1, sa2, sb0, sb1, sb2, values, V)
                     empty = total <= 0
                     scale = libdevice.div_rn(tl.where(empty, 0., dy), tl.where(empty, 1., total))
                     gradient += tl.sum(weights * scale[:, None], 0)
     width = rows if LEFT else columns
-    tl.store(OUT + (group * width + index) * VALUES + v, gradient, v < VALUES)
+    tl.store(OUT + (group * width + index) * values + v, gradient, v < values)
 
 
 class FinishProduct(torch.autograd.Function):
@@ -175,7 +177,7 @@ class FinishProduct(torch.autograd.Function):
         return t, min(t, max(1, 1024 // v)), v
 
     @staticmethod
-    def forward(ctx, a, b, a_top, b_top, mass, limit):
+    def forward(ctx, a, b, a_top, b_top, mass, limit_per_value):
         out = torch.empty_like(mass)
         batches, rows, columns = mass.shape
         if mass.numel():
@@ -183,9 +185,9 @@ class FinishProduct(torch.autograd.Function):
             t, r, v = FinishProduct._repair_tiles(values)
             _finish[(tr.cdiv(columns, t), rows, batches)](
                 a, b, a_top, b_top, mass, out, rows, columns, *a.stride(), *b.stride(),
-                values, limit, b.shape[0] == 1, t, r, v, enable_fp_fusion=False)
+                values, limit_per_value, b.shape[0] == 1, t, r, v, enable_fp_fusion=False)
         ctx.save_for_backward(a, b, a_top, b_top, mass)
-        ctx.limit = limit
+        ctx.limit_per_value = limit_per_value
         return out
 
     @staticmethod
@@ -196,13 +198,13 @@ class FinishProduct(torch.autograd.Function):
         if not mass.numel():
             return torch.zeros_like(a) if left else None, torch.zeros_like(b) if right else None, None, None, dm, None
         batches, rows, columns = mass.shape
+        values = a.shape[-1]
         tables = b.shape[0]
         shared = tables == 1
         repair = torch.empty(mass.shape, dtype=torch.bool, device=mass.device)
         _mass_adjoint[(tr.cdiv(mass.numel(), 256),)](
             a_top, b_top, mass, dy, dm, repair, mass.numel(), rows, columns, *dy.stride(),
-            ctx.limit, adjoint_ceiling(a, b, columns), shared, 256, enable_fp_fusion=False)
-        values = a.shape[-1]
+            values, ctx.limit_per_value, adjoint_ceiling(a, b, columns), shared, 256, enable_fp_fusion=False)
         t, r, v = FinishProduct._repair_tiles(values)
         strides = (*a.stride(), *b.stride(), *dy.stride())
         da = db = None

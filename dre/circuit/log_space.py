@@ -167,13 +167,13 @@ def log_product(a: torch.Tensor, b: torch.Tensor | ProductTable) -> torch.Tensor
     else:
         b_top, b_mass = _right_mass(b)
     mass = a_mass @ b_mass
-    limit = product_limit(a.shape[-1], a.dtype)
     if mass.is_cuda:
         from dre.circuit._cuda_product import FinishProduct
 
-        return FinishProduct.apply(a, b, a_top, b_top, mass, limit)
+        # Multiplying the per-value limit in the kernel lets one specialization serve the tile.
+        return FinishProduct.apply(a, b, a_top, b_top, mass, product_limit(1, a.dtype))
 
-    return _FinishProduct.apply(a, b, a_top, b_top, mass, limit)
+    return _FinishProduct.apply(a, b, a_top, b_top, mass, product_limit(a.shape[-1], a.dtype))
 
 
 def segment_offsets(sorted_index: torch.Tensor, outputs: int) -> torch.Tensor:
